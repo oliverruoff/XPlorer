@@ -1,11 +1,20 @@
-
-# Autonomous Indoor Companion Robot
+# XPlorer · Autonomous Indoor Companion Robot
 
 An open-source DIY robotics project focused on building an autonomous, intelligent and interactive indoor companion robot.
 
 The robot is designed to navigate autonomously through a home, transport small objects, interact with its environment and integrate into an existing smart home ecosystem.
 
 The goal is to create more than just a mobile robotic platform — a useful everyday assistant with a friendly, pet-like personality that feels like a natural part of the household.
+
+## Interactive 3D viewer
+
+[**Download the self-contained XPlorer viewer**](docs/assembly/XPlorer-Konstruktionsverzeichnis.html) using GitHub's **Download raw file** button, then open the HTML in a WebGL-capable browser. It works offline. The base geometry comes from the Xplorer v58 STEP export. Electronics, cable routes, the cover, and the cargo tray are modeled for planning.
+
+Rotate or zoom the model, use the exploded view, or isolate a level with **Solo**. You can hide or fade layers independently. Select a cable in the model or directory to highlight the cable, both components, and their connector positions. The viewer also has a touch layout.
+
+| Assembled design | Exploded view |
+| --- | --- |
+| [![Assembled XPlorer with front cover, four cargo-tray supports and Pogo inlet](docs/assembly/viewer-assembled.png)](docs/assembly/viewer-assembled.png) | [![Exploded model showing the electronics and cable routes on each level](docs/assembly/viewer-exploded.png)](docs/assembly/viewer-exploded.png) |
 
 ## Project Goals
 
@@ -128,7 +137,8 @@ Responsible for:
 flowchart TD
     HA[Home Assistant]
     UI[Remote User Interface]
-    DOCK[Charging Station]
+    DOCK[Magnetic Pogo Dock]
+    USBIN[USB-C Charging Inlet]
 
     PI[Raspberry Pi 4B]
     ESP[ESP32]
@@ -151,11 +161,13 @@ flowchart TD
     BMS[3S BMS]
     CHG[ADM199 Charger]
     BUCK[5V Buck Converter]
+    FUSE[Main Fuse]
+    SW[Main Switch]
 
     HA <-->|Network| PI
     UI <-->|Network| PI
 
-    PI <-->|Serial Communication| ESP
+    PI <-->|USB Serial and ESP32 Power| ESP
 
     LIDAR --> PI
     CAM --> PI
@@ -188,61 +200,61 @@ flowchart TD
 
 ## Bill of Materials (BoM)
 
-### Computing & Control
+Dimensions are in millimetres. Board footprints come from the supplied dimension images, the STEP assembly, or prototype measurements. Mounting holes, plug overhangs, and fit at the cable exits still need to be checked on the physical parts. Click a photo to enlarge it.
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| 1 | Raspberry Pi 4 Model B | 4 GB RAM, main computer for navigation and high-level processing |
-| 1 | ESP32 NodeMCU | diymore development board, USB-C, CH340, Wi-Fi and Bluetooth |
+### Level 1 · Chassis, drive and battery
 
-### Power Supply & Battery Management
+| Qty | Component | Reference dimensions and purpose | Photo |
+| --- | --- | --- | --- |
+| 1 | Printed chassis and 2 wheel covers | Chassis STEP envelope approximately 225 × 225 × 45.75. The lower front slot takes the magnetic dock connector. | <a href="docs/hardware/photos/assembled-base.jpg"><img src="docs/hardware/photos/assembled-base.jpg" alt="assembled base photo" width="124"></a> |
+| 2 | 12 V encoder gearmotor and mounting bracket | 100 rpm nominal. The bracket and motor are included in the [motor kit](https://www.amazon.de/dp/B08HNF23VM). Verify encoder pinout and signal levels against the actual motors. | <a href="docs/hardware/photos/encoder-motor-and-wheel.jpg"><img src="docs/hardware/photos/encoder-motor-and-wheel.jpg" alt="encoder motor and wheel photo" width="124"></a> |
+| 2 | Drive wheel | Wheel model in STEP is approximately Ø68.5. The motor kit lists Ø65 wheels. Measure the installed tires before setting odometry or checking wheel clearance. | [Motor and wheel close-up](docs/hardware/photos/encoder-motor-and-wheel.jpg) |
+| 1 | Rear swivel caster and mount | Passive rear support. The caster and mount are present in the STEP assembly. | [Assembled base](docs/hardware/photos/assembled-base.jpg) |
+| 6 | 18650 Li-ion cells | Three pairs of parallel cells in series (3S2P), 11.1 V nominal and 12.6 V when fully charged. Cell model and capacity are to be specified. | |
+| 6 | 18650 spring holders | The holder reference bodies in STEP are 21 × 76 × 20 each. | <a href="docs/hardware/photos/18650-holders.jpg"><img src="docs/hardware/photos/18650-holders.jpg" alt="18650 holders photo" width="124"></a> |
+| 1 | Magnetic Pogo connector | [Three positions, 2.3 mm pitch](https://www.amazon.de/dp/B0CFL97HQN). The STEP chassis slot is about 15.75 × 5. The middle contact is spare in the current layout. | |
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| 6 | 18650 Li-ion Battery Cell | 3S2P configuration, 11.1 V nominal / 12.6 V fully charged |
-| 6 | 18650 Battery Holder | Spring-loaded single-cell holder |
-| 1 | 3S BMS | Battery management and protection |
-| 1 | Adeept ADM199 | 3S Li-ion USB charging module, 2 A charging current |
-| 1 | Charging Pin Connector | Contact-based charging interface for autonomous docking |
-| 1 | DC-DC Buck Converter | QIQIAZI, 12/24 V to 5 V, 5 A, with USB port |
-| 1 | INA226 | Real-time voltage, current and power monitoring |
-| 1 | Main Power Switch | Manual system power on/off control |
+### Level 2 · Power and motion control
 
-### Drive System
+| Qty | Component | Reference dimensions and purpose | Photo |
+| --- | --- | --- | --- |
+| 1 | Printed electronics shell | Imported from STEP. Floor at Z 48.75, upper rim at Z 95.75, and an approximately Ø35 cable pass-through. | |
+| 1 | ESP32 NodeMCU with CH340 | 54 × 27 × 13 with headers. USB-C protrudes 1.6 past the board edge. Runs motor and encoder control and reads both I²C sensors. | <a href="docs/hardware/photos/esp32.jpg"><img src="docs/hardware/photos/esp32.jpg" alt="esp32 photo" width="124"></a> |
+| 2 | DRV8871 breakout | Identical 25 × 21.5 boards. One H-bridge per drive motor. Header and terminals add to the installed envelope. | <a href="docs/hardware/photos/drv8871.jpg"><img src="docs/hardware/photos/drv8871.jpg" alt="drv8871 photo" width="124"></a> |
+| 1 | GY-521 / MPU6050 | 20.3 × 15.7 board and approximately 10 high with header. Six-axis IMU on I²C. | <a href="docs/hardware/photos/gy521.jpg"><img src="docs/hardware/photos/gy521.jpg" alt="gy521 photo" width="124"></a> |
+| 1 | INA226 current monitor with R002 shunt | 26 × 22 × 14 body including terminal blocks. Senses voltage and load current and reports over I²C. Confirm the module's terminal polarity and current limit. | <a href="docs/hardware/photos/ina226.jpg"><img src="docs/hardware/photos/ina226.jpg" alt="ina226 photo" width="124"></a> |
+| 1 | HW-375 BMS | 3S board marked 20 A. Approximate 59 × 20 footprint and measured height 5. The markings do not establish a safe continuous current for the assembled robot. | <a href="docs/hardware/photos/hw375-bms.jpg"><img src="docs/hardware/photos/hw375-bms.jpg" alt="hw375 bms photo" width="124"></a> |
+| 1 | Adeept ADM199 charging module | 37 × 17 footprint including the shown USB-C end. Confirm the actual VIN range, charging current and required input power. | <a href="docs/hardware/photos/adm199.jpg"><img src="docs/hardware/photos/adm199.jpg" alt="adm199 photo" width="124"></a> |
+| 1 | QIQIAZI 5 V buck converter | 63 × 30 footprint. Nominal 5 A module rating. Check the output with the Pi, peripherals and drive system under load. | <a href="docs/hardware/photos/five-volt-buck.jpg"><img src="docs/hardware/photos/five-volt-buck.jpg" alt="five volt buck photo" width="124"></a> |
+| 1 | Round main power switch | Ø22.3 mounting cutout and 25 depth to the terminals. Select or verify its DC rating. | <a href="docs/hardware/photos/main-switch.jpg"><img src="docs/hardware/photos/main-switch.jpg" alt="main switch photo" width="124"></a> |
+| 1 | Main fuse and holder | Reserved in the viewer. Part and fuse rating remain open pending measured motor startup current and the final wire and contact ratings. | |
+| 1 | USB-C charging inlet | Planned behind a service flap. The current model routes it and the Pogo input in parallel to ADM199 VIN/GND. | |
+| — | Wiring and inter-level connectors | The viewer shows insulated splices and candidate positions for the harness connectors. Connector series, wire gauges, retention and strain relief remain open. | |
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| 2 | DRV8871 Motor Driver | Brushed DC motor speed and direction control |
-| 2 | DC Gear Motor with Encoder | 12 V, 100 RPM, metal gears, integrated encoder |
-| 2 | Motor Mounting Bracket | Included with the gear motor set |
-| 2 | Drive Wheel | 68 mm diameter |
-| 1 | Swivel Caster Wheel | Passive 360° rotating support wheel |
+### Level 3 · Compute, camera and audio
 
-### Sensors & Perception
+| Qty | Component | Reference dimensions and purpose | Photo |
+| --- | --- | --- | --- |
+| 1 | Raspberry Pi 4 Model B, 4 GB | 85 × 56 PCB and 58 × 49 mounting pitch. Receives regulated 5 V and connects to the ESP32 over USB serial. [Mechanical drawing](https://pip.raspberrypi.com/categories/559-mechanical) | <a href="docs/hardware/photos/raspberry-pi-4b.jpg"><img src="docs/hardware/photos/raspberry-pi-4b.jpg" alt="raspberry pi 4b photo" width="124"></a> |
+| 1 | CSI camera module | Measured 39 × 39 × approximately 26 including lens. The 100 mm ribbon cable runs to the Pi. The camera is behind a window in the proposed cover. | <a href="docs/hardware/photos/csi-camera.jpg"><img src="docs/hardware/photos/csi-camera.jpg" alt="csi camera photo" width="124"></a> |
+| 1 | USB speaker | [100 × 25 × 45 speaker assembly](https://www.amazon.de/dp/B0GSJXM2KD), mounted behind the cover grille. | |
+| 1 | MillSO USB lavalier microphone | [USB microphone](https://www.amazon.de/dp/B0DFY8Q4NT) with a 2 m cable. The viewer shows the spare cable coiled under the cover. | |
+| 1 | LD19 USB adapter | Measured 40 × 20.15 × approximately 9. The sensor lead is 100 mm and the USB lead is 130 mm. | [Sensor and adapter photo](docs/hardware/photos/ld19-and-usb-adapter.jpg) |
+| 1 | Upper carrier and removable cover | Design proposal following the STEP shell outline. The cover encloses the electronics, camera and speaker. | |
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| 1 | WayPonDEV FHL-LD19 LiDAR | 360° 2D scanning, 10 Hz scan rate, up to 12 m range, ROS/ROS2 and C/C++ SDK support |
-| 1 | MPU6050 IMU | ICQUANZX GY-521, 6-axis accelerometer and gyroscope, 16-bit ADC, I2C interface |
-| 1 | Raspberry Pi Camera | Visual perception and real-time video streaming |
+### Levels 4 and 5 · LiDAR and cargo tray
 
-### Audio & Interaction
+| Qty | Component | Reference dimensions and purpose | Photo |
+| --- | --- | --- | --- |
+| 1 | WayPonDEV FHL-LD19 LiDAR | 38.59 × 38.59 × 33.50. Centered at X = 0 and Y = 0. The nominal 360° scan is partially obstructed by the tray supports. [LD19 datasheet](https://raw.githubusercontent.com/May-DFRobot/DFRobot/master/LD19_Datasheet_v2.5.pdf) | <a href="docs/hardware/photos/ld19-and-usb-adapter.jpg"><img src="docs/hardware/photos/ld19-and-usb-adapter.jpg" alt="ld19 and usb adapter photo" width="124"></a> |
+| 1 | Printed cargo tray | Follows the chassis outline. The proposed base is 4 thick and the retaining rim is 9 high. Payload capacity is open. | |
+| 4 | Black tubular tray supports | Ø20 outside diameter × 50 high. The 2 mm wall is a modeling assumption. At 88 mm from the LiDAR center, each support masks about 13° in the model. | |
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| 1 | Mini USB Speaker | 3 W compact USB soundbar, wired, plug and play |
-| 1 | MillSO Mini USB Lavalier Microphone | Omnidirectional condenser microphone, USB interface, 2 m cable |
+### Charging and wiring status
 
-### Mechanical Components
+The viewer documents the current layout. The USB-C inlet and Pogo contacts share the ADM199 input. This places voltage on both inlet connections when either source is attached. Before powering the build, verify the ADM199 input and the actual Pogo polarity and current rating, and check for exposed-contact shorts and USB-C backfeed. USB-C input behavior is covered by the [USB-IF functional test specification](https://www.usb.org/sites/default/files/USB%20Type%20C%20Functional%20Test%20Specification%202023%2002%2023.pdf).
 
-| Qty | Component | Specification / Purpose |
-| --- | --- | --- |
-| TBD | 3D-Printed Chassis | Main structural frame |
-| TBD | 3D-Printed Housing | Protective and decorative enclosure |
-| TBD | 3D-Printed Component Mounts | Mounting solutions for electronic components and sensors |
-| TBD | 3D-Printed Cargo Platform | Modular platform for transporting small objects |
-| TBD | Fasteners | Mechanical assembly |
-| TBD | Wiring and Connectors | Internal electrical connections |
+Motor wire order, encoder supply and GPIO assignments must be verified on the physical parts and firmware. Cable geometry in the viewer is a routing reference. The CSI route uses approximately 94 mm of the 100 mm cable in the model, so that connection has limited assembly slack.
 
 ## Technical Specifications
 
@@ -254,7 +266,7 @@ flowchart TD
 | Motor Type | Brushed DC gear motors with encoders |
 | Motor Voltage | 12 V |
 | Motor Speed | 100 RPM |
-| Wheel Diameter | 68 mm |
+| Wheel Diameter | Approx. 68.5 mm in STEP. Installed diameter to be measured. |
 | Theoretical Maximum Speed | Approx. 0.34 m/s (1.23 km/h) |
 | Battery Type | 18650 Li-ion |
 | Battery Configuration | 3S2P |
@@ -262,10 +274,10 @@ flowchart TD
 | Nominal Battery Voltage | 11.1 V |
 | Maximum Battery Voltage | 12.6 V |
 | Battery Capacity | TBD |
-| Charging Current | 2 A |
+| Charging Current | Verify on the actual ADM199 setup |
 | Logic Power Supply | 5 V DC |
-| DC-DC Converter Capacity | 5 A |
-| LiDAR Field of View | 360° |
+| DC-DC Converter Capacity | 5 A nominal module rating |
+| LiDAR Field of View | 360° nominal. Four tray supports mask about 13° each in the model. |
 | LiDAR Scan Rate | 10 Hz |
 | LiDAR Maximum Range | 12 m |
 | IMU | MPU6050, 6-axis |
@@ -273,11 +285,11 @@ flowchart TD
 | Mapping | 2D SLAM |
 | Audio Output | 3 W USB speaker |
 | Audio Input | Omnidirectional USB microphone |
-| Video Input | Raspberry Pi Camera |
+| Video Input | CSI camera with a 39 × 39 mm board |
 | Connectivity | Wi-Fi and Bluetooth |
-| Charging Method | USB and autonomous contact-based charging |
+| Charging Method | USB-C or magnetic Pogo contacts in the current design |
 | Target Environment | Indoor |
-| Dimensions | TBD |
+| Chassis Footprint | Approx. 225 × 225 mm |
 | Weight | TBD |
 | Payload Capacity | TBD |
 | Battery Runtime | TBD |
