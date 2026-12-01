@@ -8,13 +8,11 @@ The goal is to create more than just a mobile robotic platform — a useful ever
 
 ## Interactive 3D viewer
 
-[**Download the self-contained XPlorer viewer**](docs/assembly/XPlorer-Konstruktionsverzeichnis.html) using GitHub's **Download raw file** button, then open the HTML in a WebGL-capable browser. It works offline. The base geometry comes from the Xplorer v58 STEP export. Electronics, cable routes, the cover, and the cargo tray are modeled for planning.
+[**Open the XPlorer construction and wiring viewer on GitHub Pages**](https://oliverruoff.github.io/XPlorer/assembly/XPlorer-Konstruktionsverzeichnis.html). For offline use, [download the self-contained HTML from GitHub](docs/assembly/XPlorer-Konstruktionsverzeichnis.html) using **Download raw file**.
 
-Rotate or zoom the model, use the exploded view, or isolate a level with **Solo**. You can hide or fade layers independently. Select a cable in the model or directory to highlight the cable, both components, and their connector positions. The viewer also has a touch layout.
+The viewer uses all 23 solids from `Xplorer_full_build_v1.step` (Fusion v102). Boards, connectors and harnesses are modeled from available measurements. Use the exploded view or isolate a level with **Solo**. Select a cable to highlight both endpoints and see its pin assignments and modeled length.
 
-| Assembled design | Exploded view |
-| --- | --- |
-| [![Assembled XPlorer with front cover, four cargo-tray supports and Pogo inlet](docs/assembly/viewer-assembled.png)](docs/assembly/viewer-assembled.png) | [![Exploded model showing the electronics and cable routes on each level](docs/assembly/viewer-exploded.png)](docs/assembly/viewer-exploded.png) |
+The new CAD leaves 15 mm between the E4 cover and the underside of the tray. The 33.5 mm LD19 intersects the tray in its proposed central position. The viewer preserves the original CAD and flags the mount for revision.
 
 ## Project Goals
 
@@ -139,6 +137,8 @@ flowchart TD
     UI[Remote User Interface]
     DOCK[Magnetic Pogo Dock]
     USBIN[USB-C Charging Inlet]
+    SELECT[Two-pole charge source selector]
+    BRANCH[Fused charge and load junction]
 
     PI[Raspberry Pi 4B]
     ESP[ESP32]
@@ -186,16 +186,21 @@ flowchart TD
     M1 -->|Encoder Feedback| ESP
     M2 -->|Encoder Feedback| ESP
 
-    DOCK --> CHG
-    CHG --> BMS
+    DOCK --> SELECT
+    USBIN --> SELECT
+    SELECT --> CHG
+    CHG --> BRANCH
     BMS <--> BAT
 
-    BMS --> BUCK
-    BMS --> MD1
-    BMS --> MD2
+    BMS <--> FUSE
+    FUSE <--> BRANCH
+    BRANCH --> SW
+    SW --> INA
+    INA --> BUCK
+    INA --> MD1
+    INA --> MD2
 
     BUCK --> PI
-    BUCK --> ESP
 ```
 
 ## Bill of Materials (BoM)
@@ -218,7 +223,7 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 
 | Qty | Component | Reference dimensions and purpose | Photo |
 | --- | --- | --- | --- |
-| 1 | Printed electronics shell | Imported from STEP. Floor at Z 48.75, upper rim at Z 95.75, and an approximately Ø35 cable pass-through. | |
+| 1 | Printed electronics shell | Imported from STEP. Floor at Z 48.75, upper rim at Z 90.75, and an approximately Ø35 cable pass-through. | |
 | 1 | ESP32 NodeMCU with CH340 | 54 × 27 × 13 with headers. USB-C protrudes 1.6 past the board edge. Runs motor and encoder control and reads both I²C sensors. | <a href="docs/hardware/photos/esp32.jpg"><img src="docs/hardware/photos/esp32.jpg" alt="esp32 photo" width="124"></a> |
 | 2 | DRV8871 breakout | Identical 25 × 21.5 boards. One H-bridge per drive motor. Header and terminals add to the installed envelope. | <a href="docs/hardware/photos/drv8871.jpg"><img src="docs/hardware/photos/drv8871.jpg" alt="drv8871 photo" width="124"></a> |
 | 1 | GY-521 / MPU6050 | 20.3 × 15.7 board and approximately 10 high with header. Six-axis IMU on I²C. | <a href="docs/hardware/photos/gy521.jpg"><img src="docs/hardware/photos/gy521.jpg" alt="gy521 photo" width="124"></a> |
@@ -228,7 +233,8 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 | 1 | QIQIAZI 5 V buck converter | 63 × 30 footprint. Nominal 5 A module rating. Check the output with the Pi, peripherals and drive system under load. | <a href="docs/hardware/photos/five-volt-buck.jpg"><img src="docs/hardware/photos/five-volt-buck.jpg" alt="five volt buck photo" width="124"></a> |
 | 1 | Round main power switch | Ø22.3 mounting cutout and 25 depth to the terminals. Select or verify its DC rating. | <a href="docs/hardware/photos/main-switch.jpg"><img src="docs/hardware/photos/main-switch.jpg" alt="main switch photo" width="124"></a> |
 | 1 | Main fuse and holder | Reserved in the viewer. Part and fuse rating remain open pending measured motor startup current and the final wire and contact ratings. | |
-| 1 | USB-C charging inlet | Planned behind a service flap. The current model routes it and the Pogo input in parallel to ADM199 VIN/GND. | |
+| 1 | USB-C charging inlet | Modeled behind a service flap. USB-C and Pogo go to separate inputs of a two-pole source selector. | |
+| 1 | Charge source selector | Two-pole ON–OFF–ON, break-before-make. Verify DC input-current rating and installation access. | |
 | — | Wiring and inter-level connectors | The viewer shows insulated splices and candidate positions for the harness connectors. Connector series, wire gauges, retention and strain relief remain open. | |
 
 ### Level 3 · Compute, camera and audio
@@ -236,25 +242,35 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 | Qty | Component | Reference dimensions and purpose | Photo |
 | --- | --- | --- | --- |
 | 1 | Raspberry Pi 4 Model B, 4 GB | 85 × 56 PCB and 58 × 49 mounting pitch. Receives regulated 5 V and connects to the ESP32 over USB serial. [Mechanical drawing](https://pip.raspberrypi.com/categories/559-mechanical) | <a href="docs/hardware/photos/raspberry-pi-4b.jpg"><img src="docs/hardware/photos/raspberry-pi-4b.jpg" alt="raspberry pi 4b photo" width="124"></a> |
-| 1 | CSI camera module | Measured 39 × 39 × approximately 26 including lens. The 100 mm ribbon cable runs to the Pi. The camera is behind a window in the proposed cover. | <a href="docs/hardware/photos/csi-camera.jpg"><img src="docs/hardware/photos/csi-camera.jpg" alt="csi camera photo" width="124"></a> |
+| 1 | CSI camera module | Measured 39 × 39 × approximately 26 including lens. The viewer specifies a 150 mm ribbon cable for the roughly 104 mm route to the Pi. The camera sits at the front opening in the CAD shell. | <a href="docs/hardware/photos/csi-camera.jpg"><img src="docs/hardware/photos/csi-camera.jpg" alt="csi camera photo" width="124"></a> |
 | 1 | USB speaker | [100 × 25 × 45 speaker assembly](https://www.amazon.de/dp/B0GSJXM2KD), mounted behind the cover grille. | |
 | 1 | MillSO USB lavalier microphone | [USB microphone](https://www.amazon.de/dp/B0DFY8Q4NT) with a 2 m cable. The viewer shows the spare cable coiled under the cover. | |
 | 1 | LD19 USB adapter | Measured 40 × 20.15 × approximately 9. The sensor lead is 100 mm and the USB lead is 130 mm. | [Sensor and adapter photo](docs/hardware/photos/ld19-and-usb-adapter.jpg) |
-| 1 | Upper carrier and removable cover | Design proposal following the STEP shell outline. The cover encloses the electronics, camera and speaker. | |
+| 1 | Upper carrier and removable cover | Original CAD bodies E3 and E4. Electronics and connector access are modeled. | |
 
 ### Levels 4 and 5 · LiDAR and cargo tray
 
 | Qty | Component | Reference dimensions and purpose | Photo |
 | --- | --- | --- | --- |
-| 1 | WayPonDEV FHL-LD19 LiDAR | 38.59 × 38.59 × 33.50. Centered at X = 0 and Y = 0. The nominal 360° scan is partially obstructed by the tray supports. [LD19 datasheet](https://raw.githubusercontent.com/May-DFRobot/DFRobot/master/LD19_Datasheet_v2.5.pdf) | <a href="docs/hardware/photos/ld19-and-usb-adapter.jpg"><img src="docs/hardware/photos/ld19-and-usb-adapter.jpg" alt="ld19 and usb adapter photo" width="124"></a> |
-| 1 | Printed cargo tray | Follows the chassis outline. The proposed base is 4 thick and the retaining rim is 9 high. Payload capacity is open. | |
-| 4 | Black tubular tray supports | Ø20 outside diameter × 50 high. The 2 mm wall is a modeling assumption. At 88 mm from the LiDAR center, each support masks about 13° in the model. | |
+| 1 | WayPonDEV FHL-LD19 LiDAR | 38.59 × 38.59 × 33.50. Centered at X = 0 and Y = 0. The proposed location intersects the original tray. Revise the mount and verify the optical clearance and support blind sectors. [LD19 datasheet](https://raw.githubusercontent.com/May-DFRobot/DFRobot/master/LD19_Datasheet_v2.5.pdf) | <a href="docs/hardware/photos/ld19-and-usb-adapter.jpg"><img src="docs/hardware/photos/ld19-and-usb-adapter.jpg" alt="ld19 and usb adapter photo" width="124"></a> |
+| 1 | Printed cargo tray | Original STEP body, Z 179.75–190.75. Payload capacity is open. | |
+| 4 | Black tubular tray supports | Original STEP supports, approximately Ø24 × 36. Recheck support height and blind sectors after revising the LiDAR mount. | |
 
 ### Charging and wiring status
 
-The viewer documents the current layout. The USB-C inlet and Pogo contacts share the ADM199 input. This places voltage on both inlet connections when either source is attached. Before powering the build, verify the ADM199 input and the actual Pogo polarity and current rating, and check for exposed-contact shorts and USB-C backfeed. USB-C input behavior is covered by the [USB-IF functional test specification](https://www.usb.org/sites/default/files/USB%20Type%20C%20Functional%20Test%20Specification%202023%2002%2023.pdf).
+The charging layout uses a two-pole selector with a center-off position to isolate the USB-C and Pogo inputs. Confirm the ADM199 variant and charger settings. The ADM199-3S2A listing specifies a 3–6 V input. A 5 V / 3 A USB-C source cannot supply the advertised 12.6 V / 2 A charging output. Verify the supported charging current at the chosen input and check the actual BMS charge terminals, source voltage, Pogo polarity, current rating and fuse. [ADM199 manufacturer data](https://www.ww.adeept.com/li-ion-battery-charger-m-3s2a_p0415.html)
 
-Motor wire order, encoder supply and GPIO assignments must be verified on the physical parts and firmware. Cable geometry in the viewer is a routing reference. The CSI route uses approximately 94 mm of the 100 mm cable in the model, so that connection has limited assembly slack.
+| ESP32 function | GPIO |
+| --- | --- |
+| DRV8871 left IN1 / IN2 | 25 / 26 |
+| DRV8871 right IN1 / IN2 | 27 / 14 |
+| Left encoder A / B | 32 / 33 |
+| Right encoder A / B | 34 / 35 |
+| Shared I²C SDA / SCL | 21 / 22 |
+
+Match the controller firmware to this assignment. Verify physical motor/encoder pin order, supply voltage and output levels before wiring. GPIO34 and 35 are input-only and need external pull-ups to 3.3 V for open-collector signals. Pi-to-ESP32 USB carries serial and ESP32 power. [ESP32 datasheet](https://documentation.espressif.com/esp32_datasheet_en.html)
+
+The viewer gives installed routing lengths. Plug clearance, cable radius, strain relief and mechanical fit still require checking on the assembled robot.
 
 ## Technical Specifications
 
@@ -277,7 +293,7 @@ Motor wire order, encoder supply and GPIO assignments must be verified on the ph
 | Charging Current | Verify on the actual ADM199 setup |
 | Logic Power Supply | 5 V DC |
 | DC-DC Converter Capacity | 5 A nominal module rating |
-| LiDAR Field of View | 360° nominal. Four tray supports mask about 13° each in the model. |
+| LiDAR Field of View | 360° nominal. Installed field of view depends on the revised mount and support positions. |
 | LiDAR Scan Rate | 10 Hz |
 | LiDAR Maximum Range | 12 m |
 | IMU | MPU6050, 6-axis |
