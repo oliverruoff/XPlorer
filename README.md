@@ -10,9 +10,9 @@ The goal is to create more than just a mobile robotic platform — a useful ever
 
 [**Open the XPlorer construction and wiring viewer on GitHub Pages**](https://oliverruoff.github.io/XPlorer/assembly/XPlorer-Konstruktionsverzeichnis.html). For offline use, [download the self-contained HTML from GitHub](docs/assembly/XPlorer-Konstruktionsverzeichnis.html) using **Download raw file**.
 
-The viewer uses all 23 solids from `Xplorer_full_build_v1.step` (Fusion v102). Boards, connectors and harnesses are modeled from available measurements. Use the exploded view or isolate a level with **Solo**. Select a cable to highlight both endpoints and see its pin assignments and modeled length.
+The viewer uses all 23 solids from `Xplorer_full_build_v1.step` (Fusion v102). Boards, connectors and harnesses are modeled from available measurements. Use the exploded view or isolate a level with **Fokus**. Select a cable to highlight both endpoints and see its pin assignments and modeled length.
 
-The new CAD leaves 15 mm between the E4 cover and the underside of the tray. The 33.5 mm LD19 intersects the tray in its proposed central position. The viewer preserves the original CAD and flags the mount for revision.
+The LiDAR is recessed in E4. Its scan ring sits between the cover and the empty cargo tray. The viewer shows a stepped installation envelope based on the opening. Check the actual sensor against it before assembly.
 
 ## Project Goals
 
@@ -136,9 +136,7 @@ flowchart TD
     HA[Home Assistant]
     UI[Remote User Interface]
     DOCK[Magnetic Pogo Dock]
-    USBIN[USB-C Charging Inlet]
-    SELECT[Two-pole charge source selector]
-    BRANCH[Fused charge and load junction]
+    USBIN[Onboard ADM199 USB-C]
 
     PI[Raspberry Pi 4B]
     ESP[ESP32]
@@ -161,7 +159,6 @@ flowchart TD
     BMS[3S BMS]
     CHG[ADM199 Charger]
     BUCK[5V Buck Converter]
-    FUSE[Main Fuse]
     SW[Main Switch]
 
     HA <-->|Network| PI
@@ -186,15 +183,12 @@ flowchart TD
     M1 -->|Encoder Feedback| ESP
     M2 -->|Encoder Feedback| ESP
 
-    DOCK --> SELECT
-    USBIN --> SELECT
-    SELECT --> CHG
-    CHG --> BRANCH
+    DOCK -->|5 V VIN| CHG
+    USBIN --> CHG
+    CHG --> BMS
     BMS <--> BAT
 
-    BMS <--> FUSE
-    FUSE <--> BRANCH
-    BRANCH --> SW
+    BMS --> SW
     SW --> INA
     INA --> BUCK
     INA --> MD1
@@ -229,12 +223,9 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 | 1 | GY-521 / MPU6050 | 20.3 × 15.7 board and approximately 10 high with header. Six-axis IMU on I²C. | <a href="docs/hardware/photos/gy521.jpg"><img src="docs/hardware/photos/gy521.jpg" alt="gy521 photo" width="124"></a> |
 | 1 | INA226 current monitor with R002 shunt | 26 × 22 × 14 body including terminal blocks. Senses voltage and load current and reports over I²C. Confirm the module's terminal polarity and current limit. | <a href="docs/hardware/photos/ina226.jpg"><img src="docs/hardware/photos/ina226.jpg" alt="ina226 photo" width="124"></a> |
 | 1 | HW-375 BMS | 3S board marked 20 A. Approximate 59 × 20 footprint and measured height 5. The markings do not establish a safe continuous current for the assembled robot. | <a href="docs/hardware/photos/hw375-bms.jpg"><img src="docs/hardware/photos/hw375-bms.jpg" alt="hw375 bms photo" width="124"></a> |
-| 1 | Adeept ADM199 charging module | 37 × 17 footprint including the shown USB-C end. Confirm the actual VIN range, charging current and required input power. | <a href="docs/hardware/photos/adm199.jpg"><img src="docs/hardware/photos/adm199.jpg" alt="adm199 photo" width="124"></a> |
+| 1 | Adeept ADM199 charging module | 37 × 17 footprint. The onboard USB-C port faces the rear CAD slot. Confirm the actual VIN range, charging current and required input power. | <a href="docs/hardware/photos/adm199.jpg"><img src="docs/hardware/photos/adm199.jpg" alt="adm199 photo" width="124"></a> |
 | 1 | QIQIAZI 5 V buck converter | 63 × 30 footprint. Nominal 5 A module rating. Check the output with the Pi, peripherals and drive system under load. | <a href="docs/hardware/photos/five-volt-buck.jpg"><img src="docs/hardware/photos/five-volt-buck.jpg" alt="five volt buck photo" width="124"></a> |
 | 1 | Round main power switch | Ø22.3 mounting cutout and 25 depth to the terminals. Select or verify its DC rating. | <a href="docs/hardware/photos/main-switch.jpg"><img src="docs/hardware/photos/main-switch.jpg" alt="main switch photo" width="124"></a> |
-| 1 | Main fuse and holder | Reserved in the viewer. Part and fuse rating remain open pending measured motor startup current and the final wire and contact ratings. | |
-| 1 | USB-C charging inlet | Modeled behind a service flap. USB-C and Pogo go to separate inputs of a two-pole source selector. | |
-| 1 | Charge source selector | Two-pole ON–OFF–ON, break-before-make. Verify DC input-current rating and installation access. | |
 | — | Wiring and inter-level connectors | The viewer shows insulated splices and candidate positions for the harness connectors. Connector series, wire gauges, retention and strain relief remain open. | |
 
 ### Level 3 · Compute, camera and audio
@@ -244,7 +235,7 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 | 1 | Raspberry Pi 4 Model B, 4 GB | 85 × 56 PCB and 58 × 49 mounting pitch. Receives regulated 5 V and connects to the ESP32 over USB serial. [Mechanical drawing](https://pip.raspberrypi.com/categories/559-mechanical) | <a href="docs/hardware/photos/raspberry-pi-4b.jpg"><img src="docs/hardware/photos/raspberry-pi-4b.jpg" alt="raspberry pi 4b photo" width="124"></a> |
 | 1 | CSI camera module | Measured 39 × 39 × approximately 26 including lens. The viewer specifies a 150 mm ribbon cable for the roughly 104 mm route to the Pi. The camera sits at the front opening in the CAD shell. | <a href="docs/hardware/photos/csi-camera.jpg"><img src="docs/hardware/photos/csi-camera.jpg" alt="csi camera photo" width="124"></a> |
 | 1 | USB speaker | [100 × 25 × 45 speaker assembly](https://www.amazon.de/dp/B0GSJXM2KD), mounted behind the cover grille. | |
-| 1 | MillSO USB lavalier microphone | [USB microphone](https://www.amazon.de/dp/B0DFY8Q4NT) with a 2 m cable. The viewer shows the spare cable coiled under the cover. | |
+| 1 | MillSO USB lavalier microphone | [USB microphone](https://www.amazon.de/dp/B0DFY8Q4NT) with a 2 m cable. The capsule sits behind the opening next to the speaker. Spare cable coils in the pocket behind it. | |
 | 1 | LD19 USB adapter | Measured 40 × 20.15 × approximately 9. The sensor lead is 100 mm and the USB lead is 130 mm. | [Sensor and adapter photo](docs/hardware/photos/ld19-and-usb-adapter.jpg) |
 | 1 | Upper carrier and removable cover | Original CAD bodies E3 and E4. Electronics and connector access are modeled. | |
 
@@ -252,13 +243,13 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 
 | Qty | Component | Reference dimensions and purpose | Photo |
 | --- | --- | --- | --- |
-| 1 | WayPonDEV FHL-LD19 LiDAR | 38.59 × 38.59 × 33.50. Centered at X = 0 and Y = 0. The proposed location intersects the original tray. Revise the mount and verify the optical clearance and support blind sectors. [LD19 datasheet](https://raw.githubusercontent.com/May-DFRobot/DFRobot/master/LD19_Datasheet_v2.5.pdf) | <a href="docs/hardware/photos/ld19-and-usb-adapter.jpg"><img src="docs/hardware/photos/ld19-and-usb-adapter.jpg" alt="ld19 and usb adapter photo" width="124"></a> |
+| 1 | WayPonDEV FHL-LD19 LiDAR | 38.59 × 38.59 × 33.50. Centered at X = 0 and Y = 0. The viewer shows the recessed installation envelope. Verify the actual module dimensions and support blind sectors. [LD19 datasheet](https://raw.githubusercontent.com/May-DFRobot/DFRobot/master/LD19_Datasheet_v2.5.pdf) | <a href="docs/hardware/photos/ld19-and-usb-adapter.jpg"><img src="docs/hardware/photos/ld19-and-usb-adapter.jpg" alt="ld19 and usb adapter photo" width="124"></a> |
 | 1 | Printed cargo tray | Original STEP body, Z 179.75–190.75. Payload capacity is open. | |
-| 4 | Black tubular tray supports | Original STEP supports, approximately Ø24 × 36. Recheck support height and blind sectors after revising the LiDAR mount. | |
+| 4 | Black tubular tray supports | Original STEP supports, approximately Ø24 × 36. The poles create the space for the exposed scan ring. | |
 
 ### Charging and wiring status
 
-The charging layout uses a two-pole selector with a center-off position to isolate the USB-C and Pogo inputs. Confirm the ADM199 variant and charger settings. The ADM199-3S2A listing specifies a 3–6 V input. A 5 V / 3 A USB-C source cannot supply the advertised 12.6 V / 2 A charging output. Verify the supported charging current at the chosen input and check the actual BMS charge terminals, source voltage, Pogo polarity, current rating and fuse. [ADM199 manufacturer data](https://www.ww.adeept.com/li-ion-battery-charger-m-3s2a_p0415.html)
+The ADM199 sits at the rear edge with its onboard USB-C port accessible through the original slot. Pogo connects to VIN/GND IN. Use one charging source at a time and verify whether USB-C backfeeds the Pogo contacts. The listed ADM199-3S2A accepts 3–6 V. Verify the charger settings against the input power and confirm the BMS terminals and protection on the physical modules. [ADM199 manufacturer data](https://www.ww.adeept.com/li-ion-battery-charger-m-3s2a_p0415.html)
 
 | ESP32 function | GPIO |
 | --- | --- |
@@ -293,7 +284,7 @@ The viewer gives installed routing lengths. Plug clearance, cable radius, strain
 | Charging Current | Verify on the actual ADM199 setup |
 | Logic Power Supply | 5 V DC |
 | DC-DC Converter Capacity | 5 A nominal module rating |
-| LiDAR Field of View | 360° nominal. Installed field of view depends on the revised mount and support positions. |
+| LiDAR Field of View | 360° nominal. The support poles may mask parts of the scan. |
 | LiDAR Scan Rate | 10 Hz |
 | LiDAR Maximum Range | 12 m |
 | IMU | MPU6050, 6-axis |
@@ -384,7 +375,6 @@ Planned safety mechanisms include:
 - Physical main power switch
 - Battery overcharge and over-discharge protection
 - Battery short-circuit and overcurrent protection
-- Appropriately rated battery fuse
 - Communication watchdog
 - Automatic motor shutdown on communication loss
 - Configurable maximum speed
