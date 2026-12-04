@@ -14,7 +14,6 @@ h2{font-size:15px;margin:0 0 14px;font-weight:750;letter-spacing:.01em}h3{font-s
 .controls{padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid var(--line)}
 .level{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;column-gap:5px;margin:0 0 12px}.level label{display:flex;align-items:center;gap:5px;font-size:13px;font-weight:650}input{accent-color:var(--accent)}
 .ghost{border:1px solid var(--line);color:var(--muted);background:#f7fafb;border-radius:5px;padding:3px 5px;font-size:11px;white-space:nowrap}
-.range-label{display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:7px}.range-label output{font-size:12px;color:var(--muted)}#explode{width:100%}
 .flags{display:flex;flex-direction:column;gap:9px;margin-top:11px;font-size:13px;color:var(--muted)}
 .legend{display:flex;flex-wrap:wrap;gap:6px}.legend button{border:1px solid var(--line);border-radius:20px;background:white;color:#344956;padding:5px 8px;font-size:11.5px}.legend i,.dot{display:inline-block;width:8px;height:8px;border-radius:10px;background:var(--wire);margin-right:5px}.legend button[aria-pressed=false]{opacity:.38}
 .center{min-width:0;display:flex;flex-direction:column}.viewbar{display:flex;align-items:center;justify-content:space-between;padding:11px 15px;background:#f8fafb;border-bottom:1px solid var(--line);gap:8px}.views{display:flex;flex-wrap:wrap;gap:5px}
@@ -46,7 +45,12 @@ dialog{border:1px solid var(--line);border-radius:14px;max-width:min(820px,92vw)
  .details #close-details{position:absolute;top:7px;right:8px;min-width:40px;min-height:38px}
  dialog{padding:16px;max-height:88dvh}
 }
-@media(min-width:791px){#close-details{display:none}}
+@media(min-width:791px){
+  #close-details{display:none}
+  .details.has-wiring{position:relative}
+  .details.has-wiring h3{padding-right:40px}
+  .details.has-wiring #close-details{display:block;position:absolute;top:7px;right:9px;min-width:32px;font-size:17px}
+}
 #zoom-box{position:absolute;pointer-events:none;border:1px solid #158faa;background:#35b7d22e;z-index:3}
 #orbit-menu{position:absolute;z-index:5;padding:5px;background:white;border:1px solid #b7cbd6;border-radius:7px;box-shadow:0 5px 18px #132b4440}
 #orbit-menu button{display:block;width:100%;padding:7px 10px;border:0;background:white;text-align:left;color:var(--ink);font-size:12px;border-radius:4px}
@@ -145,16 +149,46 @@ dialog::backdrop{background:#19233173;backdrop-filter:blur(4px)}
   .wiring-terminal img{justify-self:center}
   .wiring-terminal span{text-align:center}
 }
+
+.model-controls{position:absolute;z-index:4;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px;max-width:calc(100% - 14px);color:#293e50;pointer-events:none}
+.explode-control,#quick-layers button{pointer-events:auto}
+.explode-control{display:flex;align-items:center;gap:5px;width:clamp(112px,23vw,166px);min-height:33px;padding:0 7px;border:1px solid #fff9;border-radius:999px;background:linear-gradient(150deg,#ffffffa6,#f3f8fc4d);box-shadow:inset 0 1px 0 #fff,0 3px 12px #253c5319;backdrop-filter:blur(14px) saturate(1.25)}
+.explode-control label{display:grid;place-items:center;flex:none;cursor:pointer}
+.model-controls svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.explode-control output{flex:none;min-width:31px;text-align:right;font-size:10px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+#explode{flex:1;min-width:0;width:100%;height:28px;margin:0;cursor:ew-resize;appearance:none;background:transparent}
+#explode::-webkit-slider-runnable-track{height:3px;border-radius:999px;background:#546f8659}
+#explode::-webkit-slider-thumb{appearance:none;width:15px;height:15px;margin-top:-6px;border:1px solid #fff;border-radius:50%;background:linear-gradient(145deg,#fff,#d7e8f4);box-shadow:0 1px 4px #203f6760}
+#explode::-moz-range-track{height:3px;border-radius:999px;background:#546f8659}
+#explode::-moz-range-thumb{width:14px;height:14px;border:1px solid #fff;border-radius:50%;background:linear-gradient(145deg,#fff,#d7e8f4);box-shadow:0 1px 4px #203f6760}
+#quick-layers{display:flex;gap:2px}
+#quick-layers button{position:relative;display:grid;place-items:center;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:50%;background:#ffffff33;color:#607489;transition:background .15s,color .15s}
+#quick-layers button[aria-pressed=true]{color:#28485e}
+#quick-layers button[aria-pressed=false]::after{content:"";position:absolute;width:18px;height:1.5px;border-radius:2px;background:currentColor;transform:rotate(-45deg);box-shadow:0 0 0 1px #e8eff5}
+#quick-layers button:hover,#quick-layers button:focus-visible{background:#ffffffb3;border-color:#fff9;color:#155d85}
+@media(max-width:790px){
+  .model-controls{top:6px;gap:4px}
+  #quick-layers{gap:0}
+  #quick-layers button{width:34px;height:40px}
+}
+@media(prefers-reduced-motion:reduce){#quick-layers button{transition:none}}
 </style></head>
 <body>
 <header class="header"><div class="brand"><div class="mark" aria-hidden="true">X</div><div><strong>XPlorer</strong><small>Assembly · STEP v102</small></div></div><div class="head-right"><span id="stats"></span><button id="open-doc">Wiring plan</button></div></header>
 <main class="workspace">
 <aside class="left"><section class="controls"><div class="section-head"><h2>Layers</h2><button class="ghost" id="show-all">Show all</button></div><div id="levels"></div></section>
-<section class="controls"><label class="range-label" for="explode">Explode distance <output id="amount">0 mm</output></label><input id="explode" type="range" value="0" min="0" max="110">
-<div class="flags"><label><input id="hood" type="checkbox" checked> E4 CAD lid</label><label><input id="pins" type="checkbox"> Terminal points</label><label><input id="scan" type="checkbox"> LiDAR scan plane</label><label><input id="grid" type="checkbox" checked> Assembly grid</label></div></section>
+<section class="controls"><div class="flags"><label><input id="pins" type="checkbox"> Terminal points</label><label><input id="scan" type="checkbox"> LiDAR scan plane</label><label><input id="grid" type="checkbox" checked> Assembly grid</label></div></section>
 <section><h2>Cable groups</h2><div class="legend" id="legend"></div></section></aside>
 <section class="center"><nav class="viewbar" aria-label="Views"><div class="views"><button data-view="iso">3D</button><button data-view="top">Top</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="rear">Rear</button></div><button class="outline" id="reset" aria-label="Reset view" title="Reset view">Reset</button></nav>
-<div id="viewport"><div id="zoom-box" hidden></div><div id="orbit-menu" hidden><button id="set-pivot">Set orbit pivot</button><button id="fit-view">Fit model · F6</button></div><div class="hint">Drag middle mouse button to pan &nbsp; / &nbsp; Shift + middle mouse drag to orbit &nbsp; / &nbsp; Scroll to zoom</div><div class="hint touch-hint">Swipe to orbit &nbsp; / &nbsp; Use two fingers to zoom and pan</div><div class="axes">Z ↑ &nbsp; · &nbsp; Front −Y &nbsp; · &nbsp; 20 mm grid</div></div>
+<div id="viewport"><div class="model-controls" role="group" aria-label="Model controls">
+  <div class="explode-control">
+    <label for="explode" title="Explode distance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5M3 18l9 5 9-5"/></svg></label>
+    <output id="amount" for="explode">0 mm</output>
+    <input id="explode" aria-label="Explode distance" type="range" value="0" min="0" max="110">
+  </div>
+  <div id="quick-layers" role="group" aria-label="Toggle layers"></div>
+</div>
+<div id="zoom-box" hidden></div><div id="orbit-menu" hidden><button id="set-pivot">Set orbit pivot</button><button id="fit-view">Fit model · F6</button></div><div class="hint">Drag middle mouse button to pan &nbsp; / &nbsp; Shift + middle mouse drag to orbit &nbsp; / &nbsp; Scroll to zoom</div><div class="hint touch-hint">Swipe to orbit &nbsp; / &nbsp; Use two fingers to zoom and pan</div><div class="axes">Z ↑ &nbsp; · &nbsp; Front −Y &nbsp; · &nbsp; 20 mm grid</div></div>
 <div class="details" id="details" aria-live="polite"></div></section>
 <aside class="right"><h2>Components and cables</h2><input id="search" type="search" placeholder="Search, e.g. Pogo or CSI" aria-label="Search components and cables"><div class="tabs" aria-label="Filter"><button class="active" data-tab="All">All</button><button data-tab="Components">Components</button><button data-tab="Cables">Cables</button></div><div id="status"></div><div id="rows"></div></aside>
 </main><nav class="mobile-nav" aria-label="Mobile navigation"><button data-panel="model" class="active">3D model</button><button data-panel="layers">Layers</button><button data-panel="list">Directory</button></nav>
@@ -183,7 +217,7 @@ dialog::backdrop{background:#19233173;backdrop-filter:blur(4px)}
 </tbody></table>
 <p>The harness colors match the photographed XPlorer motors. The functions follow the corresponding JGA25-371 wiring diagram. Confirm the pinout and 3.3 V encoder compatibility on the installed GS20179-05 motors before powering them. <a href="https://manuals.plus/ae/32855816016">JGA25-371 wiring diagram</a></p></div>
 <div class="doc-block"><h3>Battery, current sensing and Pi</h3>
-<div class="flow">3S2P → HW-375 P+ → Main switch → INA226 SHUNT IN → SHUNT OUT → 2 × DRV8871 VM und Buck IN+.</div>
+<div class="flow">3S2P → HW-375 P+ → Main switch → INA226 SHUNT IN → SHUNT OUT → 2 × DRV8871 VM and buck IN+.</div>
 <p>P− is the common load ground. Power the Pi from the regulated buck converter through USB-C. Power the ESP32 through a Pi USB port and use the CH340 for serial communication. Leave ESP32 VIN disconnected. The Pi also powers the LD19 adapter, speaker and microphone over USB. Check the total Pi USB power budget. Connect the camera via CSI.</p>
 <p>Run each cable continuously through the tray opening to its destination. Battery leads P0–P3 go directly to the BMS pads B−, B1, B2 and B+. Each motor's M1/M2 leads go to its DRV8871, and its encoder leads go to the ESP32. Dock +/− go to ADM199 VIN and GND IN. The middle cell pair faces the opposite way to shorten the two series links. Red identifies positive terminals and black identifies negative terminals. The marked end of the leftmost pair in the chassis view is pack positive (P3). P0 is pack negative. P1 and P2 are the intermediate cell taps. Red identifies positive battery leads, cell taps and series links. Black identifies negative battery leads. Size wiring, protection and the shunt for actual startup and continuous current. Route encoder and I²C cables away from motor wiring.</p></div>
 <div class="doc-block"><h3>Charging path</h3>
@@ -4636,7 +4670,7 @@ function lh(wire,explode){
   line(previous,end);
   return path;
 }
-function ef(i,e){let t=lh(i,e),n=Math.max(16,Math.ceil(t.getLength()/.7));if(!i.ribbon){let l=new Fr(t,n,i.radius,8,!1),c=l.attributes.position,h=t.getLength(),d=new I;for(let u=0;u<=n;u++){let f=u/n,g=t.getPointAt(f),y=Math.min(1,f*h/6,(1-f)*h/6),m=(.34+(i.radius-.34)*y)/i.radius;for(let p=0;p<=8;p++){let S=u*9+p;d.fromBufferAttribute(c,S).sub(g).multiplyScalar(m).add(g),c.setXYZ(S,d.x,d.y,d.z)}}return l}let s=[],r=[];for(let o=0;o<=n;o++){let l=o/n,c=t.getPointAt(l),h=t.getTangentAt(l),d=new ie(h.y,-h.x).normalize();d.lengthSq()<.5&&d.set(1,0);for(let u of[-7.5,7.5])s.push(c.x+u*d.x,c.y+u*d.y,c.z);if(o){let u=(o-1)*2;r.push(u,u+1,u+2,u+1,u+3,u+2)}}let a=new Dt;return a.setAttribute("position",new rt(s,3)),a.setIndex(r),a.computeVertexNormals(),a}const batteryRed="#d32f2f",batteryBlack="#15171a";
+function ef(i,e){let t=lh(i,e),n=Math.max(16,Math.ceil(t.getLength()/.7));if(!i.ribbon){let l=new Fr(t,n,i.radius,8,!1),c=l.attributes.position,h=t.getLength(),d=new I;for(let u=0;u<=n;u++){let f=u/n,g=t.getPointAt(f),y=Math.min(1,f*h/6,(1-f)*h/6),m=(.34+(i.radius-.34)*y)/i.radius;for(let p=0;p<=8;p++){let S=u*9+p;d.fromBufferAttribute(c,S).sub(g).multiplyScalar(m).add(g),c.setXYZ(S,d.x,d.y,d.z)}}return l}let s=[],r=[],uv=[];for(let o=0;o<=n;o++){let l=o/n,c=t.getPointAt(l),h=t.getTangentAt(l),d=new ie(h.y,-h.x).normalize();d.lengthSq()<.5&&d.set(1,0);for(let u of[-7.5,7.5])s.push(c.x+u*d.x,c.y+u*d.y,c.z);uv.push(l,0,l,1);if(o){let u=(o-1)*2;r.push(u,u+1,u+2,u+1,u+3,u+2)}}let a=new Dt;return a.setAttribute("position",new rt(s,3)),a.setAttribute("uv",new rt(uv,2)),a.setIndex(r),a.computeVertexNormals(),a}const batteryRed="#d32f2f",batteryBlack="#15171a";
 var G_=[["bat1","bat2"],["bat3","bat4"],["bat5","bat6"]];for(let[i,[e,t]]of G_.entries())for(let n of["+","−"]){let s=Li(cn[e],n),r=Li(cn[t],n),a=ss(s),o=ss(r),l=(a.y+o.y)/2+(n==="+"?3:-3);Qd("Cell pair "+(i+1)+" · "+n,"tap",s,r,[ee(a.x,l,35,0),ee(o.x,l,35,0)],{radius:1.1,color:n==="+"?batteryRed:batteryBlack})}for(const [name,source,target] of [
   ["Series link P1",cn.bat5,cn.bat4],
   ["Series link P2",cn.bat3,cn.bat2]
@@ -4734,7 +4768,46 @@ ch.push(ee(86,-69,109,2),ee(79,-68,131,2),ee(67,-65,132,2),ee(60,-55,124,2),ee(5
 
 at("Microphone → Pi","usb",Tl,"Fixed USB lead",Ot,"USB 3",ch,{radius:1.12,limit:2e3,note:"The coil shows the planned slack. Verify minimum bend radius and actual cable length."});at("Camera → Pi · CSI","ribbon",Fi,"CSI",Ot,"CSI",[ee(-49,-65,133,2),ee(-21,-37,127,2),ee(-6,-23,115,2)],{limit:150,ribbon:!0,note:"The route calls for a 150 mm CSI cable. The existing 100 mm cable leaves insufficient installation slack. Check the camera connector orientation."});at("LD19 → Adapter","charge",Oi,"LD19",ha,"LD19",[ee(-11,23,156,3),ee(-11,25,153,2),ee(-11,25,148,2),ee(-11,25,125,2),ee(-2,33,112,2)],{limit:100,radius:1.3,note:"The cable runs below the scan plane. Verify connector clearance and room for bends on the kit."});at("LiDAR-Adapter → Pi · USB","usb",ha,"USB",Ot,"USB 4",[ee(58,38,108,2),ee(62,6,113,2),ee(51,-.4,118,2)],{limit:130,radius:1.4});at("IMU GY-521 · AD0 → GND","logic",Hs,"AD0",Hs,"GND",[ee(-5,-33,65),ee(5,-33,65)],{radius:.5});
 
-for(let i of di)i.mesh.geometry=ef(i,0);var hh=vt("#search"),Od=vt("#rows"),H_=vt("#status"),ra=vt("#details"),W_=new Set(["STEP v102","Manufacturer dimensions","Manufacturer specifications","Dimensioned image","Dimensioned image + measurement","Measurement"]);var tf={power:"Power +",ground:"Ground",logic:"Control",motor:"Motor",usb:"USB",ribbon:"CSI",charge:"Charging / LiDAR",tap:"Battery"},Gs=new Set(Object.keys(tf)),X_=i=>String(i).replace(/[&<>"']/g,e=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[e]),th=i=>new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(i),ln=i=>X_(i),Ws=new En;Ws.name="Highlighted cable and terminals";Ui.add(Ws);var q_=new Bn({color:"#ffcc4a",depthTest:!1,depthWrite:!1,toneMapped:!1}),Y_=new Bn({color:"#09bed2",transparent:!0,opacity:.29,depthTest:!1,depthWrite:!1,toneMapped:!1}),Z_=new Bn({color:"#e4fbff",depthTest:!1,depthWrite:!1,toneMapped:!1}),K_=new Ki(2.4,16,12);const relatedCableMaterial=new Bn({color:"#f5a640",depthTest:!1,depthWrite:!1,toneMapped:!1});
+for(let i of di)i.mesh.geometry=ef(i,0);var hh=vt("#search"),Od=vt("#rows"),H_=vt("#status"),ra=vt("#details"),W_=new Set(["STEP v102","Manufacturer dimensions","Manufacturer specifications","Dimensioned image","Dimensioned image + measurement","Measurement"]);var tf={power:"Power +",ground:"Ground",logic:"Control",motor:"Motor",usb:"USB",ribbon:"CSI",charge:"Charging / LiDAR",tap:"Battery"},Gs=new Set(Object.keys(tf)),X_=i=>String(i).replace(/[&<>"']/g,e=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[e]),th=i=>new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(i),ln=i=>X_(i),Ws=new En;Ws.name="Highlighted cable and terminals";Ui.add(Ws);var Y_=new Bn({color:"#09bed2",transparent:!0,opacity:.29,depthTest:!1,depthWrite:!1,toneMapped:!1}),Z_=new Bn({color:"#e4fbff",depthTest:!1,depthWrite:!1,toneMapped:!1}),K_=new Ki(2.4,16,12);const relatedCableMaterial=new Bn({color:"#a682ff",side:_n,depthTest:false,depthWrite:false,toneMapped:false});
+const reducedCableMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
+const cableTraceVertexShader=`
+  varying float alongCable;
+  varying float facing;
+  uniform float expansion;
+  void main() {
+    alongCable = uv.x;
+    vec3 surface = position + normal * expansion;
+    vec4 viewPosition = modelViewMatrix * vec4(surface, 1.0);
+    facing = abs(dot(normalize(normalMatrix * normal), normalize(-viewPosition.xyz)));
+    gl_Position = projectionMatrix * viewPosition;
+  }
+`;
+const selectedCableMaterial=new kn({
+  side:_n,depthTest:false,depthWrite:false,toneMapped:false,
+  uniforms:{phase:{value:0},expansion:{value:0}},
+  vertexShader:cableTraceVertexShader,
+  fragmentShader:`
+    varying float alongCable;
+    varying float facing;
+    uniform float phase;
+    void main() {
+      float pulse = 1.0 - smoothstep(0.025, 0.19, abs(fract(2.0 * alongCable - phase) - 0.5));
+      float sheen = smoothstep(0.38, 0.96, facing);
+      vec3 blue = mix(vec3(0.04, 0.34, 0.79), vec3(0.23, 0.83, 1.0), sheen);
+      gl_FragColor = vec4(mix(blue, vec3(0.94, 1.0, 1.0), pulse * (0.32 + 0.68 * sheen)), 1.0);
+    }
+  `
+});
+const selectedCableHalo=new kn({
+  side:_n,depthTest:false,depthWrite:false,transparent:true,toneMapped:false,
+  uniforms:{expansion:{value:0.65}},
+  vertexShader:cableTraceVertexShader,
+  fragmentShader:`
+    void main() {
+      gl_FragColor = vec4(0.04, 0.49, 0.98, 0.32);
+    }
+  `
+});
 function connectedCables(selected){
   const atContact=new Map();
   const contact=port=>port.junction===undefined?port:port.o.id+":"+port.junction;
@@ -4765,9 +4838,10 @@ function uh(){
     Ws.add(mesh);
   };
   const ports=new Set();
-  for(const cable of connectedCables(selected)){
+  for(const cable of cableFocus.cables){
     const primary=cable===selected;
-    overlay(cable.mesh.geometry,primary?q_:relatedCableMaterial,cable.mesh.matrix,primary?32:31);
+    if(primary) overlay(cable.mesh.geometry,selectedCableHalo,cable.mesh.matrix,31.5);
+    overlay(cable.mesh.geometry,primary?selectedCableMaterial:relatedCableMaterial,cable.mesh.matrix,primary?32:31);
     ports.add(cable.a);
     ports.add(cable.b);
   }
@@ -4784,11 +4858,58 @@ function uh(){
     overlay(K_,Z_,new pt().makeTranslation(point.x,point.y,point.z),33);
   }
 }
-function dh(i){return Gs.has(i.kind)&&(xt.level[i.a.o.level].visible||xt.level[i.b.o.level].visible)}function as(){for(let[i,e]of Ml.entries())e.visible=xt.level[i].visible;for(let i of Ks)i.group.traverse(e=>{if(!e.isMesh||e===rs||oa.includes(e))return;let t=xt.level[i.level].opacity;e.material.transparent=t<1,e.material.opacity=t,e.material.depthWrite=t===1});Qs.group.visible=vt("#hood").checked;for(let i of oa)i.visible=xt.pins;for(let i of di)i.mesh.visible=dh(i);uh(),Xs()}function nf(i){let e=xt.explode,t=Rt.position.clone().sub(ut.target).multiplyScalar((113+i)/(113+e));ut.target.z+=2*(i-e),Rt.position.copy(ut.target).add(t),xt.explode=i,Ml.forEach((n,s)=>n.position.z=s*i);for(let n of di)n.mesh.geometry.dispose(),n.mesh.geometry=ef(n,i);uh(),vt("#amount").textContent=i+" mm"}var Bd;function fh(i){let e=[0,0,97+xt.explode*2],t={iso:[-350,-390,178],top:[0,-.1,530],front:[0,-530,12],side:[530,0,12],rear:[0,530,12]}[i];ut.target.set(...e),Rt.position.copy(ut.target).add(Ys(t).multiplyScalar(1+xt.explode/113)),ut.update(),$t(".views button").forEach(n=>n.classList.toggle("active",n.dataset.view===i))}fh("iso");for(let i of $t(".views button"))i.onclick=()=>fh(i.dataset.view);const levelInputs = () => $t("[data-level]");
+let cableFocus=null;
+function dh(cable){
+  if(cableFocus) return cableFocus.cables.has(cable);
+  return Gs.has(cable.kind)&&(xt.level[cable.a.o.level].visible||xt.level[cable.b.o.level].visible);
+}
+function partVisible(part){
+  return cableFocus?cableFocus.parts.has(part):xt.level[part.level].visible;
+}
+function as(){
+  for(const [index,layer] of Ml.entries()){
+    layer.visible=cableFocus?cableFocus.levels.has(index):xt.level[index].visible;
+  }
+  for(const part of Ks){
+    part.group.visible=partVisible(part);
+    part.group.traverse(mesh=>{
+      if(!mesh.isMesh||mesh===rs||oa.includes(mesh)) return;
+      const opacity=xt.level[part.level].opacity;
+      mesh.material.transparent=opacity<1;
+      mesh.material.opacity=opacity;
+      mesh.material.depthWrite=opacity===1;
+    });
+  }
+  vl.visible=!cableFocus&&vt("#grid").checked;
+  rs.visible=(!cableFocus||cableFocus.parts.has(Oi))&&vt("#scan").checked;
+  for(const marker of oa) marker.visible=xt.pins&&!cableFocus;
+  for(const cable of di) cable.mesh.visible=dh(cable);
+  uh();
+  Xs();
+}
+function nf(i){let e=xt.explode,t=Rt.position.clone().sub(ut.target).multiplyScalar((113+i)/(113+e));ut.target.z+=2*(i-e),Rt.position.copy(ut.target).add(t),xt.explode=i,Ml.forEach((n,s)=>n.position.z=s*i);for(let n of di)n.mesh.geometry.dispose(),n.mesh.geometry=ef(n,i);uh(),vt("#amount").textContent=i+" mm"}var Bd;function fh(i){let e=[0,0,97+xt.explode*2],t={iso:[-350,-390,178],top:[0,-.1,530],front:[0,-530,12],side:[530,0,12],rear:[0,530,12]}[i];ut.target.set(...e),Rt.position.copy(ut.target).add(Ys(t).multiplyScalar(1+xt.explode/113)),ut.update(),$t(".views button").forEach(n=>n.classList.toggle("active",n.dataset.view===i))}fh("iso");for(let i of $t(".views button"))i.onclick=()=>fh(i.dataset.view);const levelInputs = () => $t("[data-level]");
 
 const focusButtons = () => $t("[data-solo]");
+const quickLayerButtons = () => $t("[data-quick-level]");
+const layerIcons=[
+  '<rect x="5" y="5" width="14" height="14" rx="3"/><path d="M3 8v3m0 2v3M21 8v3m0 2v3M8 12h8"/>',
+  '<path d="m13 2-8 12h6l-1 8 9-12h-6l1-8Z"/>',
+  '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>',
+  '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 12l6-6"/>',
+  '<path d="M4 6h16l-2 12H6L4 6Zm1 5h14m-10 3h6"/>'
+];
+vt("#quick-layers").innerHTML=yl.map((title,index)=>{
+  const name=title.split(" · ")[1];
+  return '<button type="button" data-quick-level="'+index+'" aria-label="Toggle '+X_(name)+'" title="'+X_(name)+'" aria-pressed="true">'+'<svg viewBox="0 0 24 24" aria-hidden="true">'+layerIcons[index]+'</svg></button>';
+}).join("");
+quickLayerButtons().forEach(button=>button.onclick=()=>{
+  const level=Number(button.dataset.quickLevel);
+  setLevelVisibility(index=>index===level?!xt.level[index].visible:xt.level[index].visible);
+});
+
 
 function setLevelVisibility(update) {
+  if(cableFocus) er(null);
 
   levelInputs().forEach((input,index)=>{
 
@@ -4803,6 +4924,7 @@ function setLevelVisibility(update) {
   const only=xt.level.filter(level=>level.visible).length===1;
 
   focusButtons().forEach(button=>button.setAttribute("aria-pressed",only && xt.level[button.dataset.solo].visible));
+  quickLayerButtons().forEach(button=>button.setAttribute("aria-pressed",xt.level[button.dataset.quickLevel].visible));
 
   as();
 
@@ -4828,7 +4950,7 @@ focusButtons().forEach(button=>button.onclick=()=>{
 
 vt("#show-all").onclick=()=>setLevelVisibility(()=>true);
 
-vt("#legend").innerHTML=Object.entries(tf).map(([i,e])=>`<button data-kind="${i}" style="--wire:${rh[i]}" aria-pressed="true"><i></i>${e}</button>`).join("");$t("[data-kind]").forEach(i=>i.onclick=()=>{let e=i.dataset.kind;Gs.has(e)?Gs.delete(e):Gs.add(e),i.setAttribute("aria-pressed",Gs.has(e)),as()});vt("#explode").oninput=i=>{clearTimeout(Bd),Bd=setTimeout(()=>nf(+i.target.value),12)};vt("#hood").onchange=as;vt("#pins").onchange=i=>{xt.pins=i.target.checked,as()};vt("#scan").onchange=i=>rs.visible=i.target.checked;vt("#grid").onchange=i=>vl.visible=i.target.checked;vt("#reset").onclick=()=>{setLevelVisibility(()=>true);for(let i of $t("[data-kind]"))Gs.add(i.dataset.kind),i.setAttribute("aria-pressed","true");vt("#hood").checked=!0,vt("#explode").value=0,nf(0),fh("iso"),er(null),as()};function Xs(){let i=hh.value.trim().toLowerCase(),e=xt.mode==="Cables"?[]:Ks.filter(s=>xt.level[s.level].visible),t=xt.mode==="Components"?[]:di.filter(dh),n=[...e,...t].filter(s=>[s.name,s.measure,s.source,s.a?.name,s.b?.name,s.a?.o.name,s.b?.o.name].some(r=>String(r||"").toLowerCase().includes(i)));Od.replaceChildren();for(let s of n){let r=document.createElement("button");r.className="entry"+(xt.selected===s?" selected":""),r.innerHTML=`<span class="dot" style="--accent:${s.kind?s.color:"#748695"}"></span><span><strong>${ln(s.name)}</strong><small>${ln(s.kind?s.a.o.name+" → "+s.b.o.name:s.source)}</small></span>`,r.onclick=()=>er(s),Od.append(r)}H_.textContent=n.length+" entries"}hh.oninput=Xs;$t("[data-tab]").forEach(i=>i.onclick=()=>{xt.mode=i.dataset.tab,$t("[data-tab]").forEach(e=>e.classList.toggle("active",e===i)),Xs()});var sf=vt(".workspace"),_l=i=>{sf.dataset.panel=i,$t(".mobile-nav button").forEach(e=>{let t=e.dataset.panel===i;e.classList.toggle("active",t),e.setAttribute("aria-pressed",t)})};$t(".mobile-nav button").forEach(i=>i.onclick=()=>_l(sf.dataset.panel===i.dataset.panel?"model":i.dataset.panel));_l("model");const terminalThumbnails=new WeakMap();
+vt("#legend").innerHTML=Object.entries(tf).map(([i,e])=>`<button data-kind="${i}" style="--wire:${rh[i]}" aria-pressed="true"><i></i>${e}</button>`).join("");$t("[data-kind]").forEach(i=>i.onclick=()=>{let e=i.dataset.kind;Gs.has(e)?Gs.delete(e):Gs.add(e),i.setAttribute("aria-pressed",Gs.has(e)),as()});vt("#explode").oninput=i=>{clearTimeout(Bd),Bd=setTimeout(()=>nf(+i.target.value),12)};vt("#pins").onchange=i=>{xt.pins=i.target.checked,as()};vt("#scan").onchange=as;vt("#grid").onchange=as;vt("#reset").onclick=()=>{clearTimeout(Bd);setLevelVisibility(()=>true);for(let i of $t("[data-kind]"))Gs.add(i.dataset.kind),i.setAttribute("aria-pressed","true");vt("#explode").value=0,nf(0),fh("iso"),er(null),as()};function Xs(){let i=hh.value.trim().toLowerCase(),e=xt.mode==="Cables"?[]:Ks.filter(partVisible),t=xt.mode==="Components"?[]:di.filter(dh),n=[...e,...t].filter(s=>[s.name,s.measure,s.source,s.a?.name,s.b?.name,s.a?.o.name,s.b?.o.name].some(r=>String(r||"").toLowerCase().includes(i)));Od.replaceChildren();for(let s of n){let r=document.createElement("button");r.className="entry"+(xt.selected===s?" selected":""),r.innerHTML=`<span class="dot" style="--accent:${s.kind?s.color:"#748695"}"></span><span><strong>${ln(s.name)}</strong><small>${ln(s.kind?s.a.o.name+" → "+s.b.o.name:s.source)}</small></span>`,r.onclick=()=>er(s),Od.append(r)}H_.textContent=n.length+" entries"}hh.oninput=Xs;$t("[data-tab]").forEach(i=>i.onclick=()=>{xt.mode=i.dataset.tab,$t("[data-tab]").forEach(e=>e.classList.toggle("active",e===i)),Xs()});var sf=vt(".workspace"),_l=i=>{sf.dataset.panel=i,$t(".mobile-nav button").forEach(e=>{let t=e.dataset.panel===i;e.classList.toggle("active",t),e.setAttribute("aria-pressed",t)})};$t(".mobile-nav button").forEach(i=>i.onclick=()=>_l(sf.dataset.panel===i.dataset.panel?"model":i.dataset.panel));_l("model");const terminalThumbnails=new WeakMap();
 let thumbnailRenderer;
 function terminalThumbnail(port){
   if(terminalThumbnails.has(port)) return terminalThumbnails.get(port);
@@ -4895,7 +5017,13 @@ function wiringDiagram(selected){
   return '<div class="wiring-diagram" role="group" aria-label="Cable endpoints">'+row(selected)
     +(related.length?'<h4>Connected cables</h4>'+related.map(row).join(""):"")+'</div>';
 }
-function er(i){if(xt.selected){let t=xt.selected;t.mesh?t.mesh.material.emissive.set("#000000"):t.group.traverse(n=>{n.material?.emissive&&n.material.emissive.set("#000000")})}if(xt.selected=i,uh(),ra.classList.toggle("is-selected",!!i),ra.classList.toggle("has-wiring",!!i?.kind),i&&_l("model"),!i){ra.innerHTML="<h3>Select a component or cable</h3><p>Select an item in the model or search the directory.</p>",Xs();return}if(i.kind){i.mesh.material.emissive.set("#315058");let t=i.limit?` · available ${th(i.limit)} mm`:"",n=i.limit?`<span class="${i.limit-i.length<10?"warn":""}">Slack ${th(i.limit-i.length)} mm</span>`:"";ra.innerHTML=`<h3>${ln(i.name)}</h3><div class="meta"><span>${ln(i.status)}</span><span>${th(i.length)} mm modeled route${t}</span>${n}</div>${wiringDiagram(i)}<p>${ln(i.note)}</p>`}else{i.group.traverse(s=>{s.material?.emissive&&s.material.emissive.set("#103542")});let t=Object.keys(i.ports),n=di.filter(s=>s.a.o===i||s.b.o===i);ra.innerHTML=`<h3>${ln(i.name)}</h3><div class="meta"><span>${ln(i.measure)}</span><span class="${W_.has(i.source)?"":"warn"}">${ln(i.source)}</span></div><p>${ln(i.note)}</p>${t.length?`<p class="ports">${t.map(s=>`<span>${ln(s)}</span>`).join("")}</p>`:""}${n.length?`<button class="outline" id="connections">Cables for this component (${n.length})</button>`:""}`,n.length&&(vt("#connections").onclick=()=>{xt.mode="Cables",$t("[data-tab]").forEach(s=>s.classList.toggle("active",s.dataset.tab==="Cables")),hh.value=i.name,Xs(),_l("list")})}let e=document.createElement("button");e.id="close-details",e.className="outline",e.setAttribute("aria-label","Close details"),e.textContent="×",e.onclick=()=>er(null),ra.append(e),Xs()}var Tt=yn.domElement;Tt.tabIndex=0;ut.mouseButtons={LEFT:null,MIDDLE:null,RIGHT:null};var ph=vt("#zoom-box"),hi=vt("#orbit-menu"),qs,ci,xl=!1;function El(i){let e=ut.enableDamping;ut.enableDamping=!1,i(),ut.enableDamping=e}function J_(){let i=new On;for(let e of Ks)!e.group.visible||!e.group.parent.visible||xt.level[e.level].opacity<=0||(e.group.updateWorldMatrix(!0,!0),e.group.traverse(t=>{t.isMesh&&t.visible&&t!==rs&&!oa.includes(t)&&i.expandByObject(t)}));return i}function mh(){let i=J_();if(i.isEmpty())return;let e=i.getCenter(new I),t=Rt.position.clone().sub(ut.target).normalize(),n=new I().setFromMatrixColumn(Rt.matrixWorld,0),s=new I().setFromMatrixColumn(Rt.matrixWorld,1),r=Math.tan(zs.degToRad(Rt.fov/2)),a=r*Rt.aspect,o=ut.minDistance;for(let l of[i.min.x,i.max.x])for(let c of[i.min.y,i.max.y])for(let h of[i.min.z,i.max.z]){let d=Ys([l,c,h]).sub(e);o=Math.max(o,d.dot(t)+1.12*Math.max(Math.abs(d.dot(n))/a,Math.abs(d.dot(s))/r))}El(()=>{ut.target.copy(e),Rt.position.copy(e).addScaledVector(t,o),ut.update()})}function rf(i,e){let t=Tt.getBoundingClientRect(),n=new ie((i-t.left)/t.width*2-1,1-(e-t.top)/t.height*2),s=new Ji;s.setFromCamera(n,Rt);let r=Rt.getWorldDirection(new I),a=new en().setFromNormalAndCoplanarPoint(r,ut.target);return s.ray.intersectPlane(a,new I)}function af(i,e,t){let n=Tt.getBoundingClientRect();Object.assign(ph.style,{left:Math.min(e,i.x)-n.left+"px",top:Math.min(t,i.y)-n.top+"px",width:Math.abs(e-i.x)+"px",height:Math.abs(t-i.y)+"px"})}function $_(i,e,t){let n=Math.abs(e-i.x),s=Math.abs(t-i.y);if(Math.min(n,s)<7)return;let r=rf((e+i.x)/2,(t+i.y)/2);if(!r)return;let a=Rt.position.clone().sub(ut.target),o=Math.max(n/Tt.clientWidth,s/Tt.clientHeight),l=zs.clamp(a.length()*o,ut.minDistance,ut.maxDistance);El(()=>{ut.target.copy(r),Rt.position.copy(r).addScaledVector(a.normalize(),l),ut.update()})}Tt.addEventListener("pointerdown",i=>{hi.hidden=!0,i.pointerType==="mouse"&&Tt.focus({preventScroll:!0}),!(i.pointerType!=="mouse"||i.button!==1)&&(i.preventDefault(),i.stopImmediatePropagation(),qs={id:i.pointerId,x:i.clientX,y:i.clientY,lastX:i.clientX,lastY:i.clientY,moved:!1,box:i.shiftKey&&(i.ctrlKey||i.metaKey)},Tt.setPointerCapture(i.pointerId),qs.box&&(af(qs,i.clientX,i.clientY),ph.hidden=!1))},!0);Tt.addEventListener("pointermove",i=>{let e=qs;if(e?.id!==i.pointerId)return;i.preventDefault(),i.stopImmediatePropagation();let t=i.clientX,n=i.clientY;if(Math.hypot(t-e.x,n-e.y)>3&&(e.moved=!0),e.box){af(e,t,n);return}if(!e.moved)return;let s=t-e.lastX,r=n-e.lastY;El(()=>{if(i.shiftKey){let a=2*Math.PI/Tt.clientHeight;ut.rotateLeft(s*a),ut.rotateUp(r*a)}else ut.pan(s,r)}),e.lastX=t,e.lastY=n},!0);function j_(i){let e=qs;if(e?.id!==i.pointerId)return;if(i.preventDefault(),i.stopImmediatePropagation(),qs=null,ph.hidden=!0,Tt.hasPointerCapture(i.pointerId)&&Tt.releasePointerCapture(i.pointerId),i.type!=="pointerup"){ci=null;return}if(e.box){$_(e,i.clientX,i.clientY),ci=null;return}if(e.moved){ci=null;return}let t=performance.now();ci&&t-ci.time<420&&Math.hypot(e.x-ci.x,e.y-ci.y)<10?(ci=null,mh()):ci={x:e.x,y:e.y,time:t}}for(let i of["pointerup","pointercancel","lostpointercapture"])Tt.addEventListener(i,j_,!0);Tt.addEventListener("auxclick",i=>{i.button===1&&i.preventDefault()});Tt.addEventListener("wheel",()=>{ut.zoomToCursor=!0,queueMicrotask(()=>{ut.zoomToCursor=!1})},{capture:!0,passive:!0});Tt.addEventListener("contextmenu",i=>{i.preventDefault();let e=Tt.getBoundingClientRect();hi.hidden=!1,hi.style.left=Math.max(4,Math.min(i.clientX-e.left,e.width-hi.offsetWidth-4))+"px",hi.style.top=Math.max(4,Math.min(i.clientY-e.top,e.height-hi.offsetHeight-4))+"px"});vt("#set-pivot").onclick=()=>{hi.hidden=!0,xl=!0,Tt.classList.add("choosing-pivot"),Tt.focus()};vt("#fit-view").onclick=()=>{hi.hidden=!0,mh(),Tt.focus()};window.addEventListener("keydown",i=>{i.code==="F6"&&!i.repeat&&!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName)&&!vt("#doc").open&&(i.preventDefault(),mh()),i.key==="Escape"&&(hi.hidden=!0,xl=!1,Tt.classList.remove("choosing-pivot"))});var zd=new Ji,kd=new ie,ih;Tt.addEventListener("pointerdown",i=>{ih=i.isPrimary&&i.button===0?[i.clientX,i.clientY]:null});Tt.addEventListener("pointerup",i=>{let e=ih;if(ih=null,!i.isPrimary||i.button!==0||!e||Math.hypot(e[0]-i.clientX,e[1]-i.clientY)>4)return;let t=yn.domElement.getBoundingClientRect();kd.set((i.clientX-t.left)/t.width*2-1,-(i.clientY-t.top)/t.height*2+1),zd.setFromCamera(kd,Rt);let s=zd.intersectObjects(sh,!1).find(({object:r})=>{if(r.userData.wire)return r.visible;let a=r.parent.userData.part;return a&&a.group.visible&&a.group.parent.visible&&xt.level[a.level].opacity>.35});if(xl){xl=!1,Tt.classList.remove("choosing-pivot");let r=s?.point||rf(i.clientX,i.clientY);r&&El(()=>{ut.target.copy(r),ut.update()});return}er(s?s.object.userData.wire||s.object.parent.userData.part:null)});new ResizeObserver(()=>{let{clientWidth:i,clientHeight:e}=nh;!i||!e||(yn.setSize(i,e,!1),Rt.aspect=i/e,Rt.fov=Math.min(64,36+Math.max(0,1-Rt.aspect)*46),Rt.updateProjectionMatrix())}).observe(nh);yn.setAnimationLoop(()=>{ut.update(),yn.render(Ui,Rt)});er(null);vt("#stats").textContent=Ks.length+" components · "+di.length+" modeled cables";window.xplorer={levels:yl,components:Ks,cables:di,renderer:yn,state:xt,camera:Rt,select:er,trace:Ws};window.xplorer.crossings=()=>{
+function er(i){if(xt.selected){let t=xt.selected;t.mesh?t.mesh.material.emissive.set("#000000"):t.group.traverse(n=>{n.material?.emissive&&n.material.emissive.set("#000000")})}cableFocus=null;
+if(i?.kind){
+  const cables=connectedCables(i);
+  const parts=new Set([...cables].flatMap(cable=>[cable.a.o,cable.b.o]));
+  cableFocus={cables,parts,levels:new Set([...parts].map(part=>part.level))};
+}
+if(xt.selected=i,as(),ra.classList.toggle("is-selected",!!i),ra.classList.toggle("has-wiring",!!i?.kind),i&&_l("model"),!i){ra.innerHTML="<h3>Select a component or cable</h3><p>Select an item in the model or search the directory.</p>",Xs();return}if(i.kind){i.mesh.material.emissive.set("#315058");let t=i.limit?` · available ${th(i.limit)} mm`:"",n=i.limit?`<span class="${i.limit-i.length<10?"warn":""}">Slack ${th(i.limit-i.length)} mm</span>`:"";ra.innerHTML=`<h3>${ln(i.name)}</h3><div class="meta"><span>${ln(i.status)}</span><span>${th(i.length)} mm modeled route${t}</span>${n}</div>${wiringDiagram(i)}<p>${ln(i.note)}</p>`}else{i.group.traverse(s=>{s.material?.emissive&&s.material.emissive.set("#103542")});let t=Object.keys(i.ports),n=di.filter(s=>s.a.o===i||s.b.o===i);ra.innerHTML=`<h3>${ln(i.name)}</h3><div class="meta"><span>${ln(i.measure)}</span><span class="${W_.has(i.source)?"":"warn"}">${ln(i.source)}</span></div><p>${ln(i.note)}</p>${t.length?`<p class="ports">${t.map(s=>`<span>${ln(s)}</span>`).join("")}</p>`:""}${n.length?`<button class="outline" id="connections">Cables for this component (${n.length})</button>`:""}`,n.length&&(vt("#connections").onclick=()=>{xt.mode="Cables",$t("[data-tab]").forEach(s=>s.classList.toggle("active",s.dataset.tab==="Cables")),hh.value=i.name,Xs(),_l("list")})}let e=document.createElement("button");e.id="close-details",e.className="outline",e.setAttribute("aria-label",i.kind?"Exit cable focus":"Close details"),e.title=i.kind?"Exit cable focus (Esc)":"Close details",e.textContent="×",e.onclick=()=>er(null),ra.append(e),Xs()}var Tt=yn.domElement;Tt.tabIndex=0;ut.mouseButtons={LEFT:null,MIDDLE:null,RIGHT:null};var ph=vt("#zoom-box"),hi=vt("#orbit-menu"),qs,ci,xl=!1;function El(i){let e=ut.enableDamping;ut.enableDamping=!1,i(),ut.enableDamping=e}function J_(){let i=new On;for(let e of Ks)!e.group.visible||!e.group.parent.visible||xt.level[e.level].opacity<=0||(e.group.updateWorldMatrix(!0,!0),e.group.traverse(t=>{t.isMesh&&t.visible&&t!==rs&&!oa.includes(t)&&i.expandByObject(t)}));return i}function mh(){let i=J_();if(i.isEmpty())return;let e=i.getCenter(new I),t=Rt.position.clone().sub(ut.target).normalize(),n=new I().setFromMatrixColumn(Rt.matrixWorld,0),s=new I().setFromMatrixColumn(Rt.matrixWorld,1),r=Math.tan(zs.degToRad(Rt.fov/2)),a=r*Rt.aspect,o=ut.minDistance;for(let l of[i.min.x,i.max.x])for(let c of[i.min.y,i.max.y])for(let h of[i.min.z,i.max.z]){let d=Ys([l,c,h]).sub(e);o=Math.max(o,d.dot(t)+1.12*Math.max(Math.abs(d.dot(n))/a,Math.abs(d.dot(s))/r))}El(()=>{ut.target.copy(e),Rt.position.copy(e).addScaledVector(t,o),ut.update()})}function rf(i,e){let t=Tt.getBoundingClientRect(),n=new ie((i-t.left)/t.width*2-1,1-(e-t.top)/t.height*2),s=new Ji;s.setFromCamera(n,Rt);let r=Rt.getWorldDirection(new I),a=new en().setFromNormalAndCoplanarPoint(r,ut.target);return s.ray.intersectPlane(a,new I)}function af(i,e,t){let n=Tt.getBoundingClientRect();Object.assign(ph.style,{left:Math.min(e,i.x)-n.left+"px",top:Math.min(t,i.y)-n.top+"px",width:Math.abs(e-i.x)+"px",height:Math.abs(t-i.y)+"px"})}function $_(i,e,t){let n=Math.abs(e-i.x),s=Math.abs(t-i.y);if(Math.min(n,s)<7)return;let r=rf((e+i.x)/2,(t+i.y)/2);if(!r)return;let a=Rt.position.clone().sub(ut.target),o=Math.max(n/Tt.clientWidth,s/Tt.clientHeight),l=zs.clamp(a.length()*o,ut.minDistance,ut.maxDistance);El(()=>{ut.target.copy(r),Rt.position.copy(r).addScaledVector(a.normalize(),l),ut.update()})}Tt.addEventListener("pointerdown",i=>{hi.hidden=!0,i.pointerType==="mouse"&&Tt.focus({preventScroll:!0}),!(i.pointerType!=="mouse"||i.button!==1)&&(i.preventDefault(),i.stopImmediatePropagation(),qs={id:i.pointerId,x:i.clientX,y:i.clientY,lastX:i.clientX,lastY:i.clientY,moved:!1,box:i.shiftKey&&(i.ctrlKey||i.metaKey)},Tt.setPointerCapture(i.pointerId),qs.box&&(af(qs,i.clientX,i.clientY),ph.hidden=!1))},!0);Tt.addEventListener("pointermove",i=>{let e=qs;if(e?.id!==i.pointerId)return;i.preventDefault(),i.stopImmediatePropagation();let t=i.clientX,n=i.clientY;if(Math.hypot(t-e.x,n-e.y)>3&&(e.moved=!0),e.box){af(e,t,n);return}if(!e.moved)return;let s=t-e.lastX,r=n-e.lastY;El(()=>{if(i.shiftKey){let a=2*Math.PI/Tt.clientHeight;ut.rotateLeft(s*a),ut.rotateUp(r*a)}else ut.pan(s,r)}),e.lastX=t,e.lastY=n},!0);function j_(i){let e=qs;if(e?.id!==i.pointerId)return;if(i.preventDefault(),i.stopImmediatePropagation(),qs=null,ph.hidden=!0,Tt.hasPointerCapture(i.pointerId)&&Tt.releasePointerCapture(i.pointerId),i.type!=="pointerup"){ci=null;return}if(e.box){$_(e,i.clientX,i.clientY),ci=null;return}if(e.moved){ci=null;return}let t=performance.now();ci&&t-ci.time<420&&Math.hypot(e.x-ci.x,e.y-ci.y)<10?(ci=null,mh()):ci={x:e.x,y:e.y,time:t}}for(let i of["pointerup","pointercancel","lostpointercapture"])Tt.addEventListener(i,j_,!0);Tt.addEventListener("auxclick",i=>{i.button===1&&i.preventDefault()});Tt.addEventListener("wheel",()=>{ut.zoomToCursor=!0,queueMicrotask(()=>{ut.zoomToCursor=!1})},{capture:!0,passive:!0});Tt.addEventListener("contextmenu",i=>{i.preventDefault();let e=Tt.getBoundingClientRect();hi.hidden=!1,hi.style.left=Math.max(4,Math.min(i.clientX-e.left,e.width-hi.offsetWidth-4))+"px",hi.style.top=Math.max(4,Math.min(i.clientY-e.top,e.height-hi.offsetHeight-4))+"px"});vt("#set-pivot").onclick=()=>{hi.hidden=!0,xl=!0,Tt.classList.add("choosing-pivot"),Tt.focus()};vt("#fit-view").onclick=()=>{hi.hidden=!0,mh(),Tt.focus()};window.addEventListener("keydown",i=>{i.code==="F6"&&!i.repeat&&!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName)&&!vt("#doc").open&&(i.preventDefault(),mh()),i.key==="Escape"&&!vt("#doc").open&&(hi.hidden=!0,xl=!1,Tt.classList.remove("choosing-pivot"),cableFocus&&er(null))});var zd=new Ji,kd=new ie,ih;Tt.addEventListener("pointerdown",i=>{ih=i.isPrimary&&i.button===0?[i.clientX,i.clientY]:null});Tt.addEventListener("pointerup",i=>{let e=ih;if(ih=null,!i.isPrimary||i.button!==0||!e||Math.hypot(e[0]-i.clientX,e[1]-i.clientY)>4)return;let t=yn.domElement.getBoundingClientRect();kd.set((i.clientX-t.left)/t.width*2-1,-(i.clientY-t.top)/t.height*2+1),zd.setFromCamera(kd,Rt);let s=zd.intersectObjects(sh,!1).find(({object:r})=>{if(r.userData.wire)return r.visible;let a=r.parent.userData.part;return a&&a.group.visible&&a.group.parent.visible&&xt.level[a.level].opacity>.35});if(xl){xl=!1,Tt.classList.remove("choosing-pivot");let r=s?.point||rf(i.clientX,i.clientY);r&&El(()=>{ut.target.copy(r),ut.update()});return}er(s?s.object.userData.wire||s.object.parent.userData.part:null)});new ResizeObserver(()=>{let{clientWidth:i,clientHeight:e}=nh;!i||!e||(yn.setSize(i,e,!1),Rt.aspect=i/e,Rt.fov=Math.min(64,36+Math.max(0,1-Rt.aspect)*46),Rt.updateProjectionMatrix())}).observe(nh);yn.setAnimationLoop(time=>{selectedCableMaterial.uniforms.phase.value=reducedCableMotion.matches?0:(time*.0009)%1;ut.update(),yn.render(Ui,Rt)});er(null);vt("#stats").textContent=Ks.length+" components · "+di.length+" modeled cables";window.xplorer={levels:yl,components:Ks,cables:di,renderer:yn,state:xt,camera:Rt,select:er,trace:Ws};window.xplorer.crossings=()=>{
 
   const shells=[cn.base,cn.tray,Xd,Qs,cn.cargo].map(part=>part.group.children[0]);
 
