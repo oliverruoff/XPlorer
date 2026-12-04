@@ -218,6 +218,7 @@ dialog::backdrop{background:#19233173;backdrop-filter:blur(4px)}
 <p>The harness colors match the photographed XPlorer motors. The functions follow the corresponding JGA25-371 wiring diagram. Confirm the pinout and 3.3 V encoder compatibility on the installed GS20179-05 motors before powering them. <a href="https://manuals.plus/ae/32855816016">JGA25-371 wiring diagram</a></p></div>
 <div class="doc-block"><h3>Battery, current sensing and Pi</h3>
 <div class="flow">3S2P → HW-375 P+ → Main switch → INA226 SHUNT IN → SHUNT OUT → 2 × DRV8871 VM and buck IN+.</div>
+<p>The VM splice feeds both drivers and buck IN+. A separate P− branch feeds the logic ground splice. SDA, SCL, 3.3 V and logic ground each use one connection from the ESP32 to their own splice. SDA and SCL branch to both sensors. The 3.3 V and logic ground splices also feed compatible encoders.</p>
 <p>P− is the common load ground. Power the Pi from the regulated buck converter through USB-C. Power the ESP32 through a Pi USB port and use the CH340 for serial communication. Leave ESP32 VIN disconnected. The Pi also powers the LD19 adapter, speaker and microphone over USB. Check the total Pi USB power budget. Connect the camera via CSI.</p>
 <p>Run each cable continuously through the tray opening to its destination. Battery leads P0–P3 go directly to the BMS pads B−, B1, B2 and B+. Each motor's M1/M2 leads go to its DRV8871, and its encoder leads go to the ESP32. Dock +/− go to ADM199 VIN and GND IN. The middle cell pair faces the opposite way to shorten the two series links. Red identifies positive terminals and black identifies negative terminals. The marked end of the leftmost pair in the chassis view is pack positive (P3). P0 is pack negative. P1 and P2 are the intermediate cell taps. Red identifies positive battery leads, cell taps and series links. Black identifies negative battery leads. Size wiring, protection and the shunt for actual startup and continuous current. Route encoder and I²C cables away from motor wiring.</p></div>
 <div class="doc-block"><h3>Charging path</h3>
@@ -4506,14 +4507,29 @@ window.XPLORER_STEP.forEach((i,e)=>{let[t,n,s,r]=D_[e],a=Gt(t,n,cadLevel[e-15]??
   a.note="Red marks positive and black marks negative. Confirm the cell orientation before installation.";
 }if(t.startsWith("motor")){let{x:l,y:c,z:h}=o.boundingBox.getCenter(new I),d=Math.sign(l);et(a,d*9,c,h,5,15,10,Re.black),["M1","M2","ENC VCC","ENC GND","ENC A","ENC B"].forEach((u,f)=>mt(a,u,d*6.45,c+(f-2.5)*2.1,h+3,[-d,0,0],4)),a.note="STEP body with modeled encoder connector and terminals. Check pin order, wire colors and signal levels on the actual motor."}cn[t]=a});var rh={power:"#b44d40",ground:"#283740",logic:"#007f91",motor:"#d88c33",usb:"#2f63cf",ribbon:"#b87b30",charge:"#8a58b3",tap:"#278a67"};function Yn(i,e,t,n,s,r,a,o,l,c,h,d=Re.green){let u=Gt(i,e,t,[n,s,r],a+" × "+o+" × "+l+" mm",c,h);return et(u,0,0,.8,a,o,1.6,d),u}function Js(i,e,t,n,s,r=2.1){et(i,e,t,1.6+r/2,n,s,r,Re.black);for(let a of[-1,1])for(let o=-2;o<=2;o++)et(i,e+a*(n/2+.5),t+o*s/6,1.95,1.6,.32,.5,Re.metal)}function Sl(i,e,t,n,s=4.4,r="x",a=5,o="#43a874"){e.forEach((l,c)=>{let h=(c-(e.length-1)/2)*a,d=t+(r==="x"?h:0),u=n+(r==="y"?h:0);et(i,d,u,5.7,r==="x"?a-.15:8,r==="x"?8:a-.15,8.2,Array.isArray(o)?o[c]:o),Et(i,d,u,9.85,1.48,.3,Re.metal),et(i,d,u,10.03,1.8,.22,.12,Re.black),mt(i,l,d+(r==="y"?4:0),u+(r==="x"?4:0),i.id==="drv-l"?s+1.6:s,r==="y"?[1,0,0]:[0,1,0],i.id==="buck"?3:5)})}function hn(i,e,t,n,s,r,a,o,l="x+"){et(i,t,n,s,r,a,o,Re.steel);let c=l==="x+"?[1,0]:l==="x-"?[-1,0]:l==="y+"?[0,1]:[0,-1],h=t+c[0]*(r/2+.045),d=n+c[1]*(a/2+.045);return et(i,h,d,s,c[0]?.14:r*.81,c[1]?.14:a*.81,o*.62,Re.black),mt(i,e,h,d,s,[c[0],c[1],0],7)}var $s=53.75,Di=Yn("bms","BMS HW-375",1,-48,31,$s,59,20,5,"Photo + reference dimension","Assumed variant footprint of 59 × 20 mm and measured height of 5 mm. Pad labels follow the photo.",Re.green);for(let i=0;i<4;i++)et(Di,-24+i*5,0,3.2,4.5,10,3.2,Re.metal);[["B− / 0V",-20,-8],["B1 / 4.2V",-2,-8],["B2 / 8.4V",13,-8],["B+ / 12.6V",20,8],["P+",26,5],["P−",26,-5]].forEach(([i,e,t])=>{Et(Di,e,t,1.7,1.65,.26,Re.gold),mt(Di,i,e,t,2)});var ui=Yn("adm","ADM199 charging board",1,0,91.4,54.1,37,17,8,"Image + estimated height","37 × 17 mm from the dimensioned image. The board USB-C port aligns with the rear CAD slot. Check connector housing, VIN/VBUS and charging current on the module.",Re.black);ui.group.rotation.z=-Math.PI/2;hn(ui,"External USB-C access",-16.1,0,3.1,6,8.6,3.1,"x-");et(ui,-5,-4,3.8,7,7,4.3,"#8b8b84");Js(ui,3,2,5,5);for(let[i,e,t]of[["VIN",-16,6],["GND IN",-16,-6],["BAT+",15,-4],["BAT−",15,4]])Et(ui,e,t,1.65,1.4,.22,Re.gold),mt(ui,i,e,t,2);var Ln=Yn("buck","5 V buck converter",1,44,55,54.75,63,30,17,"Dimensioned image + estimated height","63 × 30 mm with flush sockets based on measurement. Check load headroom and output voltage with the Pi and USB devices attached.",Re.blue);hn(Ln,"USB-A OUT",-26.8,8,5,9.4,13,7,"x-");hn(Ln,"DC IN",25,7,5.2,12,9,9);et(Ln,-12,6,5.2,13,13,7.4,"#a3a39b");Et(Ln,18,-8,6,4.4,8.8,Re.metal);Et(Ln,-17,-8,6,4.4,8.8,Re.metal);Js(Ln,3,-4,7,6);Sl(Ln,["IN+","IN−"],27,-8,5,"y",5,"#2c82aa");Sl(Ln,["OUT+","OUT−"],-27,-8,5,"y",5,"#2c82aa");var Dn=Yn("ina","INA226 · R002",1,-4,54,55.75,26,22,14,"Dimensioned image","Orange and green terminals follow the photo. The inner terminals connect to the shunt and the outer terminals sense voltage. Verify polarity on the module.",Re.red);Sl(Dn,["V+ Sense","SHUNT IN","SHUNT OUT","V− Sense"],0,7,5,"x",5,["#e28343","#e28343","#6fae96","#6fae96"]);et(Dn,0,0,2.5,8,4,1.8,"#4e5954");Js(Dn,1,-5,4,4);["GND","SCL","SDA","VCC"].forEach((i,e)=>{let t=(e-1.5)*2.54;et(Dn,t,-11,2,.6,6,.6,Re.gold),mt(Dn,i,t,-14,2,[0,-1,0])});var Hs=Yn("imu","IMU GY-521",1,0,-41,53.75,20.3,15.7,10,"Dimensioned image + measurement","Mount the sensor rigidly and document the axes in the controller.",Re.blue);Js(Hs,0,-2,5,5);["INT","AD0","XCL","XDA","SDA","SCL","GND","VCC"].forEach((i,e)=>{let t=(e-3.5)*2.54;Et(Hs,t,5.8,5.4,.42,8,Re.gold),mt(Hs,i,t,5.8,9.4)});var Xn=Yn("esp","ESP32 NodeMCU USB-C",1,15,-18,63.75,54,27,13,"Dimensioned image + measurement","USB-C projects 1.6 mm. The cable directory lists the proposed GPIO assignments. USB powers the ESP32.",Re.black);hn(Xn,"USB-C",-25.2,0,2.9,6.8,8.6,3,"x-");et(Xn,12,0,2.8,19,17,2.4,Re.metal);et(Xn,23,0,2.05,7,17,.75,Re.black);Js(Xn,-13,0,10,5);var N_=[["3V3","GND","15","2","4","16","17","5","18","19","21","RX0","TX0","22","23"],["VIN","GND2","13","12","14","27","26","25","33","32","35","34","39","36","EN"]];N_.forEach((i,e)=>i.forEach((t,n)=>{let s=(n-7)*2.54,r=e?11.4:-11.4;et(Xn,s,r,-2,.66,.66,7.3,Re.gold),mt(Xn,t,s,r,-5.65,[0,0,-1])}));function Gd(i,e,t,n){let s=Yn(i,e,1,t,n,$s,21.5,25,12,"Dimensioned image + estimated height","Two identical DRV8871 boards. Terminal positions follow the photo. VM and GND are also available on the header.",Re.black);return Sl(s,["M1","M2","VM","GND"],0,8,5,"x"),Js(s,-4,-1,5,6),Et(s,4,-1,5,3.7,7.5,Re.metal),["IN2","IN1","VM PIN","GND PIN"].forEach((r,a)=>{let o=(a-1.5)*2.54;et(s,o,-9,4,.62,.62,7,Re.gold),mt(s,r,o,-9,7.5)}),s}var Hd=Gd("drv-l","Left DRV8871",64,-32),Wd=Gd("drv-r","Right DRV8871",-63,-29),Zs=Gt("sw","Round main switch",1,[-103,-16,76],"Ø22.3 mm cutout · 25 mm depth","Measurement + estimated flange","Side opening in CAD. Check cutout size and DC switching rating on the actual switch.");Et(Zs,-1,0,0,10.8,17,Re.black,"x");Et(Zs,-10.3,0,0,12.6,3.9,Re.black,"x");for(let[i,e]of[["IN",-4],["OUT",4]])et(Zs,11,e,0,7,3,1.1,Re.gold),mt(Zs,i,14.5,e,0,[1,0,0]);var aa=Gt("pogo","Magnetic pogo dock connector",0,[0,-111.6,30],"3 contacts · 2.3 mm pitch","Product specifications + STEP slot","15.75 × 5 mm opening in the STEP model. Housing and rear geometry follow the product shape. Use an outer contact for positive only if the dock mechanically enforces orientation.");et(aa,0,0,0,15.25,4.4,4.6,Re.black);for(let[i,e]of["DOCK +","DET (open)","DOCK −"].entries()){let t=(i-1)*2.3;Et(aa,t,-2.18,0,.8,.6,Re.gold,"y"),Et(aa,t,2.45,0,.65,1.2,Re.gold,"y"),mt(aa,e,t,3.06,0,[0,1,0])}const [positiveSplice,groundSplice]=[
   ["splice-positive","Insulated positive splice",15,"+","#803c36","Distributes switched positive from the shunt output to both motor drivers and the buck converter."],
-  ["splice-ground","Insulated ground splice",27,"−","#29333d","Joins the BMS load return, buck converter ground, motor driver grounds and the voltage sense reference."]
+  ["splice-ground","Insulated ground splice",27,"−","#29333d","Joins the BMS load return, buck converter, motor drivers and logic ground."]
 ].map(([id,name,x,sign,color,note])=>{
   const splice=Gt(id,name,1,[x,-58,59],"Ø5.6 × 12 mm","Proposed",note,"splice");
   Et(splice,0,0,0,2.8,12,color,"y");
-  for(let index=0;index<4;index++){
+  for(let index=0;index<(sign==="−"?5:4);index++){
     mt(splice,sign+index,(index-1.5)*1.25,index===0?6:-6,0,[0,index===0?1:-1,0]);
   }
   return splice;
+});
+const logicSplices=[
+  ["3V3","3.3 V","3V3",-18,5,"#b44d40"],
+  ["GND","Logic ground","GND2",-12,7,"#29333d"],
+  ["SDA","SDA","21",-6,3,"#007f91"],
+  ["SCL","SCL","22",0,3,"#007f91"]
+].map(([signal,label,gpio,y,ports,color])=>{
+  const splice=Gt("splice-"+signal.toLowerCase(),label+" splice",1,[23,y,64],
+    "Ø4 × 8 mm","Proposed","Insulated junction for "+label+".","splice");
+  Et(splice,0,0,0,2,8,color,"x");
+  for(let port=0;port<ports;port++){
+    const side=port===0?1:-1;
+    mt(splice,String(port),side*4,(port-(ports+1)/2)*.65,0,[side,0,0]);
+  }
+  return {signal,label,gpio,splice};
 });
 var Xd=cn.deck, Qs=cn.hood;
 
@@ -4706,7 +4722,7 @@ for(const [index,[cell,terminal,pad]] of batteryConnections.entries()){
 }
 at("BMS P+ → Main switch","power",Di,"P+",Zs,"IN",[ee(-42,41,62),ee(-79,39,65),ee(-84,-10,72)],{color:batteryRed});
 
-at("Main switch → Shunt","power",Zs,"OUT",Dn,"SHUNT IN",[ee(-78,8,67),ee(-62,58,66),ee(26,67,67)]);at("Shunt → Load splice","power",Dn,"SHUNT OUT",positiveSplice,"+0",[ee(48,63,65),ee(70,46,66),ee(85,17,66),ee(89,-35,65),ee(38,-56,64)]);at("V+ Sense at shunt input","power",Dn,"V+ Sense",Dn,"SHUNT IN",[ee(-14,70,64),ee(-7,70,64)],{radius:.55,open:!0,note:"Verify sense polarity and reference connections at the INA226 module."});at("V− Sense → Load ground","ground",Dn,"V− Sense",groundSplice,"−1",[ee(51,63,65),ee(74,47,66),ee(89,17,66),ee(93,-40,65),ee(29,-65,63)],{radius:.55,open:!0});at("BMS P− → Load ground","ground",Di,"P−",groundSplice,"−0",[ee(-21,24,59),ee(-25,4,60),ee(-25,-60,60),ee(25,-68,60)],{color:batteryBlack});for(let[i,e,t,n]of[[1,Hd,"VM","left driver"],[2,Wd,"VM","right driver"],[3,Ln,"IN+","Buck converter"]]){let s=ss(Li(e,t)).x,r=ss(Li(e,t)).y;at("Switched positive → "+n,"power",positiveSplice,"+"+i,e,t,[ee(s,-68-i*3,62),ee(s,r+7,61)]);let a=e===Ln?"IN−":"GND";at("Load ground → "+n,"ground",groundSplice,"−"+i,e,a,[ee(s+5,-74-i*2,63),ee(s+5,r+8,62)])}
+at("Main switch → Shunt","power",Zs,"OUT",Dn,"SHUNT IN",[ee(-78,8,67),ee(-62,58,66),ee(26,67,67)]);at("Shunt → Load splice","power",Dn,"SHUNT OUT",positiveSplice,"+0",[ee(48,63,65),ee(70,46,66),ee(85,17,66),ee(89,-35,65),ee(38,-56,64)]);at("V+ Sense at shunt input","power",Dn,"V+ Sense",Dn,"SHUNT IN",[ee(-14,70,64),ee(-7,70,64)],{radius:.55,open:!0,note:"Verify sense polarity and reference connections at the INA226 module."});at("V− Sense → Load ground","ground",Dn,"V− Sense",logicSplices[1].splice,"6",[ee(51,63,65),ee(74,47,66),ee(89,17,66),ee(93,-40,65),ee(29,-65,63)],{radius:.55,open:!0});at("BMS P− → Load ground","ground",Di,"P−",groundSplice,"−0",[ee(-21,24,59),ee(-25,4,60),ee(-25,-60,60),ee(25,-68,60)],{color:batteryBlack});for(let[i,e,t,n]of[[1,Hd,"VM","left driver"],[2,Wd,"VM","right driver"],[3,Ln,"IN+","Buck converter"]]){let s=ss(Li(e,t)).x,r=ss(Li(e,t)).y;at("Switched positive → "+n,"power",positiveSplice,"+"+i,e,t,[ee(s,-68-i*3,62),ee(s,r+7,61)]);let a=e===Ln?"IN−":"GND";at("Load ground → "+n,"ground",groundSplice,"−"+i,e,a,[ee(s+5,-74-i*2,63),ee(s+5,r+8,62)])}
 const motorWireColors={
   M1:["Red","#d32f2f"],
   M2:["White","#ffffff"],
@@ -4723,19 +4739,25 @@ for(const [side,motor,driver,gpio,direction] of motorConnections){
   const terminals=["M1","M2","ENC VCC","ENC GND","ENC A","ENC B"];
   for(const [index,terminal] of terminals.entries()){
     const motorOutput=index<2;
-    const target=motorOutput ? driver : Xn;
-    const pin=motorOutput ? terminal : ["3V3","GND",gpio[2],gpio[3]][index-2];
+    const encoderSupply=index===2||index===3;
+    const target=motorOutput ? driver : encoderSupply ? logicSplices[index-2].splice : Xn;
+    const pin=motorOutput ? terminal : encoderSupply ? (side==="Left"?"3":"4") : gpio[index-2];
     const name=side+" · "+terminal+" → "+(motorOutput?"DRV8871":"ESP32");
     const lane=(index-2.5)*1.2;
     const departure=motorOutput
       ? [[direction*26+lane,7,62,1],[direction*56+lane,-17,64,1]]
       : [[direction*16+lane,9,62,1],[24+lane,-17,61,1],[45+lane,-23,55,1]];
-    V_[name]=[...V_[name],...(motorExitRoutes[name] || departure)];
+    const route=encoderSupply
+      ? departure.slice(0,1)
+      : motorExitRoutes[name] || departure;
+    V_[name]=[...V_[name],...route];
     const note=motorOutput
       ? "Confirm pin order and wire colors against the motor documentation or measurements."
       : "Confirm pin order, wire colors and signal levels. Use 3.3 V only with a compatible encoder. GPIO34/35 have no internal pull-ups.";
     const [wireColor,color]=motorWireColors[terminal];
-    at(name+" · "+wireColor,motorOutput?"motor":"logic",motor,terminal,target,pin,
+    const destination=encoderSupply ? target.name : motorOutput ? "DRV8871" : "ESP32";
+    at(side+" · "+terminal+" → "+destination+" · "+wireColor,
+      motorOutput?"motor":terminal==="ENC GND"?"ground":"logic",motor,terminal,target,pin,
       V_[name].map(point=>ee(...point)),{open:true,note,color});
   }
   for(const index of [0,1]){
@@ -4745,7 +4767,19 @@ for(const [side,motor,driver,gpio,direction] of motorConnections){
       {note:"Confirm the proposed GPIO assignment in firmware."});
   }
 }
-for(let i of[Hs,Dn])for(let[e,[t,n]]of[["VCC","3V3"],["GND","GND2"],["SDA","21"],["SCL","22"]].entries())at(i.name+" · "+t,"logic",Xn,n,i,t,[ee(25+e*2,-13+e*2,63),ee(i===Hs?13+e:8+e,i===Hs?7:35,64)],{radius:.65,note:"Shared I²C bus. Verify pull-ups and addresses on the actual modules."});
+for(const [index,{signal,label,gpio,splice}] of logicSplices.entries()){
+  const kind=signal==="GND"?"ground":"logic";
+  at("ESP32 → "+label+" splice",kind,Xn,gpio,splice,"0",
+    [ee(30+index*2,-13+index*2,63)],{radius:.65});
+  for(const [sensorIndex,sensor] of [Hs,Dn].entries()){
+    const pin=signal==="3V3"?"VCC":signal;
+    at(label+" splice → "+sensor.name,kind,splice,String(sensorIndex+1),sensor,pin,
+      [ee(13+index,sensor===Hs?7:35,64)],{radius:.65,
+        note:"Verify module supply voltage, I²C pull-ups to 3.3 V and device addresses."});
+  }
+}
+at("Load ground → Logic ground splice","ground",groundSplice,"−4",logicSplices[1].splice,"5",
+  [ee(33,-48,63),ee(33,-22,63)],{radius:.7});
 for(const [terminal,pin,kind,exit] of [
   ["DOCK +","VIN","charge",[[13,49,62,1],[0,59,68,1],[-5,84,66,1]]],
   ["DOCK −","GND IN","ground",[[20,49,63,1],[10,61,68,1],[7,84,66,1]]]
