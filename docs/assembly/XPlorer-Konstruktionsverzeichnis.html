@@ -4506,28 +4506,38 @@ window.XPLORER_STEP.forEach((i,e)=>{let[t,n,s,r]=D_[e],a=Gt(t,n,cadLevel[e-15]??
   }
   a.note="Red marks positive and black marks negative. Confirm the cell orientation before installation.";
 }if(t.startsWith("motor")){let{x:l,y:c,z:h}=o.boundingBox.getCenter(new I),d=Math.sign(l);et(a,d*9,c,h,5,15,10,Re.black),["M1","M2","ENC VCC","ENC GND","ENC A","ENC B"].forEach((u,f)=>mt(a,u,d*6.45,c+(f-2.5)*2.1,h+3,[-d,0,0],4)),a.note="STEP body with modeled encoder connector and terminals. Check pin order, wire colors and signal levels on the actual motor."}cn[t]=a});var rh={power:"#b44d40",ground:"#283740",logic:"#007f91",motor:"#d88c33",usb:"#2f63cf",ribbon:"#b87b30",charge:"#8a58b3",tap:"#278a67"};function Yn(i,e,t,n,s,r,a,o,l,c,h,d=Re.green){let u=Gt(i,e,t,[n,s,r],a+" × "+o+" × "+l+" mm",c,h);return et(u,0,0,.8,a,o,1.6,d),u}function Js(i,e,t,n,s,r=2.1){et(i,e,t,1.6+r/2,n,s,r,Re.black);for(let a of[-1,1])for(let o=-2;o<=2;o++)et(i,e+a*(n/2+.5),t+o*s/6,1.95,1.6,.32,.5,Re.metal)}function Sl(i,e,t,n,s=4.4,r="x",a=5,o="#43a874"){e.forEach((l,c)=>{let h=(c-(e.length-1)/2)*a,d=t+(r==="x"?h:0),u=n+(r==="y"?h:0);et(i,d,u,5.7,r==="x"?a-.15:8,r==="x"?8:a-.15,8.2,Array.isArray(o)?o[c]:o),Et(i,d,u,9.85,1.48,.3,Re.metal),et(i,d,u,10.03,1.8,.22,.12,Re.black),mt(i,l,d+(r==="y"?4:0),u+(r==="x"?4:0),i.id==="drv-l"?s+1.6:s,r==="y"?[1,0,0]:[0,1,0],i.id==="buck"?3:5)})}function hn(i,e,t,n,s,r,a,o,l="x+"){et(i,t,n,s,r,a,o,Re.steel);let c=l==="x+"?[1,0]:l==="x-"?[-1,0]:l==="y+"?[0,1]:[0,-1],h=t+c[0]*(r/2+.045),d=n+c[1]*(a/2+.045);return et(i,h,d,s,c[0]?.14:r*.81,c[1]?.14:a*.81,o*.62,Re.black),mt(i,e,h,d,s,[c[0],c[1],0],7)}var $s=53.75,Di=Yn("bms","BMS HW-375",1,-48,31,$s,59,20,5,"Photo + reference dimension","Assumed variant footprint of 59 × 20 mm and measured height of 5 mm. Pad labels follow the photo.",Re.green);for(let i=0;i<4;i++)et(Di,-24+i*5,0,3.2,4.5,10,3.2,Re.metal);[["B− / 0V",-20,-8],["B1 / 4.2V",-2,-8],["B2 / 8.4V",13,-8],["B+ / 12.6V",20,8],["P+",26,5],["P−",26,-5]].forEach(([i,e,t])=>{Et(Di,e,t,1.7,1.65,.26,Re.gold),mt(Di,i,e,t,2)});var ui=Yn("adm","ADM199 charging board",1,0,91.4,54.1,37,17,8,"Image + estimated height","37 × 17 mm from the dimensioned image. The board USB-C port aligns with the rear CAD slot. Check connector housing, VIN/VBUS and charging current on the module.",Re.black);ui.group.rotation.z=-Math.PI/2;hn(ui,"External USB-C access",-16.1,0,3.1,6,8.6,3.1,"x-");et(ui,-5,-4,3.8,7,7,4.3,"#8b8b84");Js(ui,3,2,5,5);for(let[i,e,t]of[["VIN",-16,6],["GND IN",-16,-6],["BAT+",15,-4],["BAT−",15,4]])Et(ui,e,t,1.65,1.4,.22,Re.gold),mt(ui,i,e,t,2);var Ln=Yn("buck","5 V buck converter",1,44,55,54.75,63,30,17,"Dimensioned image + estimated height","63 × 30 mm with flush sockets based on measurement. Check load headroom and output voltage with the Pi and USB devices attached.",Re.blue);hn(Ln,"USB-A OUT",-26.8,8,5,9.4,13,7,"x-");hn(Ln,"DC IN",25,7,5.2,12,9,9);et(Ln,-12,6,5.2,13,13,7.4,"#a3a39b");Et(Ln,18,-8,6,4.4,8.8,Re.metal);Et(Ln,-17,-8,6,4.4,8.8,Re.metal);Js(Ln,3,-4,7,6);Sl(Ln,["IN+","IN−"],27,-8,5,"y",5,"#2c82aa");Sl(Ln,["OUT+","OUT−"],-27,-8,5,"y",5,"#2c82aa");var Dn=Yn("ina","INA226 · R002",1,-4,54,55.75,26,22,14,"Dimensioned image","Orange and green terminals follow the photo. The inner terminals connect to the shunt and the outer terminals sense voltage. Verify polarity on the module.",Re.red);Sl(Dn,["V+ Sense","SHUNT IN","SHUNT OUT","V− Sense"],0,7,5,"x",5,["#e28343","#e28343","#6fae96","#6fae96"]);et(Dn,0,0,2.5,8,4,1.8,"#4e5954");Js(Dn,1,-5,4,4);["GND","SCL","SDA","VCC"].forEach((i,e)=>{let t=(e-1.5)*2.54;et(Dn,t,-11,2,.6,6,.6,Re.gold),mt(Dn,i,t,-14,2,[0,-1,0])});var Hs=Yn("imu","IMU GY-521",1,0,-41,53.75,20.3,15.7,10,"Dimensioned image + measurement","Mount the sensor rigidly and document the axes in the controller.",Re.blue);Js(Hs,0,-2,5,5);["INT","AD0","XCL","XDA","SDA","SCL","GND","VCC"].forEach((i,e)=>{let t=(e-3.5)*2.54;Et(Hs,t,5.8,5.4,.42,8,Re.gold),mt(Hs,i,t,5.8,9.4)});var Xn=Yn("esp","ESP32 NodeMCU USB-C",1,15,-18,63.75,54,27,13,"Dimensioned image + measurement","USB-C projects 1.6 mm. The cable directory lists the proposed GPIO assignments. USB powers the ESP32.",Re.black);hn(Xn,"USB-C",-25.2,0,2.9,6.8,8.6,3,"x-");et(Xn,12,0,2.8,19,17,2.4,Re.metal);et(Xn,23,0,2.05,7,17,.75,Re.black);Js(Xn,-13,0,10,5);var N_=[["3V3","GND","15","2","4","16","17","5","18","19","21","RX0","TX0","22","23"],["VIN","GND2","13","12","14","27","26","25","33","32","35","34","39","36","EN"]];N_.forEach((i,e)=>i.forEach((t,n)=>{let s=(n-7)*2.54,r=e?11.4:-11.4;et(Xn,s,r,-2,.66,.66,7.3,Re.gold),mt(Xn,t,s,r,-5.65,[0,0,-1])}));function Gd(i,e,t,n){let s=Yn(i,e,1,t,n,$s,21.5,25,12,"Dimensioned image + estimated height","Two identical DRV8871 boards. Terminal positions follow the photo. VM and GND are also available on the header.",Re.black);return Sl(s,["M1","M2","VM","GND"],0,8,5,"x"),Js(s,-4,-1,5,6),Et(s,4,-1,5,3.7,7.5,Re.metal),["IN2","IN1","VM PIN","GND PIN"].forEach((r,a)=>{let o=(a-1.5)*2.54;et(s,o,-9,4,.62,.62,7,Re.gold),mt(s,r,o,-9,7.5)}),s}var Hd=Gd("drv-l","Left DRV8871",64,-32),Wd=Gd("drv-r","Right DRV8871",-63,-29),Zs=Gt("sw","Round main switch",1,[-103,-16,76],"Ø22.3 mm cutout · 25 mm depth","Measurement + estimated flange","Side opening in CAD. Check cutout size and DC switching rating on the actual switch.");Et(Zs,-1,0,0,10.8,17,Re.black,"x");Et(Zs,-10.3,0,0,12.6,3.9,Re.black,"x");for(let[i,e]of[["IN",-4],["OUT",4]])et(Zs,11,e,0,7,3,1.1,Re.gold),mt(Zs,i,14.5,e,0,[1,0,0]);var aa=Gt("pogo","Magnetic pogo dock connector",0,[0,-111.6,30],"3 contacts · 2.3 mm pitch","Product specifications + STEP slot","15.75 × 5 mm opening in the STEP model. Housing and rear geometry follow the product shape. Use an outer contact for positive only if the dock mechanically enforces orientation.");et(aa,0,0,0,15.25,4.4,4.6,Re.black);for(let[i,e]of["DOCK +","DET (open)","DOCK −"].entries()){let t=(i-1)*2.3;Et(aa,t,-2.18,0,.8,.6,Re.gold,"y"),Et(aa,t,2.45,0,.65,1.2,Re.gold,"y"),mt(aa,e,t,3.06,0,[0,1,0])}const [positiveSplice,groundSplice]=[
-  ["splice-positive","Insulated positive splice",15,"+","#803c36","Distributes switched positive from the shunt output to both motor drivers and the buck converter."],
-  ["splice-ground","Insulated ground splice",27,"−","#29333d","Joins the BMS load return, buck converter, motor drivers and logic ground."]
+  ["splice-positive","Insulated positive splice",11,"+","#803c36","Distributes switched positive from the shunt output to both motor drivers and the buck converter."],
+  ["splice-ground","Insulated ground splice",29,"−","#29333d","Joins the BMS load return, buck converter, motor drivers and logic ground."]
 ].map(([id,name,x,sign,color,note])=>{
-  const splice=Gt(id,name,1,[x,-58,59],"Ø5.6 × 12 mm","Proposed",note,"splice");
-  Et(splice,0,0,0,2.8,12,color,"y");
-  for(let index=0;index<(sign==="−"?5:4);index++){
-    mt(splice,sign+index,(index-1.5)*1.25,index===0?6:-6,0,[0,index===0?1:-1,0]);
+  const ports=sign==="−"?5:4;
+  const width=ports*2.8;
+  const splice=Gt(id,name,1,[x,-58,59],width.toFixed(1)+" × 12 × 6 mm","Proposed",note,"splice");
+  et(splice,0,0,0,width,12,6,color);
+  for(let index=0;index<ports;index++){
+    const side=index===0||index===4?1:-1;
+    const dx=(index-(ports-1)/2)*2.8;
+    et(splice,dx,side*6,0,1.9,.8,2.1,Re.black);
+    mt(splice,sign+index,dx,side*6.4,0,[0,side,0]);
   }
   return splice;
 });
 const logicSplices=[
-  ["3V3","3.3 V","3V3",-18,5,"#b44d40"],
-  ["GND","Logic ground","GND2",-12,7,"#29333d"],
-  ["SDA","SDA","21",-6,3,"#007f91"],
-  ["SCL","SCL","22",0,3,"#007f91"]
-].map(([signal,label,gpio,y,ports,color])=>{
-  const splice=Gt("splice-"+signal.toLowerCase(),label+" splice",1,[23,y,64],
-    "Ø4 × 8 mm","Proposed","Insulated junction for "+label+".","splice");
-  Et(splice,0,0,0,2,8,color,"x");
+  ["3V3","3.3 V","3V3",4,5,"#b44d40"],
+  ["GND","Logic ground","GND2",18,8,"#29333d"],
+  ["SDA","SDA","21",32,3,"#007f91"],
+  ["SCL","SCL","22",40,3,"#007f91"]
+].map(([signal,label,gpio,x,ports,color])=>{
+  const pitch=2.8;
+  const rows=Math.ceil(ports/2);
+  const width=rows*pitch+2;
+  const splice=Gt("splice-"+signal.toLowerCase(),label+" splice",1,[x,17,61],
+    width.toFixed(1)+" × 10 × 6 mm","Proposed","Insulated distribution block for "+label+". Terminals are internally common.","splice");
+  et(splice,0,0,0,width,10,6,color);
   for(let port=0;port<ports;port++){
-    const side=port===0?1:-1;
-    mt(splice,String(port),side*4,(port-(ports+1)/2)*.65,0,[side,0,0]);
+    const side=port%2===0?-1:1;
+    const dx=(Math.floor(port/2)-(rows-1)/2)*pitch;
+    et(splice,dx,side*5,0,1.9,.8,2.1,Re.black);
+    mt(splice,String(port),dx,side*5.4,0,[0,side,0]);
   }
   return {signal,label,gpio,splice};
 });
@@ -4619,7 +4629,40 @@ var V_={
 
   "Pogo − → ADM199 GND IN": [[-2.167,-105.161,34.88,0],[-2.718,-104.384,35.836,0],[-3.148,-103.494,36.626,0],[-3.459,-102.49,37.248,0],[-3.649,-101.373,37.702,0],[-3.719,-100.143,37.99,0],[-3.668,-98.8,38.111,0],[-1.393,-69.951,38.837,0],[-0.729,-63.191,38.845,0],[0.308,-55.178,38.427,0],[2.111,-40.783,36.779,0],[2.952,-34.509,36.454,0],[3.672,-29.751,36.793,0],[5.341,-19.671,38.582,0],[6.255,-13.572,39.188,0],[7.083,-7.189,39.337,0],[8.433,4.918,39.07,0],[9.203,10.735,39.06,0],[12.475,30.176,39.941,0],[12.637,31.202,40.299,0],[12.763,32.03,40.867,0],[12.856,32.66,41.647,0],[12.918,33.096,42.64,0],[13.024,33.793,47.31,0],[13.175,34.16,48.418,0],[13.02,34.68,49.393,1],[13.362,35.353,50.236,1],[14.332,37.159,51.523,1]]
 
-},ee=(i,e,t,n=1)=>({v:Ys([i,e,t]),level:n});function ss(i,e=0){return i.o?i.v.clone().applyQuaternion(i.o.group.quaternion).add(i.o.group.position).add(Ys([0,0,i.o.level*e])):i.v.clone().add(Ys([0,0,i.level*e]))}const routeUpdates = {
+},ee=(i,e,t,n=1)=>({v:Ys([i,e,t]),level:n});function ss(i,e=0){return i.o?i.v.clone().applyQuaternion(i.o.group.quaternion).add(i.o.group.position).add(Ys([0,0,i.o.level*e])):i.v.clone().add(Ys([0,0,i.level*e]))}// Assembled coordinates in millimetres. Layer 1 waypoints move with the electronics tray.
+const assemblyCableRoutes = {
+  "3.3 V splice → IMU GY-521": [[4.0,7.85,61.0,1],[4.0,-2.0,61.0,1],[4.0,-2.0,67.0,1],[8.89,-2.0,67.0,1],[8.89,-35.2,66.9,1]],
+  "3.3 V splice → INA226 · R002": [[1.2,26.15,61.0,1],[1.2,36.0,61.0,1],[1.2,36.0,57.75,1],[-0.19,36.25,57.75,1]],
+  "BMS P− → Load ground": [[-22.0,26.0,65.15,1],[19.0,26.0,65.0,1],[19.0,26.0,66.0,1],[19.0,3.0,66.0,1],[19.0,3.0,53.0,1],[19.0,-38.0,53.0,1],[19.0,-38.0,59.0,1],[19.0,-42.0,59.0,1],[23.4,-42.2,59.0,1]],
+  "ESP32 → 3.3 V splice": [[-2.78,-29.4,54.35,1],[-2.78,8.0,54.0,1],[-2.78,8.0,61.0,1],[1.2,7.85,61.0,1]],
+  "ESP32 → Logic ground splice": [[-0.24,-6.6,54.35,1],[-0.24,5.0,54.0,1],[13.8,5.0,54.0,1],[13.8,8.0,54.0,1],[13.8,7.85,61.0,1]],
+  "ESP32 → SCL splice": [[30.24,-29.4,54.35,1],[30.24,7.0,54.0,1],[38.6,7.0,54.0,1],[38.6,8.0,54.0,1],[38.6,7.85,61.0,1]],
+  "ESP32 → SDA splice": [[22.62,-29.4,54.35,1],[22.62,-9.0,54.0,1],[27.0,-9.0,54.0,1],[27.0,8.0,54.0,1],[27.0,8.0,61.0,1],[30.6,7.85,61.0,1]],
+  "Left · ENC GND → Logic ground splice · Black": [[12.783,19.663,55.968,1],[12.783,26.0,56.0,1],[16.6,26.0,56.0,1],[16.6,26.15,61.0,1]],
+  "Left · ENC VCC → 3.3 V splice · Blue": [[11.25,20.25,55.5,1],[11.25,22.0,55.0,1],[10.0,22.0,55.0,1],[10.0,26.0,55.0,1],[10.0,26.0,61.0,1],[4.0,26.15,61.0,1]],
+  "Left · PWM / IN1": [[15.0,-6.6,54.35,1],[15.0,-41.0,54.0,1],[51.0,-41.0,54.0,1],[51.0,-41.0,67.0,1],[64.0,-41.0,67.0,1],[64.0,-41.0,65.0,1],[62.73,-41.0,65.0,1]],
+  "Left · PWM / IN2": [[12.46,-6.6,54.35,1],[12.46,-27.0,54.0,1],[12.46,-27.0,59.0,1],[32.0,-27.0,59.0,1],[32.0,-27.0,57.0,1],[44.0,-27.0,57.0,1],[44.0,-39.0,57.0,1],[44.0,-39.0,65.0,1],[60.19,-39.0,65.0,1],[60.19,-41.0,65.0,1]],
+  "Load ground → Buck converter": [[31.8,-68.15,59,1],[82,-68,59,1],[82,-58,55,1],[82,49.5,55,1],[82,49.5,59.75,1],[78.75,49.5,59.75,1]],
+  "Load ground → Logic ground splice": [[34.6,-47.85,59.0,1],[34.6,10.0,59.0,1],[26.0,10.0,59.0,1],[26.0,26.0,59.0,1],[19.4,26.0,59.0,1],[19.4,26.15,61.0,1]],
+  "Load ground → left driver": [[26.2,-68.15,59.0,1],[26.2,-71.0,59.0,1],[72.0,-71.0,59.0,1],[72.0,-71.0,61.0,1],[72.0,-39.0,61.0,1],[75.0,-39.0,61.0,1],[75.0,-14.0,61.0,1],[75.0,-14.0,60.35,1],[71.5,-14.25,60.35,1]],
+  "Load ground → right driver": [[29.0,-68.15,59.0,1],[29.0,-68.0,57.0,1],[-55.0,-68.0,57.0,1],[-55.0,-41.0,57.0,1],[-55.0,-41.0,58.75,1],[-53.0,-41.0,58.75,1],[-53.0,-27.0,58.75,1],[-51.0,-27.0,58.75,1],[-51.0,-11.0,58.75,1],[-55.5,-11.25,58.75,1]],
+  "Logic ground splice → IMU GY-521": [[16.6,7.85,61.0,1],[16.6,-4.0,61.0,1],[11.0,-4.0,61.0,1],[11.0,-38.0,61.0,1],[11.0,-38.0,67.0,1],[6.35,-38.0,67.0,1],[6.35,-35.2,66.9,1]],
+  "Logic ground splice → INA226 · R002": [[13.8,26.15,61.0,1],[13.8,36.0,61.0,1],[4.0,36.0,61.0,1],[4.0,36.0,56.0,1],[-7.81,36.0,56.0,1],[-7.81,36.25,57.75,1]],
+  "Right · ENC GND → Logic ground splice · Black": [[-11.107,20.385,53.237,1],[1.0,20.385,53.0,1],[1.0,8.0,53.0,1],[11.0,8.0,53.0,1],[11.0,8.0,64.0,1],[19.4,8.0,64.0,1],[19.4,7.85,61.0,1]],
+  "Right · ENC VCC → 3.3 V splice · Blue": [[-12.02,18.9,55.968,1],[4.0,18.9,56.0,1],[4.0,8.0,56.0,1],[4.0,8.0,59.0,1],[6.8,8.0,59.0,1],[6.8,7.85,61.0,1]],
+  "Right · PWM / IN1": [[9.92,-6.6,54.35,1],[9.92,-3,54,1],[2,-3,54,1],[2,-31,54,1],[-46,-31,54,1],[-46,-31,63,1],[-46,-38,63,1],[-63,-38,63,1],[-63,-38,65,1],[-64.27,-38,65,1]],
+  "Right · PWM / IN2": [[7.38,-6.6,50.7,1],[7.38,-31.0,51.0,1],[-66.81,-31.0,51.0,1],[-66.81,-43.0,51.0,1],[-66.81,-43.0,69.0,1],[-66.81,-38.0,68.65,1]],
+  "SCL splice → IMU GY-521": [[41.4,7.85,61.0,1],[41.4,-35.0,61.0,1],[41.4,-35.0,67.0,1],[14.0,-35.0,67.0,1],[14.0,-41.0,67.0,1],[3.81,-41.0,67.0,1],[3.81,-35.2,66.9,1]],
+  "SCL splice → INA226 · R002": [[38.6,26.15,61.0,1],[38.6,36.0,61.0,1],[17.0,36.0,61.0,1],[17.0,36.0,57.75,1],[7.0,36.0,57.75,1],[7.0,33.0,57.75,1],[-4.0,33.0,57.75,1],[-4.0,36.0,57.75,1],[-5.27,36.25,57.75,1]],
+  "SDA splice → IMU GY-521": [[33.4,7.85,61.0,1],[33.4,-4.0,61.0,1],[29.0,-4.0,61.0,1],[29.0,-35.0,61.0,1],[14.0,-35.0,61.0,1],[14.0,-40.0,61.0,1],[1.27,-40.0,61.0,1],[1.27,-40.0,67.0,1],[1.27,-35.2,66.9,1]],
+  "SDA splice → INA226 · R002": [[30.6,26.15,61.0,1],[30.6,33.0,61.0,1],[17.0,33.0,61.0,1],[17.0,33.0,63.0,1],[-2.73,33.0,63.0,1],[-2.73,36.0,63.0,1],[-2.73,36.25,57.75,1]],
+  "Shunt → Load splice": [[-1.5,70.75,60.75,1],[-1.5,73,55,1],[7,73,55,1],[7,29,55,1],[7,29,64,1],[7,3,64,1],[5,1,56,1],[5,-31,56,1],[12,-31,56,1],[12,-48,56,1],[12,-48,59,1],[6.8,-47.85,59,1]],
+  "Switched positive → Buck converter": [[15.2,-73.8,59.0,1],[15.2,-76.0,59.0,1],[84.0,-76.0,59.0,1],[84.0,44.5,59.0,1],[84.4,44.5,59.75,1]],
+  "Switched positive → left driver": [[9.6,-68.15,59,1],[9.6,-70,66,1],[66,-70,66,1],[66,-17,66,1],[69,-17,66,1],[69,-11,66,1],[69,-11,60.35,1],[66.5,-10.6,60.35,1]],
+  "Switched positive → right driver": [[12.4,-73.8,59.0,1],[12.4,-75.0,58.75,1],[-64.0,-75.0,58.75,1],[-64.0,-46.0,58.75,1],[-71.0,-46.0,58.75,1],[-71.0,-27.0,58.75,1],[-75.0,-27.0,58.75,1],[-75.0,-6.0,58.75,1],[-60.5,-5.6,58.75,1]],
+  "V− Sense → Load ground": [[3.5,72.4,60.75,1],[3.5,74.0,60.75,1],[22.2,74.0,60.75,1],[22.2,74.0,65.0,1],[22.2,54.0,65.0,1],[22.2,54.0,67.0,1],[22.2,6.0,67.0,1],[22.2,6.2,61.0,1]],
+};
+const routeUpdates = {
   "IMU GY-521 · SCL": [[32,-29.4,55,1],[34,-25,59,1],[34,-20,64,1],[16,7,67,1]],
   "INA226 · R002 · SCL": [[32,-29.4,55,1],[36,-25,59,1],[36,-20,64,1],[11,35,67,1]],
   "Switched positive → Buck converter": [[66,-63,65,1],[73,36,68,1],[78.5,44.5,65,1]],
@@ -4653,7 +4696,29 @@ const motorExitRoutes = {
   "Right · ENC B → ESP32": [[-6,9,67,1],[22,-2,64,1],[22.62,-4,56.15,1]],
 };
 
-function Qd(i,e,t,n,s=[],r={}){let a=Object.hasOwn(routeUpdates,i)?routeUpdates[i]:V_[i],o=a?a.map(u=>ee(...u)):s,l=[t,...o,n],c=Vd(r.color||rh[e],.04);c.roughness=.61;let h=new Xt(new Dt,c);Ui.add(h);let d={name:i,kind:e,color:r.color||rh[e],a:t,b:n,nodes:l,mesh:h,status:r.open?"Verify":"Proposed",radius:r.radius||.9,limit:r.limit,note:r.note||"",ribbon:r.ribbon};return h.userData.wire=d,di.push(d),sh.push(h),d.length=lh(d,0).getLength(),d}var at=(i,e,t,n,s,r,a=[],o={})=>Qd(i,e,Li(t,n),Li(s,r),a,o);function terminalApproach(port, endpoint, waypoint) {
+function Qd(name,kind,start,end,waypoints=[],options={}){
+  const legacyRoute=Object.hasOwn(routeUpdates,name)?routeUpdates[name]:V_[name];
+  const trayRoute=assemblyCableRoutes[name];
+  let route=legacyRoute?legacyRoute.map(point=>ee(...point)):waypoints;
+  if(trayRoute){
+    // Encoder routes retain the chassis section and the existing passage through the tray.
+    const chassisRoute=name.includes(" · ENC ")?route.slice(0,-1):[];
+    route=[...chassisRoute,...trayRoute.map(point=>ee(...point))];
+  }
+  const material=Vd(options.color||rh[kind],.04);
+  material.roughness=.61;
+  const mesh=new Xt(new Dt,material);
+  Ui.add(mesh);
+  const wire={name,kind,color:options.color||rh[kind],a:start,b:end,nodes:[start,...route,end],
+    mesh,status:options.open?"Verify":"Proposed",radius:options.radius||.9,limit:options.limit,
+    note:options.note||"",ribbon:options.ribbon};
+  mesh.userData.wire=wire;
+  di.push(wire);
+  sh.push(mesh);
+  wire.length=lh(wire,0).getLength();
+  return wire;
+}
+var at=(i,e,t,n,s,r,a=[],o={})=>Qd(i,e,Li(t,n),Li(s,r),a,o);function terminalApproach(port, endpoint, waypoint) {
   const axis=port.normal.clone().applyQuaternion(port.o.group.quaternion);
   const relief=endpoint.clone().addScaledVector(axis,port.lead);
   const offset=waypoint.clone().sub(relief);
@@ -4722,7 +4787,7 @@ for(const [index,[cell,terminal,pad]] of batteryConnections.entries()){
 }
 at("BMS P+ → Main switch","power",Di,"P+",Zs,"IN",[ee(-42,41,62),ee(-79,39,65),ee(-84,-10,72)],{color:batteryRed});
 
-at("Main switch → Shunt","power",Zs,"OUT",Dn,"SHUNT IN",[ee(-78,8,67),ee(-62,58,66),ee(26,67,67)]);at("Shunt → Load splice","power",Dn,"SHUNT OUT",positiveSplice,"+0",[ee(48,63,65),ee(70,46,66),ee(85,17,66),ee(89,-35,65),ee(38,-56,64)]);at("V+ Sense at shunt input","power",Dn,"V+ Sense",Dn,"SHUNT IN",[ee(-14,70,64),ee(-7,70,64)],{radius:.55,open:!0,note:"Verify sense polarity and reference connections at the INA226 module."});at("V− Sense → Load ground","ground",Dn,"V− Sense",logicSplices[1].splice,"6",[ee(51,63,65),ee(74,47,66),ee(89,17,66),ee(93,-40,65),ee(29,-65,63)],{radius:.55,open:!0});at("BMS P− → Load ground","ground",Di,"P−",groundSplice,"−0",[ee(-21,24,59),ee(-25,4,60),ee(-25,-60,60),ee(25,-68,60)],{color:batteryBlack});for(let[i,e,t,n]of[[1,Hd,"VM","left driver"],[2,Wd,"VM","right driver"],[3,Ln,"IN+","Buck converter"]]){let s=ss(Li(e,t)).x,r=ss(Li(e,t)).y;at("Switched positive → "+n,"power",positiveSplice,"+"+i,e,t,[ee(s,-68-i*3,62),ee(s,r+7,61)]);let a=e===Ln?"IN−":"GND";at("Load ground → "+n,"ground",groundSplice,"−"+i,e,a,[ee(s+5,-74-i*2,63),ee(s+5,r+8,62)])}
+at("Main switch → Shunt","power",Zs,"OUT",Dn,"SHUNT IN",[ee(-78,8,67),ee(-62,58,66),ee(26,67,67)]);at("Shunt → Load splice","power",Dn,"SHUNT OUT",positiveSplice,"+0",[ee(48,63,65),ee(70,46,66),ee(85,17,66),ee(89,-35,65),ee(38,-56,64)]);at("V+ Sense at shunt input","power",Dn,"V+ Sense",Dn,"SHUNT IN",[ee(-14,70,64),ee(-7,70,64)],{radius:.55,open:!0,note:"Verify sense polarity and reference connections at the INA226 module."});at("V− Sense → Load ground","ground",Dn,"V− Sense",logicSplices[1].splice,"6",[ee(3.5,73,61),ee(-15,73,62),ee(-28,56,62),ee(-28,7.85,61),ee(22.2,7.85,61)],{radius:.55,open:!0});at("BMS P− → Load ground","ground",Di,"P−",groundSplice,"−0",[ee(-22,26,63),ee(-29,21,63),ee(-29,-46,63),ee(23.4,-45,59)],{color:batteryBlack});for(let[i,e,t,n]of[[1,Hd,"VM","left driver"],[2,Wd,"VM","right driver"],[3,Ln,"IN+","Buck converter"]]){let s=ss(Li(e,t)).x,r=ss(Li(e,t)).y;at("Switched positive → "+n,"power",positiveSplice,"+"+i,e,t,[ee(s,-68-i*3,62),ee(s,r+7,61)]);let a=e===Ln?"IN−":"GND";at("Load ground → "+n,"ground",groundSplice,"−"+i,e,a,[ee(s+5,-74-i*2,63),ee(s+5,r+8,62)])}
 const motorWireColors={
   M1:["Red","#d32f2f"],
   M2:["White","#ffffff"],
@@ -4773,7 +4838,7 @@ for(const [index,{signal,label,gpio,splice}] of logicSplices.entries()){
     [ee(30+index*2,-13+index*2,63)],{radius:.65});
   for(const [sensorIndex,sensor] of [Hs,Dn].entries()){
     const pin=signal==="3V3"?"VCC":signal;
-    at(label+" splice → "+sensor.name,kind,splice,String(sensorIndex+1),sensor,pin,
+    at(label+" splice → "+sensor.name,kind,splice,String(2-sensorIndex),sensor,pin,
       [ee(13+index,sensor===Hs?7:35,64)],{radius:.65,
         note:"Verify module supply voltage, I²C pull-ups to 3.3 V and device addresses."});
   }
@@ -4811,7 +4876,7 @@ for (const [radius,turns,startZ,rise] of [[10,16,104,34],[7.6,14,138,-30]]) {
 
 ch.push(ee(86,-69,109,2),ee(79,-68,131,2),ee(67,-65,132,2),ee(60,-55,124,2),ee(59,-31,109,2));
 
-at("Microphone → Pi","usb",Tl,"Fixed USB lead",Ot,"USB 3",ch,{radius:1.12,limit:2e3,note:"The coil shows the planned slack. Verify minimum bend radius and actual cable length."});at("Camera → Pi · CSI","ribbon",Fi,"CSI",Ot,"CSI",[ee(-49,-65,133,2),ee(-21,-37,127,2),ee(-6,-23,115,2)],{limit:150,ribbon:!0,note:"The route calls for a 150 mm CSI cable. The existing 100 mm cable leaves insufficient installation slack. Check the camera connector orientation."});at("LD19 → Adapter","charge",Oi,"LD19",ha,"LD19",[ee(-11,23,156,3),ee(-11,25,153,2),ee(-11,25,148,2),ee(-11,25,125,2),ee(-2,33,112,2)],{limit:100,radius:1.3,note:"The cable runs below the scan plane. Verify connector clearance and room for bends on the kit."});at("LiDAR-Adapter → Pi · USB","usb",ha,"USB",Ot,"USB 4",[ee(58,38,108,2),ee(62,6,113,2),ee(51,-.4,118,2)],{limit:130,radius:1.4});at("IMU GY-521 · AD0 → GND","logic",Hs,"AD0",Hs,"GND",[ee(-5,-33,65),ee(5,-33,65)],{radius:.5});
+at("Microphone → Pi","usb",Tl,"Fixed USB lead",Ot,"USB 3",ch,{radius:1.12,limit:2e3,note:"The coil shows the planned slack. Verify minimum bend radius and actual cable length."});at("Camera → Pi · CSI","ribbon",Fi,"CSI",Ot,"CSI",[ee(-49,-65,133,2),ee(-21,-37,127,2),ee(-6,-23,115,2)],{limit:150,ribbon:!0,note:"The route calls for a 150 mm CSI cable. The existing 100 mm cable leaves insufficient installation slack. Check the camera connector orientation."});at("LD19 → Adapter","charge",Oi,"LD19",ha,"LD19",[ee(-11,23,156,3),ee(-11,25,153,2),ee(-11,25,148,2),ee(-11,25,125,2),ee(-2,33,112,2)],{limit:100,radius:1.3,note:"The cable runs below the scan plane. Verify connector clearance and room for bends on the kit."});at("LiDAR-Adapter → Pi · USB","usb",ha,"USB",Ot,"USB 4",[ee(58,38,108,2),ee(62,6,113,2),ee(51,-.4,118,2)],{limit:130,radius:1.4});at("IMU GY-521 · AD0 → Logic ground splice","ground",Hs,"AD0",logicSplices[1].splice,"7",[ee(-4,-35.2,68),ee(-4,30,68),ee(22.2,30,61)],{radius:.5});
 
 for(let i of di)i.mesh.geometry=ef(i,0);var hh=vt("#search"),Od=vt("#rows"),H_=vt("#status"),ra=vt("#details"),W_=new Set(["STEP v102","Manufacturer dimensions","Manufacturer specifications","Dimensioned image","Dimensioned image + measurement","Measurement"]);var tf={power:"Power +",ground:"Ground",logic:"Control",motor:"Motor",usb:"USB",ribbon:"CSI",charge:"Charging / LiDAR",tap:"Battery"},Gs=new Set(Object.keys(tf)),X_=i=>String(i).replace(/[&<>"']/g,e=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[e]),th=i=>new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(i),ln=i=>X_(i),Ws=new En;Ws.name="Highlighted cable and terminals";Ui.add(Ws);var Y_=new Bn({color:"#09bed2",transparent:!0,opacity:.29,depthTest:!1,depthWrite:!1,toneMapped:!1}),Z_=new Bn({color:"#e4fbff",depthTest:!1,depthWrite:!1,toneMapped:!1}),K_=new Ki(2.4,16,12);const relatedCableMaterial=new Bn({color:"#a682ff",side:_n,depthTest:false,depthWrite:false,toneMapped:false});
 const reducedCableMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
