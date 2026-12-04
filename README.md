@@ -6,6 +6,10 @@ The robot is designed to navigate autonomously through a home, transport small o
 
 The goal is to create more than just a mobile robotic platform — a useful everyday assistant with a friendly, pet-like personality that feels like a natural part of the household.
 
+## Run the software
+
+The repository includes a React dashboard and a local simulator for driving, chat, map editing and navigation. See the [software setup and commissioning guide](docs/setup/software.md) for the start commands, tests and Raspberry Pi bring-up. The [commissioning status](docs/setup/commissioning-status.md) records what is installed, tested and still open after wiring.
+
 ## Interactive 3D viewer
 
 [**Open the XPlorer construction and wiring viewer on GitHub Pages**](https://oliverruoff.github.io/XPlorer/assembly/XPlorer-Konstruktionsverzeichnis.html). For offline use, [download the self-contained HTML from GitHub](docs/assembly/XPlorer-Konstruktionsverzeichnis.html) using **Download raw file**.
@@ -309,7 +313,7 @@ The software architecture is designed to be modular, allowing individual compone
 
 | Component | Technology |
 | --- | --- |
-| Operating System | Ubuntu Linux |
+| Operating system | Raspberry Pi OS Lite host and Ubuntu 24.04 ARM64 ROS container |
 | Robotics Middleware | ROS 2 |
 | Navigation | Nav2 |
 | Mapping | SLAM Toolbox |
@@ -319,9 +323,9 @@ The software architecture is designed to be modular, allowing individual compone
 | Microcontroller Communication | USB Serial / UART |
 | Smart Home Platform | Home Assistant |
 | Smart Home Communication | MQTT / REST API |
-| Video Streaming | WebRTC / RTSP |
-| Voice Interaction | TBD |
-| AI Integration | TBD |
+| Video streaming | Host-side CSI capture and MJPEG |
+| Voice interaction | Local ALSA capture and Vosk wake word/transcription |
+| AI integration | Embedded Pi Coding Agent SDK |
 | Mechanical Design | Autodesk Fusion |
 | Manufacturing | FDM 3D Printing |
 

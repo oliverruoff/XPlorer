@@ -1,0 +1,17 @@
+[Unit]
+Description=XPlorer LAN dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=xplorer
+Group=xplorer
+WorkingDirectory=/home/xplorer/xplorer-software
+EnvironmentFile=/home/xplorer/.config/xplorer/web.env
+ExecStart=/home/xplorer/xplorer-runtime/node-v24.13.0-linux-arm64/bin/node software/server/main.ts
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2024","module":"NodeNext","moduleResolution":"NodeNext","allowImportingTsExtensions":true,"strict":true,"jsx":"react-jsx","skipLibCheck":true,"noEmit":true},"include":["software","tests","vite.config.ts"]}

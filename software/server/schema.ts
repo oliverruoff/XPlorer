@@ -1,0 +1,49 @@
+import {z} from 'zod';
+
+export const name = z.string().trim().min(1).max(80);
+export const point = z.object({x:z.number().min(-100).max(100),y:z.number().min(-100).max(100)});
+export const pose = point.extend({heading:z.number().min(-Math.PI).max(Math.PI)});
+export const polygon = z.array(point).min(3).max(100).refine(vertices =>
+  Math.abs(vertices.reduce((area, p, i) => {
+    const next = vertices[(i + 1) % vertices.length];
+    return area + p.x * next.y - p.y * next.x;
+  }, 0)) > 0.0001, 'Polygon needs a nonzero area');
+export const annotation = z.discriminatedUnion('kind', [
+  z.object({kind:z.literal('room'), name, vertices:polygon, arrival:pose}),
+  z.object({kind:z.literal('keep-out'), name, vertices:polygon}),
+  z.object({kind:z.literal('poi'), name, center:point, radius:z.number().min(.05).max(5)}),
+  z.object({kind:z.literal('pose'), name, pose}),
+  z.object({kind:z.literal('dock'), name, approach:pose})
+]);
+export const segment = z.object({distance:z.number().min(-2).max(2), turn:z.number().min(-Math.PI).max(Math.PI)});
+export const schemas = {
+  'stop-robot':z.object({}),
+  'list-places':z.object({floor:name.optional()}),
+  'list-movements':z.object({}),
+  'get-job':z.object({id:z.uuid()}),
+  'get-robot-status':z.object({}),
+  'relocalize':z.object({floor:name.optional(),hint:pose.optional()}),
+  'drive-distance':z.object({distance:z.number().min(-2).max(2)}),
+  'navigate-to':z.object({name}),
+  'remember-position':z.object({name}),
+  'remember-movement':z.object({name}),
+  'replay-movement':z.object({name}),
+  'create-zone':z.object({zone:annotation.refine(a => a.kind==='room'||a.kind==='keep-out')}),
+  'dock':z.object({}),
+  'set-wake-word':z.object({word:name})
+};
+export type ToolName = keyof typeof schemas;
+export type Pose = z.infer<typeof pose>;
+export type Annotation = z.infer<typeof annotation>;
+export type Segment = z.infer<typeof segment>;
+export type Mode = 'remote'|'autonomous'|'setup';
+export type Grid = {width:number;height:number;resolution:number;origin:{x:number;y:number};cells:number[]};
+export type Revision = {id:string;floor:string;grid:Grid;annotations:Annotation[]};
+
+export const companionSettings=z.object({
+  personality:z.string().trim().max(500),
+  greeting:z.boolean(),
+  lowBattery:z.number().int().min(5).max(40)
+});
+export type CompanionSettings=z.infer<typeof companionSettings>;
+export const defaultCompanion:CompanionSettings={personality:'Friendly and brief.',greeting:false,lowBattery:20};

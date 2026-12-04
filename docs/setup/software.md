@@ -1,0 +1,135 @@
+# XPlorer software bring-up
+
+## Local simulator
+
+Install Node.js 24 and Python 3. Run from the repository root.
+
+```powershell
+npm ci
+npm run build
+npm test
+python -m unittest discover -s tests -p test_ros.py
+npx playwright install chromium
+npm run test:browser
+./scripts/start-simulator.ps1
+```
+
+Open http://127.0.0.1:8080 and enter the token shown by the script. On Linux set a private `XPLORER_TOKEN` of at least 16 characters, then run `npm start`.
+
+In **Map setup**, select a floor, start capture, save a draft and activate it. **Relocalize** establishes a simulated pose. Draw annotations in the draft editor and activate the resulting revision when ready. Older revisions remain selectable. Simulated floors begin with the same deterministic occupancy grid, so supply a floor hint if several active floors match. Hold a drive button to move in Remote and release it to stop. The Stop button also cancels a running job.
+
+| Variable | Purpose |
+| --- | --- |
+| `XPLORER_BACKEND` | Select `simulator` or read-only `hardware`. |
+| `XPLORER_DATA` | SQLite and immutable map grids. Defaults to `data`. Use a separate directory for each backend. |
+| `XPLORER_HOST`, `XPLORER_PORT` | Defaults to `127.0.0.1:8080`. Set `0.0.0.0` for direct LAN access. |
+| `XPLORER_TOKEN` | Standalone dashboard credential kept outside Git. |
+| `XPLORER_SECURE_COOKIE=1` | Enable for HTTPS deployment. |
+| `XPLORER_CHAT=pi` | Use Pi SDK chat with provider credentials in the environment or the isolated `data/chat/agent` directory. Simulator chat is model-free. |
+| `XPLORER_CAMERA=1` | Share 640 × 480, 10 fps MJPEG from host `rpicam-vid` with both mounting flips. |
+| `XPLORER_ROS_SOCKET` | Private Unix telemetry socket path on both processes. |
+| `XPLORER_VOICE=1` | Start local wake detection. Supply `XPLORER_VOSK_MODEL` and optionally `XPLORER_VOICE_PYTHON`, `XPLORER_MIC` and `XPLORER_SPEAKER`. |
+
+Direct HTTP is available for trusted LAN bring-up. For routine shared-network use, run HTTP and WebSocket behind the same HTTPS origin. The browser cookie is scoped to the same site, and the server checks browser API origins.
+
+## Nonverbal voice and media tools
+
+Open **Robot sounds and media** to compare the cues in your browser or play one on the Pi speaker. The same synthesized timbre is used for all cues and the wake acknowledgement. Explorer's own audio consists of short musical sounds. Chat replies remain text.
+
+| Cue | Intended reading |
+| --- | --- |
+| Greeting, happy, success | A soft two-part hello, a bright swell, a smooth rise and settled finish |
+| Playful, surprised | Two round little calls, one quick lift that settles |
+| Thinking, confused | Two low gentle calls, one sustained rising question |
+| Annoyed, angry, sad | Two restrained grumbles, a firmer forward rise, a single soft falling sigh |
+| Attention | A longer two-part call to get someone's attention |
+| Wake-word acknowledgement | A separate 82 ms chirp as soon as the wake worker recognizes Explorer |
+
+| Tool | Purpose |
+| --- | --- |
+| `get_media_capabilities` | Read configured camera/audio access, transcription availability and limits |
+| `express_mood` | Play a named nonverbal vocalization |
+| `take_photo`, `analyze_photo` | Capture one fresh JPEG from the shared camera stream and pass a chosen JPEG with a question to the active vision-capable model |
+| `record_audio`, `transcribe_audio` | Capture 1–10 seconds of mono WAV and optionally transcribe it locally with Vosk |
+| `play_audio` | Play an existing recording by ID through the local speaker |
+| `list_media`, `delete_media` | Discover and remove temporary media by ID |
+| `stop_robot`, `get_job`, `list_places`, `list_movements` | Stop motion, inspect jobs, and discover saved targets and movements |
+
+Photo and audio bytes are held in memory for up to 30 minutes, with a 20-item limit. Restarting clears them. The file and media endpoints use the LAN dashboard session. Playback pauses wake detection, and the dashboard Stop control cancels active local audio as well as motion. Local media controls work with the chat provider disabled. A photo is sent to the configured model when the Pi agent calls the vision tool. Microphone transcription uses `XPLORER_VOSK_MODEL` and `XPLORER_VOICE_PYTHON`.
+
+On the Pi, a browser test kept the live image open while capturing a fresh photo, played the confused cue through ALSA, recorded one second, played the recording, and completed local transcription. A separate Pi test verified that the wake worker releases the microphone for an explicit recording and resumes afterward. The Pi SDK initialized with 23 tool modules. A live vision-provider call and a listening test with people are still pending.
+
+## Pi hardware bring-up
+
+Use Raspberry Pi OS on the host. Build the dashboard with Node.js 24 and run it with `XPLORER_BACKEND=hardware` and a dedicated data directory. Install ARM64 Node dependencies on the target. Check `rpicam-vid`, `arecord -l`, `aplay -l` and `/dev/serial/by-id` on the Pi.
+
+Build the ROS container from `software/ros` on ARM64. The bridge publishes `/scan`, `/scan_raw`, `/imu/data_raw`, `/encoder_counts` and `/power`. It can start without serial devices while awaiting assembly.
+
+```sh
+docker build -t xplorer-ros software/ros
+mkdir -p "$PWD/data-hardware/run"
+docker run --rm --network none \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD/data-hardware/run,dst=/run/xplorer" \
+  -e ROS_LOG_DIR=/tmp/xplorer-logs -e XPLORER_ROS_SOCKET=/run/xplorer/ros.sock xplorer-ros
+```
+
+For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch. The bridge sends zeros only and the dashboard hardware backend is read-only.
+
+For a separate calibrated SLAM bench session, run the container with `ros2 launch /opt/xplorer/bringup.launch.py`. Supply `XPLORER_WHEEL_CALIBRATION` as signed left and right metres per encoder tick and positive track width in metres. Supply `XPLORER_LASER_TF` and `XPLORER_IMU_TF` as measured comma-separated x, y, z, yaw, pitch and roll offsets relative to `base_link`, in metres and radians. This launches the bridge, wheel/IMU EKF and SLAM Toolbox. The web map capture workflow currently uses the simulator.
+
+### LD19 tray support mask
+
+The embedded Fusion v102 STEP tessellation in the [construction viewer](../assembly/XPlorer-Konstruktionsverzeichnis.html) was intersected with its modeled scan plane at CAD Z = 173.75 mm. The poles span Z = 143.75–179.75 mm and have a 24.00 mm outside diameter there. The modeled LiDAR center is CAD X/Y = (0, 0). The CAD camera side is negative Y. Forward is ROS +x, and left is ROS +y.
+
+| STEP solid | CAD center X, Y (mm) | Axis-to-axis (mm) | Nearest surface (mm) | Nominal shadow in robot frame |
+| --- | --- | ---: | ---: | ---: |
+| pole 1, front right | −83.64987, −86.47343 | 120.31 | 108.31 | −49.77° to −38.32° |
+| pole 2, front left | +83.64987, −86.47343 | 120.31 | 108.31 | +38.32° to +49.77° |
+| pole 3, rear right | −83.64987, +37.416675 | 91.64 | 79.64 | −121.62° to −106.57° |
+| pole 4, rear left | +83.64987, +37.416675 | 91.64 | 79.64 | +106.57° to +121.62° |
+
+Using the viewer's Ø38.70 mm scan-ring envelope, the nominal free gap from the ring exterior to the closest pole surface is 88.96 mm at the front and 60.29 mm at the rear.
+
+The bridge publishes diagnostics on `/scan_raw` and the filtered scan for SLAM and navigation on `/scan`. It intersects each beam with the modeled cylinders and emits NaN for masked measurements, keeping the rays unknown in SLAM Toolbox. Clearly closer returns are kept. The 3 mm radial and 12 mm range margins are initial commissioning values. The physical supports still occlude the space behind them.
+
+With an LD19 device configured, supply the measured `XPLORER_LASER_TF` so the mask uses the sensor yaw relative to the robot forward direction. If the sensor is physically offset from the center of the CAD recess, supply `XPLORER_LASER_CAD_OFFSET` as measured forward,left in metres. This offset is independent of the TF translation from the robot reference point. Compare `/scan_raw` with `/scan` on a stationary robot, including an object placed in front of a support and one just outside its shadow, before commissioning navigation.
+
+The ARM64 image was rebuilt on the Pi and the ROS publishers were tested with synthetic scans. The four pole returns remained visible on `/scan_raw`, were masked on `/scan`, and the forward reference return survived. Real LD19 capture is pending a serial connection.
+
+### ESP32 and voice
+
+Build the ESP32 with `pio run -d firmware/esp32`. The source uses the documented GPIO assignments. Encoder values are unsigned wrapping counters. IMU acceleration and yaw use MPU6050 reset ranges, and the power conversion assumes the installed R002 shunt. Verify orientation, sign and scale against independent measurements. The firmware limits duty and expires commands after 220 ms. Motor outputs are disabled in this build. Firmware upload is outside the simulator and CI tests.
+
+For the voice worker, install `vosk` in a Pi virtual environment, point to a compatible English Vosk model directory and set the input device from ALSA enumeration. The worker plays the acknowledgement after releasing the microphone. When a chat provider is configured, it then captures the utterance and forwards its local transcript to the same Pi chat session. With chat disabled it resumes wake detection after the acknowledgement. The current supported word is Explorer. Browser voice tests wait for a real detection when the worker is ready.
+
+## Installed Pi dashboard
+
+The read-only hardware dashboard runs at http://xplorer.local:8080 through the repository's `deploy/xplorer-web.service` unit and starts at boot. Its application lives at `/home/xplorer/xplorer-software` and uses Node 24.13.0 under `/home/xplorer/xplorer-runtime`. After updating the built dashboard and production dependencies, restart the service with `sudo systemctl restart xplorer-web`.
+
+Read the generated dashboard token on the Pi with `sed -n 's/^XPLORER_TOKEN=//p' ~/.config/xplorer/web.env`. The same private environment file controls camera, voice and provider configuration. For a fresh deployment with the same paths, prepare the application and its production dependencies under `/home/xplorer/xplorer-software` and install the ARM64 Node distribution at the path in the unit. Create `~/.config/xplorer/web.env` with mode 0600 and set `XPLORER_BACKEND=hardware`, `XPLORER_HOST=0.0.0.0`, `XPLORER_CAMERA=1` and `XPLORER_DATA=/home/xplorer/xplorer-software/data-hardware`, alongside a generated token. Then install and enable the unit.
+
+```sh
+sudo install -m 0644 deploy/xplorer-web.service /etc/systemd/system/xplorer-web.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now xplorer-web
+```
+
+For voice, set `XPLORER_VOICE=1`, `XPLORER_VOICE_PYTHON=/home/xplorer/xplorer-runtime/voice/venv/bin/python` and `XPLORER_VOSK_MODEL=/home/xplorer/xplorer-runtime/voice/vosk-model-small-en-us-0.15` in the same file. Set model credentials and `XPLORER_CHAT=pi` for spoken prompts to chat.
+
+The Pi passed the Node and Python test suites on Raspberry Pi OS 64-bit. Authenticated MJPEG over the LAN delivered 61 frames in 6 seconds at 640 × 480, about 10 fps and 56 KiB/s. Run `python3 scripts/check-pi-media.py --seconds 10` on the Pi to repeat the MJPEG benchmark. The Pi SDK initialized an ARM64 session without submitting a model request. The USB lavalier recorded 64,000 bytes for a two-second mono 16 kHz sample. In this USB arrangement it is ALSA `plughw:CARD=Device,DEV=0`, and the Jieli playback device is `plughw:CARD=Device_1,DEV=0` at 30% PCM. ALSA accepted the acknowledgement tone on that output. Recheck names when the USB arrangement changes. The English Vosk model and virtual environment started on ARM64. Wake-word and transcription acceptance still needs an utterance at the microphone.
+
+The full ARM64 `xplorer-ros` image built on the Pi. A device-free bench run started the bridge, EKF and SLAM Toolbox together using synthetic calibration and verified the private socket. Nav2 Bringup and AMCL were present. MJPEG delivered 102 frames in 10.1 seconds and 101 frames in 10 seconds on repeat. Individual ROS processes showed roughly 157–200 MiB RSS, including shared pages, and the Pi reported 53.5 °C at the end. The benchmark exercised startup and concurrent streaming with no incoming scans or navigation workload. The benchmark container was stopped afterward. The dashboard remains enabled.
+
+## Remaining integration and acceptance
+
+| Area | Present in this checkout | Required for physical acceptance |
+| --- | --- | --- |
+| Browser and manual controls | Authenticated API, WebSocket, hold-to-drive, exclusive lease, Stop, job state, simulator and host MJPEG | Disconnect behavior with measured wheel response |
+| Map revisions and editing | Immutable occupancy grids and annotations, draft editor, activation, floor revisions and simulator planning | Connect calibrated SLAM to browser capture, save pose graphs, integrate Nav2 and AMCL, build keep-out masks |
+| Localization | Simulator floor hints and a standalone stationary scan scorer with ambiguity tests | Generate and score real floor/pose hypotheses at runtime, detect carrying, verify against AMCL and independently measure pose and endpoint errors |
+| Hardware | ESP32 serial PWM/telemetry and watchdog, LD19 decoder and CAD mask, ROS topics and private power polling | Closed-loop wheel control, commissioned safety sensors, supervised control wiring and firmware watchdog measurement |
+| Voice and charging | Local robot sounds, photos and recording tools, local voice worker, simulated docking and tested final-approach policy | Validate utterances on ARM64 and add physical marker alignment and charge confirmation |
+| Companion behavior | Browser/Pi chat, robot tools, configurable response style, simulated idle greeting and low-battery docking | Commission physical battery thresholds, idle motion and permitted activity areas |
+
+Record each hardware trial with software revision, configuration, floor and map revision. For designated targets record independent localization and endpoint errors separately, including misses, ambiguous attempts, maximum and fraction within 5 cm. The 5 cm requirement has no physical measurements yet. Use a separate record for angular error, recovery time and confirmed charging.

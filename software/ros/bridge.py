@@ -1,0 +1,180 @@
+"""ROS 2 read-only bring-up bridge for LD19, encoder, IMU and power telemetry."""
+import math
+import os
+import time
+
+import rclpy
+import serial
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu, LaserScan, JointState
+from std_msgs.msg import Float32MultiArray
+
+from ld19 import Decoder
+from lidar_mask import PoleMask, SCAN_BINS, ScanBins
+from local_api import serve
+from odometry import WheelOdometry
+from supervisor import Supervisor
+
+
+class Bridge(Node):
+    def __init__(self):
+        super().__init__('xplorer_bridge')
+        self.scan = self.create_publisher(LaserScan, 'scan', qos_profile_sensor_data)
+        self.raw_scan = self.create_publisher(LaserScan, 'scan_raw', qos_profile_sensor_data)
+        transform = os.getenv('XPLORER_LASER_TF')
+        if os.getenv('XPLORER_LIDAR') and not transform:
+            raise ValueError('Set XPLORER_LASER_TF before connecting the LD19')
+        cad_offset = os.getenv('XPLORER_LASER_CAD_OFFSET', '0,0')
+        mask = PoleMask.from_transform(transform, cad_offset) if transform else PoleMask()
+        self.samples = ScanBins(mask)
+        self.imu = self.create_publisher(Imu, 'imu/data_raw', 10)
+        self.encoders = self.create_publisher(JointState, 'encoder_counts', qos_profile_sensor_data)
+        calibration = os.getenv('XPLORER_WHEEL_CALIBRATION')
+        self.wheels = WheelOdometry(*map(float, calibration.split(','))) if calibration else None
+        self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
+        self.power = self.create_publisher(Float32MultiArray, 'power', qos_profile_sensor_data)
+        self.lidar = self.open_serial('XPLORER_LIDAR', 230400)
+        self.esp = self.open_serial('XPLORER_ESP', 115200)
+        self.decoder = Decoder()
+        self.supervisor = Supervisor()
+        self.scan_started = None
+        self.last_angle = None
+        self.serial_line = bytearray()
+        self.discard_line = False
+        self.latest_power = {}
+        self.create_timer(.02, self.poll)
+
+    def open_serial(self, variable, baud):
+        device = os.getenv(variable)
+        if not device:
+            return None
+        try:
+            return serial.Serial(device, baud, timeout=0, write_timeout=.01)
+        except serial.SerialException as error:
+            self.get_logger().error(str(error))
+            return None
+
+    def poll(self):
+        now = time.monotonic()
+        if self.lidar:
+            try:
+                for angle, distance, intensity in self.decoder.feed(self.lidar.read(4096)):
+                    self.lidar_sample(angle, distance, intensity, now)
+            except serial.SerialException:
+                self.lidar.close()
+                self.lidar = None
+        if self.esp:
+            try:
+                self.supervisor.output(now, False, False, False, False)
+                self.esp.write(b'S\n')
+                for byte in self.esp.read(4096):
+                    if byte == 10:
+                        if not self.discard_line:
+                            self.controller_sample(self.serial_line)
+                        self.serial_line.clear()
+                        self.discard_line = False
+                    elif len(self.serial_line) < 160 and not self.discard_line:
+                        self.serial_line.append(byte)
+                    else:
+                        self.discard_line = True
+            except serial.SerialException:
+                self.esp.close()
+                self.esp = None
+
+    def lidar_sample(self, angle, distance, intensity, now):
+        if self.last_angle is not None and self.last_angle > 300 and angle < 60:
+            if self.scan_started is not None and len(self.samples.raw) >= 180:
+                scan = LaserScan()
+                scan.header.stamp = self.get_clock().now().to_msg()
+                scan.header.frame_id = 'laser'
+                scan.angle_min = -math.pi
+                scan.angle_increment = math.tau / SCAN_BINS
+                scan.angle_max = scan.angle_min + (SCAN_BINS - 1) * scan.angle_increment
+                scan.scan_time = now - self.scan_started
+                scan.range_min, scan.range_max = .03, 12.
+                scan.ranges, scan.intensities = map(list, zip(*self.samples.raw_scan()))
+                self.raw_scan.publish(scan)
+                scan.ranges, scan.intensities = map(list, zip(*self.samples.filtered_scan()))
+                self.scan.publish(scan)
+            self.scan_started = now
+            self.samples.clear()
+        self.last_angle = angle
+        self.samples.add(angle, distance, intensity)
+
+    def controller_sample(self, line):
+        try:
+            tag, left, right, imu, power, ax, ay, az, gz, volts, amps, _locked = line.decode('ascii').split()
+            if tag != 'T':
+                return
+            counts = [int(left), int(right)]
+            a = [int(value) * 9.80665 / 16384 for value in (ax, ay, az)]
+            yaw = math.radians(int(gz) / 131)
+            values = [float(volts), float(amps)]
+            if not all(map(math.isfinite, values)):
+                return
+        except (ValueError, UnicodeError):
+            return
+        stamp = self.get_clock().now().to_msg()
+        msg = JointState()
+        msg.header.stamp = stamp
+        msg.name = ['left_encoder_ticks', 'right_encoder_ticks']
+        msg.position = list(map(float, counts))
+        self.encoders.publish(msg)
+        reading = self.wheels.update(counts, time.monotonic()) if self.wheels else None
+        if reading:
+            x, y, yaw_angle, linear, angular = reading
+            odom = Odometry()
+            odom.header.stamp = stamp
+            odom.header.frame_id = 'odom'
+            odom.child_frame_id = 'base_link'
+            odom.pose.pose.position.x = x
+            odom.pose.pose.position.y = y
+            odom.pose.pose.orientation.z = math.sin(yaw_angle/2)
+            odom.pose.pose.orientation.w = math.cos(yaw_angle/2)
+            odom.twist.twist.linear.x = linear
+            odom.twist.twist.angular.z = angular
+            odom.twist.covariance[0] = .005
+            odom.twist.covariance[7] = .005
+            odom.twist.covariance[35] = .03
+            self.odom.publish(odom)
+        if imu == '1':
+            reading = Imu()
+            reading.header.stamp = stamp
+            reading.header.frame_id = 'imu_link'
+            reading.orientation_covariance[0] = -1.
+            reading.angular_velocity.z = yaw
+            reading.angular_velocity_covariance[8] = .02
+            reading.linear_acceleration.x, reading.linear_acceleration.y, reading.linear_acceleration.z = a
+            self.imu.publish(reading)
+        if power == '1':
+            reading = Float32MultiArray()
+            reading.data = values
+            self.power.publish(reading)
+            self.latest_power = dict(voltage=values[0], current=values[1], observedAt=int(time.time()*1000))
+
+
+def main():
+    rclpy.init()
+    node = Bridge()
+    path = os.getenv("XPLORER_ROS_SOCKET")
+    server = serve(path, lambda: node.latest_power) if path else None
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if server:
+            server.shutdown()
+            os.unlink(path)
+            server.server_close()
+        for port in (node.esp, node.lidar):
+            if port and port.is_open:
+                port.close()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

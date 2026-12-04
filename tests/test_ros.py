@@ -1,0 +1,155 @@
+import json
+import math
+import os
+import socket
+import struct
+import tempfile
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'software' / 'ros'))
+from docking import DockApproach, Observation
+from ld19 import Decoder, crc8
+from lidar_mask import POLE_CENTERS, POLE_RADIUS, PoleMask, ScanBins
+from odometry import WheelOdometry, counter_delta
+from relocalization import stationary_match
+from supervisor import Supervisor
+
+
+class RoboticsTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'Unix socket permissions require Linux')
+    def test_local_api_recovers_stale_socket_and_preserves_live_server(self):
+        from local_api import serve
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'robot.sock')
+            with socket.socket(socket.AF_UNIX) as stale:
+                stale.bind(path)
+            server = serve(path, lambda: {})
+            try:
+                with self.assertRaises(BlockingIOError):
+                    serve(path, lambda: {})
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(2)
+                    client.connect(path)
+                    client.sendall(b'GET /state HTTP/1.0\r\n\r\n')
+                    with client.makefile('rb') as response:
+                        self.assertTrue(response.read().endswith(b'{}'))
+            finally:
+                server.shutdown()
+                os.unlink(path)
+                server.server_close()
+
+    def test_poles_match_the_viewer_mesh_at_scan_height(self):
+        viewer = Path(__file__).resolve().parents[1] / 'docs/assembly/XPlorer-Konstruktionsverzeichnis.html'
+        data = viewer.read_text(encoding='utf-8').split('window.XPLORER_STEP=', 1)[1].lstrip()
+        solids, _ = json.JSONDecoder().raw_decode(data)
+        poles = [solid for solid in solids if solid['name'].startswith('pole ')]
+        self.assertEqual(len(poles), 4)
+        for solid, (forward, left) in zip(poles, POLE_CENTERS):
+            vertices = list(zip(*[iter(solid['p'])]*3))
+            section = []
+            for triangle in zip(*[iter(solid['i'])]*3):
+                for i, j in zip(triangle, triangle[1:] + triangle[:1]):
+                    a, b = vertices[i], vertices[j]
+                    if (a[2] < 173.75) == (b[2] < 173.75):
+                        continue
+                    t = (173.75-a[2]) / (b[2]-a[2])
+                    section.append(tuple(a[k]+t*(b[k]-a[k]) for k in range(2)))
+            x, y = [(min(axis)+max(axis))/2 for axis in zip(*section)]
+            radius = max(math.hypot(a-x, b-y) for a, b in section)
+            self.assertAlmostEqual(x/1000, left, places=7)
+            self.assertAlmostEqual(-y/1000, forward, places=7)
+            self.assertAlmostEqual(radius/1000, POLE_RADIUS, places=7)
+
+    def test_lidar_mask_removes_self_returns_and_preserves_nearer_hits(self):
+        mask = PoleMask()
+        for x, y in POLE_CENTERS:
+            angle = math.atan2(y, x)
+            distance = math.hypot(x, y)-POLE_RADIUS
+            self.assertTrue(math.isnan(mask.filter(angle, distance)))
+            self.assertTrue(math.isnan(mask.filter(angle, math.inf)))
+            self.assertTrue(math.isnan(mask.filter(angle, 2.)))
+            self.assertEqual(mask.filter(angle, distance-.025), distance-.025)
+        self.assertEqual(mask.filter(0., .1), .1)
+        self.assertEqual(mask.filter(math.pi, 2.), 2.)
+
+    def test_lidar_mask_transforms_mount_and_keeps_raw_scan(self):
+        mount = PoleMask.from_transform('0.12,0,0.17,1.57079632679,0,0', '.004,-.002')
+        x, y = POLE_CENTERS[0]
+        x, y = x-.004, y+.002
+        angle = math.atan2(y,x)-math.pi/2
+        distance = math.hypot(x,y)-POLE_RADIUS
+        samples = ScanBins(mount)
+        degrees = (-math.degrees(angle)) % 360
+        samples.add(degrees, distance, 100)
+        index = round((180-degrees) % 360) % 360
+        self.assertEqual(samples.raw_scan()[index], (distance, 100.))
+        self.assertTrue(math.isnan(samples.filtered_scan()[index][0]))
+        samples.add(degrees, distance-.025, 60)
+        samples.add(degrees, distance, 100)
+        self.assertEqual(samples.filtered_scan()[index], (distance-.025, 60.))
+        samples.clear()
+        self.assertTrue(math.isnan(samples.filtered_scan()[index][0]))
+        with self.assertRaises(ValueError):
+            PoleMask.from_transform('0,0,0,0,0.3,0')
+
+    def test_fragmented_frame_and_crc_resync(self):
+        frame = bytearray(b'\x54\x2c')
+        frame.extend(struct.pack('<HH', 3600, 35900))
+        frame.extend(struct.pack('<HB', 1500, 99) * 12)
+        frame.extend(struct.pack('<HH', 100, 0))
+        frame.append(crc8(frame))
+        invalid = frame.copy()
+        invalid[12] ^= 1
+        decoder = Decoder()
+        self.assertEqual(list(decoder.feed(b'noise' + invalid + frame[:13])), [])
+        samples = list(decoder.feed(frame[13:]))
+        self.assertEqual(len(samples), 12)
+        self.assertEqual(samples[0], (359., 1.5, 99))
+        self.assertEqual(samples[-1], (1., 1.5, 99))
+
+    def test_encoder_wrap_and_calibrated_travel(self):
+        self.assertEqual(counter_delta(0xffffffff, 2), 3)
+        self.assertEqual(counter_delta(2, 0xffffffff), -3)
+        wheel = WheelOdometry(.001, -.001, .2)
+        self.assertIsNone(wheel.update((0, 0), 1.))
+        x, y, yaw, _, _ = wheel.update((10, 0xfffffff6), 1.1)
+        self.assertAlmostEqual(x, .01)
+        self.assertAlmostEqual(y, 0.)
+        self.assertAlmostEqual(yaw, 0.)
+
+    def test_dock_needs_new_electrical_confirmation_samples(self):
+        dock = DockApproach(1.)
+        self.assertEqual(dock.step(Observation(.01, 0., False, True, 1.1, 1.1))[0], 'waiting for charge')
+        sample = Observation(.01, 0., True, True, 1.2, 1.2)
+        for _ in range(5):
+            self.assertEqual(dock.step(sample), ('confirming', 0., 0.))
+        self.assertEqual(dock.step(Observation(None, None, True, True, 1.3, 1.3))[0], 'confirming')
+        self.assertEqual(dock.step(Observation(None, None, True, True, 1.4, 1.4)), ('completed', 0., 0.))
+        stale = DockApproach(1.)
+        self.assertEqual(stale.step(Observation(.2, 0., False, True, 1.6, 1.2)), ('blocked', 0., 0.))
+
+    def test_expiry_and_missing_dropoff_stop_independently(self):
+        supervisor = Supervisor()
+        self.assertTrue(supervisor.update('manual', .1, 0, 1))
+        self.assertFalse(supervisor.update('auto', .1, 0, 1.1))
+        self.assertEqual(supervisor.output(1.11, True, True, True, True), (.1, 0))
+        self.assertEqual(supervisor.output(1.12, True, True, False, True), (0, 0))
+        self.assertTrue(supervisor.update('auto', .1, 0, 2))
+        self.assertEqual(supervisor.output(2.2, True, True, True, True), (0, 0))
+        self.assertFalse(supervisor.update('auto', float('nan'), 0, 3))
+
+    def test_identical_floors_are_ambiguous(self):
+        grid = dict(width=5, height=5, resolution=1, origin=dict(x=0,y=0), cells=[0]*25)
+        grid['cells'][4] = 100
+        scan = [(3., 0.)] * 30
+        candidate = (1.5,.5,0.)
+        maps = {'ground':grid,'upstairs':grid}
+        self.assertIsNone(stationary_match(maps, [(name,candidate) for name in maps], [scan]*3, threshold=.8, margin=.1))
+        self.assertEqual(stationary_match(maps, [('ground',candidate)], [scan]*3, threshold=.8, margin=.1), ('ground',candidate))
+
+
+if __name__ == '__main__':
+    unittest.main()
