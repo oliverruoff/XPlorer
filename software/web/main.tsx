@@ -263,6 +263,7 @@ function App() {
       socket.onopen=()=>{
         setConnected(true);
         setPowerPending(false);
+        setPowerPending(false);
         void api<State>('state').then(value=>setSystemPower(value.systemPower===true),()=>setSystemPower(false));
       };
       socket.onclose=()=>{setConnected(false);release();if(!closed) retry=setTimeout(open,1500);};
@@ -370,6 +371,20 @@ function App() {
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>
         <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>
+        {view==='Overview'&&systemPower&&<>
+          <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
+            popoverTarget="overview-power" disabled={!connected||powerPending}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 3v9m-4.9-6a8 8 0 1 0 9.8 0"/>
+            </svg>
+          </button>
+          <div id="overview-power" className="power-popover" popover="auto" role="group" aria-label="Power options">
+            <button type="button" popoverTarget="overview-power" popoverTargetAction="hide"
+              disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
+            <button type="button" popoverTarget="overview-power" popoverTargetAction="hide"
+              disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shutdown</button>
+          </div>
+        </>}
       </div>
     </header>
     <main className={view==='Overview'?'overview-main':undefined}>

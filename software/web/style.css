@@ -50,6 +50,15 @@ a { color: inherit; text-underline-offset: .25em; }
 }
 .identity,.header-controls { display: flex; align-items: center; gap: 10px; }
 .header-controls { justify-content: flex-end; }
+.power-trigger { color: var(--muted); }
+.power-popover {
+  position: fixed; inset: 56px max(16px, calc((100vw - 1224px)/2)) auto auto;
+  width: 132px; margin: 0; padding: 5px;
+  border: 1px solid var(--line); border-radius: 12px;
+  color: var(--ink); background: var(--card); box-shadow: var(--shadow);
+}
+.power-popover:popover-open { display: grid; }
+.power-popover button { text-align: left; }
 .header-battery {
   position: relative; flex: 0 0 51px; height: 22px; display: grid; place-items: center;
   border: 1px solid var(--muted); border-radius: 6px; margin-right: 4px;
@@ -150,6 +159,7 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 @media (max-width: 430px) {
   .top-bar { padding-inline: 8px; }
   .brand-icon { display: none; }
+  .power-popover { right: 8px; }
 }
 .connection { display: block; color: var(--muted); font-size: .68rem; white-space: nowrap; }
 
