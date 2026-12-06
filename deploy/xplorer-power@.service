@@ -1,0 +1,7 @@
+[Unit]
+Description=Perform XPlorer %i request
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/rm -f /run/xplorer-power/%i
+ExecStart=/usr/bin/systemctl --no-block %i

@@ -37,6 +37,12 @@ export class Media {
   }
 
   stop() { this.audio?.abort(); }
+  async setVolume(percent:number) {
+    if(this.simulated) return;
+    const card=process.env.XPLORER_MIXER_CARD;
+    if(!card) throw new Error('Speaker mixer is not configured');
+    await run('amixer',['-q','-c',card,'sset','PCM',percent+'%'],AbortSignal.timeout(3000),3000);
+  }
 
   expire() {
     for(const [id,entry] of this.entries) if(Date.now()-entry.item.createdAt>=maxAge) this.entries.delete(id);

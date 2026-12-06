@@ -5,7 +5,7 @@ import {schemas,type ToolName} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
 
 export function robotTool(name:ToolName,description:string) {
-  return (robot:Robot):ToolDefinition => ({
+  return (robot:Robot) => ({
     name:name.replaceAll('-','_'),label:name,description,
     parameters:z.toJSONSchema(schemas[name]) as ToolDefinition['parameters'],
     async execute(_id,args,signal) {
@@ -28,5 +28,5 @@ export function robotTool(name:ToolName,description:string) {
       }
       return {content:[{type:'text',text:JSON.stringify(result)}],details:result};
     }
-  });
+  } satisfies ToolDefinition);
 }

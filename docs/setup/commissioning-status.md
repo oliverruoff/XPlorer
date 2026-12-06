@@ -1,5 +1,9 @@
 # XPlorer commissioning status
 
+## Drive blocker · 2026-12-06
+
+The right motor driver on the assembled XPlorer is defective. Before implementing, enabling, or testing motor movement on the physical robot, obtain explicit confirmation from the user that they replaced the defective right driver. Keep ESP32 motor PWM disabled and the dashboard hardware backend locked against motion until then. After confirmation, follow the hardware commissioning steps below before enabling drive operation.
+
 Snapshot taken on 2026-12-04 before further wiring and soldering. See the [software setup](software.md), [specification](../../spec.md) and [construction viewer](../assembly/XPlorer-Konstruktionsverzeichnis.html).
 
 ## Running on the Pi

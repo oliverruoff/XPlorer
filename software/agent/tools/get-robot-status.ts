@@ -1,2 +1,2 @@
 import {robotTool} from '../tool.ts';
-export default robotTool('get-robot-status', 'Read robot mode, pose confidence, telemetry and current job.');
+export default robotTool('get-robot-status', 'Read the live XPlorer status, including battery percentage estimate, voltage, current, mode, pose confidence and current job.');

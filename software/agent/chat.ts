@@ -28,6 +28,16 @@ import playAudio from './tools/play-audio.ts';
 import listMedia from './tools/list-media.ts';
 import deleteMedia from './tools/delete-media.ts';
 
+export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use express_mood sparingly. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.';
+
+export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean) {
+  const robotTools=[getRobotStatus,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
+    replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob];
+  const mediaTools=[getMediaCapabilities,expressMood,takePhoto,analyzePhoto,recordAudio,playAudio,
+    listMedia,deleteMedia,transcribeAudio];
+  return [...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,supportsVision))];
+}
+
 export async function makeChat(robot:Robot,media:Media,emit:(type:string,data:unknown)=>void,provider:string) {
   let busy=false;
   if(provider==='off') return async()=>{ throw new Error('Chat provider is not configured'); };
@@ -53,12 +63,8 @@ export async function makeChat(robot:Robot,media:Media,emit:(type:string,data:un
     agentsFilesOverride:()=>({agentsFiles:[]}),
     systemPromptOverride:()=> 'You are XPlorer, a small indoor companion. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use express_mood sparingly for a reaction: happy for delight, playful for jokes, thinking for uncertainty while working, confused if you need clarification, annoyed or angry only as gentle role-play, sad for disappointment. Continue using text for details. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'});
   await resourceLoader.reload();
-  const robotTools=[getRobotStatus,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
-    replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob];
-  const mediaTools=[getMediaCapabilities,expressMood,takePhoto,analyzePhoto,recordAudio,playAudio,
-    listMedia,deleteMedia,transcribeAudio];
   let supportsVision=()=>false;
-  const customTools=[...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,()=>supportsVision()))];
+  const customTools=createRobotTools(robot,media,()=>supportsVision());
   const {session}=await createAgentSession({cwd,agentDir,resourceLoader,customTools,tools:customTools.map(tool=>tool.name),
     sessionManager:SessionManager.inMemory(),settingsManager:SettingsManager.inMemory()});
   supportsVision=()=>session.model?.input.includes('image')===true;

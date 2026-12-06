@@ -28,9 +28,19 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_CHAT=pi` | Use Pi SDK chat with provider credentials in the environment or the isolated `data/chat/agent` directory. Simulator chat is model-free. |
 | `XPLORER_CAMERA=1` | Share 640 × 480, 10 fps MJPEG from host `rpicam-vid` with both mounting flips. |
 | `XPLORER_ROS_SOCKET` | Private Unix telemetry socket path on both processes. |
+| `XPLORER_OPEN_DASHBOARD=1` | Open dashboard and robot APIs without a LAN token. |
+| `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
+| `XPLORER_PI_TERMINAL_CLIENTS` | Comma-separated LAN client IP addresses permitted to open Pi directly. Loopback is also accepted. |
+| `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
+| `XPLORER_POWER_CLIENTS` | Comma-separated LAN client IP addresses permitted to request shutdown and reboot. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown. |
+| `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
 | `XPLORER_VOICE=1` | Start local wake detection. Supply `XPLORER_VOSK_MODEL` and optionally `XPLORER_VOICE_PYTHON`, `XPLORER_MIC` and `XPLORER_SPEAKER`. |
 
 Direct HTTP is available for trusted LAN bring-up. For routine shared-network use, run HTTP and WebSocket behind the same HTTPS origin. The browser cookie is scoped to the same site, and the server checks browser API origins.
+
+From an allowed LAN client, open the dashboard and click **Open Pi** to run `/login` or `/model`. The CLI starts in the deployed project directory and shares the dashboard's private Pi agent directory. The 3D arrow shows the difference from the measured resting acceleration and is hidden below 0.30 m/s². The charts show the last 20 seconds of raw MPU6050 acceleration and Z-axis rotation. The overlay assumes the sensor axes are aligned with the robot and a change in tilt affects the result.
+
+The dashboard launches Pi with the XPlorer extension, which adds the robot identity and calls the same robot and media tools used by the dashboard through a private loopback endpoint. Open a new terminal session after deploying extension changes.
 
 ## Nonverbal voice and media tools
 
@@ -75,6 +85,8 @@ docker run --rm --network none \
 ```
 
 For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch. The bridge sends zeros only and the dashboard hardware backend is read-only.
+
+For stationary LiDAR commissioning before measuring the mounting transform, set `XPLORER_LIDAR_RAW_ONLY=1`. The bridge publishes `/scan_raw` and suppresses `/scan` in this mode. Remove this setting and supply the measured `XPLORER_LASER_TF` to enable filtered scans.
 
 For a separate calibrated SLAM bench session, run the container with `ros2 launch /opt/xplorer/bringup.launch.py`. Supply `XPLORER_WHEEL_CALIBRATION` as signed left and right metres per encoder tick and positive track width in metres. Supply `XPLORER_LASER_TF` and `XPLORER_IMU_TF` as measured comma-separated x, y, z, yaw, pitch and roll offsets relative to `base_link`, in metres and radians. This launches the bridge, wheel/IMU EKF and SLAM Toolbox. The web map capture workflow currently uses the simulator.
 

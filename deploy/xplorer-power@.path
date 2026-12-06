@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for XPlorer %i requests
+ConditionPathIsDirectory=/run/xplorer-power
+
+[Path]
+PathExists=/run/xplorer-power/%i
+
+[Install]
+WantedBy=multi-user.target

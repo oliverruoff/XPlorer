@@ -7,6 +7,8 @@ import {demoGrid,route} from './planning.ts';
 
 type Job = {id:string;action:string;status:'running'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number};
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
+const batteryEmptyVoltage=9.9;
+const batteryFullVoltage=12.6;
 
 export class Robot extends EventEmitter {
   mode:Mode='remote';
@@ -40,8 +42,11 @@ export class Robot extends EventEmitter {
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
+    const packCharge=power&&power.voltage>0
+      ? Math.round(100*Math.max(0,Math.min(1,(power.voltage-batteryEmptyVoltage)/(batteryFullVoltage-batteryEmptyVoltage))))
+      : null;
     return {mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
-      confidence:this.pose?'verified':'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:null,voltage:this.simulated?11.8:power?.voltage??null,
+      confidence:this.pose?'verified':'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging:this.simulated?this.charging:null,observedAt:this.simulated?Date.now():power?.observedAt??null},
       proposals:[...this.proposals].map(([id,value])=>({id,...value}))};
   }

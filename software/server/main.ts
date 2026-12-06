@@ -4,6 +4,9 @@ const simulated=(process.env.XPLORER_BACKEND??'simulator')==='simulator';
 const {app}=await createApp({
   directory:process.env.XPLORER_DATA??'data',
   token:process.env.XPLORER_TOKEN??'',
+  openDashboard:process.env.XPLORER_OPEN_DASHBOARD==='1',
+  piTerminal:process.env.XPLORER_PI_TERMINAL==='1',
+  imuRest:process.env.XPLORER_IMU_REST,
   simulated,
   provider:process.env.XPLORER_CHAT??(simulated?'simulator':'off'),
   camera:process.env.XPLORER_CAMERA==='1',

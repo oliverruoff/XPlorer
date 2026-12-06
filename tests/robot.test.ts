@@ -97,5 +97,12 @@ test('hardware configuration cannot move or claim simulation telemetry',async()=
     assert.throws(()=>robot.drive('user',.1,0),/unavailable/);
     assert.throws(()=>robot.startSetup('Ground Floor'),/unavailable/);
     assert.equal(robot.state().telemetry.observedAt,null);
+    assert.equal(robot.state().telemetry.battery,null);
+    for (const [voltage,battery] of [[9,0],[11.25,50],[12.6,100],[13,100]]) {
+      robot.power={voltage,current:0,observedAt:Date.now()};
+      assert.equal(robot.state().telemetry.battery,battery);
+    }
+    robot.power={voltage:11.25,current:0,observedAt:Date.now()-2000};
+    assert.equal(robot.state().telemetry.battery,null);
   } finally {await app.close();rmSync(directory,{recursive:true,force:true});}
 });

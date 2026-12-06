@@ -4,10 +4,10 @@ import {mediaSchemas,type MediaTool} from '../server/media-schema.ts';
 import type {Media} from '../server/media.ts';
 
 export function mediaTool(name:MediaTool,description:string) {
-  return (media:Media,supportsVision:()=>boolean):ToolDefinition=>({
+  return (media:Media,supportsVision:()=>boolean)=>({
     name:name.replaceAll('-','_'),label:name,description,
     parameters:z.toJSONSchema(mediaSchemas[name]) as ToolDefinition['parameters'],
-    async execute(_id,args,signal) {
+    async execute(_id,args,signal,_update?:Parameters<ToolDefinition['execute']>[3],_context?:Parameters<ToolDefinition['execute']>[4]) {
       try {
         if(name==='analyze-photo') {
           if(!supportsVision()) throw new Error('The active model does not accept images');
@@ -27,5 +27,5 @@ export function mediaTool(name:MediaTool,description:string) {
         return {content:[{type:'text',text:JSON.stringify(detail)}],details:detail};
       }
     }
-  });
+  } satisfies ToolDefinition);
 }

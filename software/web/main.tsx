@@ -2,11 +2,23 @@ import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {Annotation,CompanionSettings,Grid,Mode,Pose,Revision} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
-import {soundCues,type SoundCue} from '../server/media-schema.ts';
+import {moods,soundCues,type SoundCue} from '../server/media-schema.ts';
 import {pose,annotation,defaultCompanion} from '../server/schema.ts';
 import './style.css';
+import {PiTerminal} from './pi-terminal.tsx';
+import {ImuChart} from './imu-chart.tsx';
+import {RobotModel} from './robot-model.tsx';
+import type {ImuSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>;
+type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean};
+
+function BatteryIndicator({value,estimated}:{value:number|null;estimated:boolean}) {
+  const label=value===null?'Battery: no live data':`Battery: ${estimated?'approximately ':''}${value}%`;
+  return <div className="header-battery" data-low={value!==null&&value<=20} role="img" aria-label={label} title={label}>
+    <span className="battery-fill" aria-hidden="true" style={{width:`${value??0}%`}}/>
+    <span className="battery-value" aria-hidden="true">{value===null?'—':`${estimated?'≈':''}${value}%`}</span>
+  </div>;
+}
 type MediaItem={id:string;kind:'photo'|'audio';seconds?:number};
 type MediaCapabilities={camera:boolean;microphone:boolean;speaker:boolean;simulated:boolean;localTranscription:boolean};
 type Floor={name:string;active:string|null};
@@ -78,8 +90,10 @@ function MapView({map,grid,robot,points,click}:{map:Revision|null;grid:Grid|null
 function App() {
   const [state,setState]=useState<State|null>(null);
   const [token,setToken]=useState('');
-  const [loggedIn,setLoggedIn]=useState(false);
+  const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
   const [connected,setConnected]=useState(false);
+  const [systemPower,setSystemPower]=useState(false);
+  const [powerPending,setPowerPending]=useState(false);
   const [notice,setNotice]=useState('');
   const [floors,setFloors]=useState<Floor[]>([]);
   const [floor,setFloor]=useState('');
@@ -104,6 +118,8 @@ function App() {
   const [wake,setWake]=useState('Explorer');
   const [companion,setCompanion]=useState<CompanionSettings>(defaultCompanion);
   const [camera,setCamera]=useState(true);
+  const [speakerVolume,setSpeakerVolume]=useState<number|null>(null);
+  const [speakerDraft,setSpeakerDraft]=useState<number|null>(null);
   const ws=useRef<WebSocket|null>(null);
   const repeat=useRef<ReturnType<typeof setInterval>|null>(null);
   const activeFloor=floors.find(row=>row.name===floor);
@@ -111,23 +127,51 @@ function App() {
   const refreshVoice=async()=>setVoice(await api<NonNullable<typeof voice>>('voice'));
   const loadFloors=async()=>{const result=await api<Floor[]>('floors');setFloors(result);setFloor(old=>old||result[0]?.name||'');};
   const run=async(action:()=>Promise<unknown>)=>{try {setNotice('');await action();}catch(error){setNotice(String((error as Error).message));}};
+  const requestPower=async(action:'poweroff'|'reboot')=>{
+    const restart=action==='reboot';
+    if(!window.confirm(restart?'Restart XPlorer now?':'Shut down the Raspberry Pi now? Use the main switch to disconnect power.')) return;
+    setPowerPending(true);
+    await run(async()=>{
+      try {
+        await api('system-power',{action});
+        setNotice(restart?'XPlorer is restarting.':'XPlorer is shutting down.');
+      } catch(error) {
+        setPowerPending(false);
+        throw error;
+      }
+    });
+  };
+  useEffect(()=>{
+    if(speakerDraft===null) return;
+    let active=true;
+    const timer=setTimeout(()=>void api<{percent:number}>('speaker-volume',{percent:speakerDraft}).then(result=>{
+      if(active) {setSpeakerVolume(result.percent);setSpeakerDraft(null);}
+    },error=>{
+      if(active) {setSpeakerDraft(null);setNotice(error.message);}
+    }),250);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[speakerDraft]);
   const send=(linear:number,angular:number)=>{
     if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({linear,angular}));
   };
   const release=()=>{if(repeat.current) clearInterval(repeat.current);repeat.current=null;send(0,0);};
   const hold=(linear:number,angular:number)=>{release();send(linear,angular);repeat.current=setInterval(()=>send(linear,angular),75);};
 
-  useEffect(()=>{void api<State>('state').then(value=>{setState(value);setLoggedIn(true);},()=>{});},[]);
+  useEffect(()=>{void api<State>('state').then(value=>{setState(value);setSystemPower(value.systemPower===true);setLoggedIn(true);},()=>setLoggedIn(false));},[]);
   useEffect(()=>{
     if(!loggedIn) return;
-    void run(async()=>{await loadFloors();await refreshVoice();setCompanion(await api<CompanionSettings>('companion'));setMediaCaps(await api<MediaCapabilities>('media/get-media-capabilities',{}));await refreshMedia();});
+    void run(async()=>{await loadFloors();await refreshVoice();setCompanion(await api<CompanionSettings>('companion'));setMediaCaps(await api<MediaCapabilities>('media/get-media-capabilities',{}));setSpeakerVolume((await api<{percent:number}>('speaker-volume')).percent);await refreshMedia();});
     let closed=false;
     let retry:ReturnType<typeof setTimeout>;
     const open=()=>{
       if(closed) return;
       const socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/live');
       ws.current=socket;
-      socket.onopen=()=>setConnected(true);
+      socket.onopen=()=>{
+        setConnected(true);
+        setPowerPending(false);
+        void api<State>('state').then(value=>setSystemPower(value.systemPower===true),()=>setSystemPower(false));
+      };
       socket.onclose=()=>{setConnected(false);release();if(!closed) retry=setTimeout(open,1500);};
       socket.onmessage=event=>{
         const {type,data}=JSON.parse(event.data);
@@ -167,6 +211,7 @@ function App() {
   },[state?.mode]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
+  if(loggedIn===null) return <main><p role="status">Connecting to XPlorer…</p></main>;
   if(!loggedIn) return <main className="login"><h1>XPlorer</h1><form onSubmit={event=>{event.preventDefault();void run(async()=>{
     await api('login',{token});setToken('');setLoggedIn(true);
   });}}><label>LAN access token<input type="password" autoComplete="current-password" value={token} onChange={event=>setToken(event.target.value)} required/></label><button>Connect</button></form>{notice&&<p role="alert">{notice}</p>}</main>;
@@ -188,7 +233,14 @@ function App() {
   });
   return <>
     <header><div><h1>XPlorer</h1><span>{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span></div>
-      <button className="stop" onClick={()=>{release();preview.current?.pause();void run(()=>api('stop',{}));}}>Stop</button>
+      <div className="header-controls">
+        <BatteryIndicator value={connected?state?.telemetry.battery??null:null} estimated={state?.simulated===false}/>
+        {systemPower&&<div className="header-power">
+          <button disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Restart</button>
+          <button disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shut down</button>
+        </div>}
+        <button className="stop" onClick={()=>{release();preview.current?.pause();void run(()=>api('stop',{}));}}>Stop</button>
+      </div>
     </header>
     <main>
       {notice&&<div role="alert" className="notice">{notice}<button onClick={()=>setNotice('')}>Dismiss</button></div>}
@@ -206,19 +258,30 @@ function App() {
           onKeyUp={release} onBlur={release}>{text}</button>)}</div>
         {state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
         {state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
-        <dl><dt>Battery</dt><dd>{state?.telemetry.battery??'—'} %</dd><dt>Voltage</dt><dd>{state?.telemetry.voltage??'—'} V</dd>
+        <dl><dt>{state?.simulated===false?'Battery (estimated)':'Battery'}</dt><dd>{state?.telemetry.battery==null?'—':state.telemetry.battery+' %'}</dd><dt>Voltage</dt><dd>{state?.telemetry.voltage??'—'} V</dd>
           <dt>Current</dt><dd>{state?.telemetry.current??'—'} A</dd><dt>Charging</dt><dd>{state?.telemetry.charging==null?'Unknown':state.telemetry.charging?'Yes':'No'}</dd>
           <dt>Telemetry</dt><dd>{state?.telemetry.observedAt?new Date(state.telemetry.observedAt).toLocaleTimeString():'Unavailable'}</dd>
           <dt>Active floor</dt><dd>{state?.floor??'—'}</dd><dt>Pose</dt><dd>{state?.pose?[state.pose.x,state.pose.y,state.pose.heading].map(n=>n.toFixed(2)).join(' / '):'Unresolved'}</dd></dl>
         </section>
-        <section><h2>Camera</h2>{camera?<img className="video" src="/api/camera" alt="Live camera" onError={()=>setCamera(false)}/>:<p className="empty">Camera unavailable</p>}
-          {!camera&&<button onClick={()=>setCamera(true)}>Reconnect camera</button>}</section>
-        <section><h2>Chat</h2><div className="messages" role="log">{chat.map((m,i)=><p key={i}><strong>{m.role}</strong> {m.text}</p>)}</div>
+        <section><h2>XPlorer</h2><RobotModel sample={connected?state?.imu??null:null} rest={state?.imuRest??null}/>
+          <label className="speaker-volume">Robot volume <output>{speakerDraft??speakerVolume??'—'}%</output>
+            <input aria-label="Robot volume" type="range" min="0" max="100" value={speakerDraft??speakerVolume??30}
+              disabled={speakerVolume===null||!mediaCaps?.speaker} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
+          </label>
+          <div className="actions emotion-buttons" aria-label="Robot emotions">
+            {moods.map(cue=><button key={cue} disabled={!mediaCaps?.speaker||!!mediaActivity}
+              onClick={()=>void run(()=>api('media/express-mood',{mood:cue}))}>{cue}</button>)}
+          </div>
+        </section>
+        {state?.piTerminal?<PiTerminal/>:<section><h2>Chat</h2><div className="messages" role="log">{chat.map((m,i)=><p key={i}><strong>{m.role}</strong> {m.text}</p>)}</div>
           <form onSubmit={event=>{event.preventDefault();const text=prompt.trim();if(!text)return;setChat(old=>[...old,{role:'You',text}]);setPrompt('');void run(()=>api('chat',{prompt:text}));}}>
             <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder="Ask Explorer…"/><button>Send</button>
           </form>
-        </section>
+        </section>}
       </div>
+      <section><h2>Camera</h2>{camera?<img className="video camera-panel" src="/api/camera" alt="Live camera" onError={()=>setCamera(false)}/>:<p className="empty">Camera unavailable</p>}
+        {!camera&&<button onClick={()=>setCamera(true)}>Reconnect camera</button>}</section>
+      {state?.simulated===false&&<ImuChart sample={connected?state.imu??null:null}/>}
       <section id="map"><h2>Map setup</h2>
         <form onSubmit={event=>{event.preventDefault();void run(async()=>{await api('floors',{floor:newFloor});setFloor(newFloor.trim());setNewFloor('');await loadFloors();});}}>
           <input aria-label="New floor name" value={newFloor} onChange={event=>setNewFloor(event.target.value)} placeholder="New floor" required/><button>Add floor</button>

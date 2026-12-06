@@ -2,9 +2,11 @@ import {get} from 'node:http';
 import {z} from 'zod';
 
 const sample=z.object({voltage:z.number(),current:z.number(),observedAt:z.number()});
+const imuSample=z.object({ax:z.number(),ay:z.number(),az:z.number(),yawRate:z.number(),observedAt:z.number()});
 export type PowerSample=z.infer<typeof sample>;
+export type ImuSample=z.infer<typeof imuSample>;
 
-export function pollPower(socketPath:string,update:(value:PowerSample|null)=>void) {
+export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null)=>void) {
   let pending=false;
   const timer=setInterval(()=>{
     if(pending) return;
@@ -18,14 +20,15 @@ export function pollPower(socketPath:string,update:(value:PowerSample|null)=>voi
       });
       response.on('end',()=>{
         try {
-          const result=sample.safeParse(JSON.parse(text));
-          update(response.statusCode===200&&result.success?result.data:null);
-        } catch {update(null);}
+          if(response.statusCode!==200) {update(null,null);return;}
+          const value=JSON.parse(text);
+          update(sample.safeParse(value).data??null,imuSample.safeParse(value?.imu).data??null);
+        } catch {update(null,null);}
       });
     });
     request.on('timeout',()=>request.destroy());
-    request.on('error',()=>update(null));
+    request.on('error',()=>update(null,null));
     request.on('close',()=>{pending=false;});
-  },500);
+  },200);
   return ()=>clearInterval(timer);
 }

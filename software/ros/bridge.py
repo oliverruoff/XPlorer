@@ -21,11 +21,12 @@ from supervisor import Supervisor
 class Bridge(Node):
     def __init__(self):
         super().__init__('xplorer_bridge')
-        self.scan = self.create_publisher(LaserScan, 'scan', qos_profile_sensor_data)
         self.raw_scan = self.create_publisher(LaserScan, 'scan_raw', qos_profile_sensor_data)
         transform = os.getenv('XPLORER_LASER_TF')
-        if os.getenv('XPLORER_LIDAR') and not transform:
+        raw_only = os.getenv('XPLORER_LIDAR_RAW_ONLY') == '1'
+        if os.getenv('XPLORER_LIDAR') and not transform and not raw_only:
             raise ValueError('Set XPLORER_LASER_TF before connecting the LD19')
+        self.scan = None if raw_only else self.create_publisher(LaserScan, 'scan', qos_profile_sensor_data)
         cad_offset = os.getenv('XPLORER_LASER_CAD_OFFSET', '0,0')
         mask = PoleMask.from_transform(transform, cad_offset) if transform else PoleMask()
         self.samples = ScanBins(mask)
@@ -44,6 +45,7 @@ class Bridge(Node):
         self.serial_line = bytearray()
         self.discard_line = False
         self.latest_power = {}
+        self.latest_imu = None
         self.create_timer(.02, self.poll)
 
     def open_serial(self, variable, baud):
@@ -96,8 +98,9 @@ class Bridge(Node):
                 scan.range_min, scan.range_max = .03, 12.
                 scan.ranges, scan.intensities = map(list, zip(*self.samples.raw_scan()))
                 self.raw_scan.publish(scan)
-                scan.ranges, scan.intensities = map(list, zip(*self.samples.filtered_scan()))
-                self.scan.publish(scan)
+                if self.scan is not None:
+                    scan.ranges, scan.intensities = map(list, zip(*self.samples.filtered_scan()))
+                    self.scan.publish(scan)
             self.scan_started = now
             self.samples.clear()
         self.last_angle = angle
@@ -148,6 +151,7 @@ class Bridge(Node):
             reading.angular_velocity_covariance[8] = .02
             reading.linear_acceleration.x, reading.linear_acceleration.y, reading.linear_acceleration.z = a
             self.imu.publish(reading)
+            self.latest_imu = dict(ax=a[0], ay=a[1], az=a[2], yawRate=yaw, observedAt=int(time.time()*1000))
         if power == '1':
             reading = Float32MultiArray()
             reading.data = values
@@ -159,7 +163,7 @@ def main():
     rclpy.init()
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
-    server = serve(path, lambda: node.latest_power) if path else None
+    server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu}) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
