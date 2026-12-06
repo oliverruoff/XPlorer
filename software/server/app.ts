@@ -7,7 +7,7 @@ import {resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,startVoice} from './voice.ts';
+import {checkWakeWord,defaultWakeWords,startVoice,voiceLanguages,voiceLanguageSchema,voiceModel,type VoiceLanguage} from './voice.ts';
 import {pollHardware,type ImuSample} from './hardware.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
@@ -121,15 +121,20 @@ export async function createApp(options:Options) {
   let voiceStopping:Promise<void>|null=null;
   let stopVoice:(()=>Promise<void>)|null=null;
   const listening=()=>robot.store.setting('listenForWakeWord',options.voice===true);
-  const wakeWords=()=>robot.store.setting<string[]>('wakeWords',[robot.store.setting('wakeWord','Explorer')]);
+  const voiceLanguage=()=>robot.store.setting<VoiceLanguage>('voiceLanguage','en');
+  const wakeWordsKey=(language:VoiceLanguage)=>language==='en'?'wakeWords':'wakeWordsDe';
+  const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
+    [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
   const voiceState=()=>({enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
+    language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
     tested:robot.store.setting('wakeTested',false)});
   const publishVoiceState=()=>broadcast('voice-state',voiceState());
   const launchVoice=()=>{
-    const words=wakeWords();
+    const language=voiceLanguage();
+    const words=wakeWords(language);
     if(!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
-    stopVoice=startVoice(words,async detected=>{
+    stopVoice=startVoice(language,words,async detected=>{
       const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
       if(!word) return false;
       const testing=wakeTestUntil>Date.now();
@@ -143,6 +148,7 @@ export async function createApp(options:Options) {
       }
       try { await media.sound('wake-acknowledged',undefined,true); }
       catch(error) { app.log.warn({err:error},'Wake acknowledgement could not play'); }
+      if(language!==voiceLanguage()) return false;
       const capture=!testing&&listening();
       voicePhase=capture?'capturing':'idle';
       publishVoiceState();
@@ -173,6 +179,7 @@ export async function createApp(options:Options) {
   };
   media.pauseVoice=async()=>{audioPaused=true;await stopListening();};
   media.resumeVoice=()=>{audioPaused=false;launchVoice();};
+  media.voiceLanguage=voiceLanguage;
   launchVoice();
 
   app.setErrorHandler((error,_,reply)=>{
@@ -320,29 +327,52 @@ export async function createApp(options:Options) {
     publishVoiceState();
     return voiceState();
   });
-  let voiceWordUpdate=Promise.resolve();
-  app.post('/api/voice/words',async (req,reply)=>{
-    const input=z.object({
-      action:z.enum(['add','remove']),
-      word:z.string().trim().transform(value=>value.replace(/\s+/g,' '))
-        .pipe(z.string().max(80).regex(/^[a-z]+(?:'[a-z]+)?(?: [a-z]+(?:'[a-z]+)?)*$/i,
-          'Use words supported by the installed English voice model'))
-    }).safeParse(req.body);
-    if(!input.success) return reply.code(400).send({error:input.error.issues[0]?.message??'Invalid wake word'});
-    const {action,word}=input.data;
-    const update=voiceWordUpdate.then(async()=>{
-      const current=wakeWords();
-      const others=current.filter(value=>value.toLowerCase()!==word.toLowerCase());
-      const exists=current.length!==others.length;
-      if(action==='add'&&exists||action==='remove'&&!exists) return;
-      if(action==='add'&&options.voice&&!robot.simulated) await checkWakeWord(word);
-      robot.store.set('wakeWords',action==='add'?[...current,word]:others);
+  let voiceUpdate=Promise.resolve();
+  const updateVoice=(action:()=>Promise<void>)=>{
+    const update=voiceUpdate.then(action);
+    voiceUpdate=update.catch(()=>{});
+    return update;
+  };
+  app.post('/api/voice/language',async req=>{
+    const {language}=z.object({language:voiceLanguageSchema}).parse(req.body);
+    if(!options.voice||!voiceModel(language)) throw new Error('This local voice model is not installed');
+    await updateVoice(async()=>{
+      if(language===voiceLanguage()) return;
+      if(!robot.simulated) await checkWakeWord('',language);
+      robot.store.set('voiceLanguage',language);
+      robot.store.set('wakeCandidate',null);
+      robot.store.set('wakeTested',false);
+      wakeTestUntil=0;
+      lastVoiceEvent=null;
       await stopListening();
       launchVoice();
       publishVoiceState();
     });
-    voiceWordUpdate=update.catch(()=>{});
-    await update;
+    return voiceState();
+  });
+  app.post('/api/voice/words',async (req,reply)=>{
+    const input=z.object({
+      action:z.enum(['add','remove']),
+      language:voiceLanguageSchema.optional(),
+      word:z.string().trim().transform(value=>value.replace(/\s+/g,' '))
+        .pipe(z.string().max(80).regex(/^\p{L}+(?:'\p{L}+)?(?: \p{L}+(?:'\p{L}+)?)*$/u,
+          'Use words supported by the installed voice model'))
+    }).safeParse(req.body);
+    if(!input.success) return reply.code(400).send({error:input.error.issues[0]?.message??'Invalid wake word'});
+    const {action,word}=input.data;
+    await updateVoice(async()=>{
+      const language=voiceLanguage();
+      if(input.data.language&&input.data.language!==language) throw new Error('The active voice language changed. Try again.');
+      const current=wakeWords(language);
+      const others=current.filter(value=>value.toLowerCase()!==word.toLowerCase());
+      const exists=current.length!==others.length;
+      if(action==='add'&&exists||action==='remove'&&!exists) return;
+      if(action==='add'&&options.voice&&!robot.simulated) await checkWakeWord(word,language);
+      robot.store.set(wakeWordsKey(language),action==='add'?[...current,word]:others);
+      await stopListening();
+      launchVoice();
+      publishVoiceState();
+    });
     return voiceState();
   });
   app.get('/api/logs/voice',(req,reply)=>{
@@ -357,7 +387,7 @@ export async function createApp(options:Options) {
     if(!robot.store.setting('wakeCandidate',null)) throw new Error('Stage a wake word first');
     if(voiceReady) {
       wakeTestUntil=Date.now()+15_000;
-      return {status:'Listening for Explorer for 15 seconds'};
+      return {status:'Listening for the configured wake words for 15 seconds'};
     }
     if(!robot.simulated) throw new Error('Wake-word detection engine unavailable');
     robot.store.set('wakeTested',true);
@@ -365,10 +395,11 @@ export async function createApp(options:Options) {
   });
   app.post('/api/voice/confirm',async()=>{
     if(!robot.store.setting('wakeTested',false)) throw new Error('Test the candidate first');
-    const candidate=robot.store.setting('wakeCandidate','Explorer');
+    const language=voiceLanguage();
+    const candidate=robot.store.setting('wakeCandidate',defaultWakeWords[language]);
     const words=wakeWords();
     if(!words.some(word=>word.toLowerCase()===candidate.toLowerCase())) {
-      robot.store.set('wakeWords',[...words,candidate]);
+      robot.store.set(wakeWordsKey(language),[...words,candidate]);
       await stopListening();
       launchVoice();
       publishVoiceState();

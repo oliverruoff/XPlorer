@@ -3,14 +3,14 @@ import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
 import {audioRate,robotSound,wav} from './sounds.ts';
-import {captureWakeWord} from './voice.ts';
+import {captureWakeWord,voiceEnvironment,voiceModel,type VoiceLanguage} from './voice.ts';
 
 type Item={id:string;kind:'photo'|'audio';mimeType:'image/jpeg'|'audio/wav';createdAt:number;seconds?:number;simulated?:boolean};
 const maxAge=30*60_000;
 
-function run(program:string,args:string[],signal:AbortSignal,timeout:number,input?:Buffer) {
+function run(program:string,args:string[],signal:AbortSignal,timeout:number,input?:Buffer,env?:NodeJS.ProcessEnv) {
   return new Promise<Buffer>((resolve,reject)=>{
-    const child=execFile(program,args,{signal,timeout,encoding:'buffer',maxBuffer:400_000},(error,stdout)=>{
+    const child=execFile(program,args,{signal,timeout,env,encoding:'buffer',maxBuffer:400_000},(error,stdout)=>{
       if(error) reject(new Error(signal.aborted?'Audio cancelled':program+' could not complete'));
       else resolve(stdout);
     });
@@ -29,6 +29,7 @@ export class Media {
   private broadcast:(type:string,data:unknown)=>void;
   pauseVoice:()=>Promise<void>=async()=>{};
   resumeVoice:()=>void=()=>{};
+  voiceLanguage:()=>VoiceLanguage=()=>'en';
 
   constructor(camera:Camera,enabled:boolean,simulated:boolean,broadcast:(type:string,data:unknown)=>void) {
     this.camera=camera;
@@ -39,7 +40,8 @@ export class Media {
 
   stop() { this.audio?.abort(); }
   captureWakeWord(signal:AbortSignal,onReady:()=>void) {
-    return this.withAudio('listening',signal,abort=>captureWakeWord(abort,onReady));
+    const language=this.voiceLanguage();
+    return this.withAudio('listening',signal,abort=>captureWakeWord(language,abort,onReady));
   }
 
   async setVolume(percent:number) {
@@ -101,7 +103,7 @@ export class Media {
     const args=mediaSchemas[tool].parse(body) as {id?:string;seconds?:number;mood?:Mood};
     switch(tool) {
       case 'get-media-capabilities': return {camera:this.enabled,microphone:!this.simulated,speaker:!this.simulated,
-        simulated:this.simulated,localTranscription:!!process.env.XPLORER_VOSK_MODEL,maxRecordingSeconds:10,retentionMinutes:30,audioBusy:!!this.audio};
+        simulated:this.simulated,localTranscription:!!voiceModel(this.voiceLanguage()),maxRecordingSeconds:10,retentionMinutes:30,audioBusy:!!this.audio};
       case 'list-media': this.expire();return [...this.entries.values()].map(entry=>entry.item);
       case 'delete-media': return {deleted:this.entries.delete(args.id!)};
       case 'express-mood': return this.sound(args.mood!,signal);
@@ -128,9 +130,10 @@ export class Media {
       case 'transcribe-audio': {
         const entry=this.get(args.id!);
         if(entry?.item.kind!=='audio') throw new Error('Audio recording unavailable or expired');
-        if(this.simulated||!process.env.XPLORER_VOSK_MODEL) throw new Error('Local transcription is not configured');
+        const language=this.voiceLanguage();
+        if(this.simulated||!voiceModel(language)) throw new Error('Local transcription is not configured');
         return this.withAudio('transcribing',signal,async abort=>{
-          const stdout=await run(process.env.XPLORER_VOICE_PYTHON??'python3',['software/voice/transcribe.py'],abort,25_000,entry.bytes);
+          const stdout=await run(process.env.XPLORER_VOICE_PYTHON??'python3',['software/voice/transcribe.py'],abort,25_000,entry.bytes,voiceEnvironment(language));
           const {text}=JSON.parse(stdout.toString());
           if(typeof text!=='string') throw new Error('Transcription result unavailable');
           return {id:entry.item.id,text,recognized:text.length>0};

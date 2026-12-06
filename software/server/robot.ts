@@ -6,6 +6,7 @@ import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,batteryCharge} from './battery.ts';
 import {demoGrid,inside,route} from './planning.ts';
+import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
 type Job = {id:string;action:string;status:'running'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number};
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
@@ -313,11 +314,13 @@ export class Robot extends EventEmitter {
         return {status:'completed',observedAt:scan.observedAt,frame:'laser',angleStartDegrees:-180,
           angleStepDegrees:1,laserYawDegrees:scan.yaw===null?null:scan.yaw*180/Math.PI,rangesMeters:scan.ranges};
       }
-      case 'set-wake-word':
-        if(String(args.word).toLowerCase()!=='explorer') return {status:'blocked',detail:'No commissioned model for this word'};
-        this.store.set('wakeCandidate','Explorer');
+      case 'set-wake-word': {
+        const word=defaultWakeWords[this.store.setting<VoiceLanguage>('voiceLanguage','en')];
+        if(String(args.word).toLowerCase()!==word.toLowerCase()) return {status:'blocked',detail:'No commissioned model for this word'};
+        this.store.set('wakeCandidate',word);
         this.store.set('wakeTested',false);
-        return {status:'staged',word:'Explorer'};
+        return {status:'staged',word};
+      }
       case 'create-zone': {
         if(!current) throw new Error('No active map');
         const id=randomUUID();

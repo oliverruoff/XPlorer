@@ -1,8 +1,10 @@
 import React from 'react';
 import type {VoiceTurn} from '../server/voice-log.ts';
+import type {VoiceLanguage} from '../server/voice.ts';
 
 export type VoiceStatus={
   enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing';
+  language:VoiceLanguage;languages:VoiceLanguage[];
   lastEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string}|null;
 };
 

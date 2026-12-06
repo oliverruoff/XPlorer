@@ -209,7 +209,7 @@ function App() {
     setVoicePending(true);
     setWakeFeedback({text:action==='add'?`Checking “${word}”…`:`Removing “${word}”…`});
     try {
-      const updated=await api<VoiceSettings>('voice/words',{action,word});
+      const updated=await api<VoiceSettings>('voice/words',{action,word,language:voice?.language});
       setVoice(updated);
       if(action==='add') setWake('');
       setWakeFeedback({text:action==='add'?`Added “${word}”.`:`Removed “${word}”.`});
@@ -505,6 +505,23 @@ function App() {
         </form>
       </section>
       <section className="workspace"><h2>Voice</h2>
+        <label className="setting-row"><span>Local speech model</span>
+          <select value={voice?.language??'en'} disabled={!voice?.available||voicePending||!!mediaActivity}
+            onChange={event=>{
+              const language=event.target.value;
+              setVoicePending(true);
+              void run(async()=>{
+                try {
+                  setVoice(await api<VoiceSettings>('voice/language',{language}));
+                  setWake('');
+                  setWakeFeedback(null);
+                } finally {setVoicePending(false);}
+              });
+            }}>
+            <option value="en" disabled={!voice?.languages.includes('en')}>English</option>
+            <option value="de" disabled={!voice?.languages.includes('de')}>{voice?.languages.includes('de')?'Deutsch':'Deutsch (not installed)'}</option>
+          </select>
+        </label>
         <label className="setting-row"><span>Listen for wake words</span>
           <input type="checkbox" checked={voice?.enabled??false} disabled={!voice||!voice.available||voicePending} onChange={event=>{
             const enabled=event.target.checked;
@@ -525,9 +542,9 @@ function App() {
             onChange={event=>{setWake(event.target.value);setWakeFeedback(null);}} />
           <button disabled={!voice||voicePending||!wake.trim()}><span aria-hidden="true">+ </span>Add</button>
         </form>
-        <WakeWordDialog disabled={!voice?.available||state?.simulated===true||voicePending||!!mediaActivity}
+        <WakeWordDialog key={voice?.language} disabled={!voice?.available||state?.simulated===true||voicePending||!!mediaActivity}
           save={async word=>{
-            setVoice(await api<VoiceSettings>('voice/words',{action:'add',word}));
+            setVoice(await api<VoiceSettings>('voice/words',{action:'add',word,language:voice?.language}));
             setWakeFeedback({text:`Saved “${word}”.`});
           }}/>
         {wakeFeedback&&<p id="wake-word-feedback" role={wakeFeedback.error?'alert':'status'}

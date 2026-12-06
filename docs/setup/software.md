@@ -33,7 +33,7 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_PI_TERMINAL_CLIENTS` | Comma-separated LAN client IP addresses permitted to open Pi directly. Loopback is also accepted. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
 | `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
-| `XPLORER_VOICE=1` | Start local wake detection. Supply `XPLORER_VOSK_MODEL` and optionally `XPLORER_VOICE_PYTHON`, `XPLORER_MIC` and `XPLORER_SPEAKER`. |
+| `XPLORER_VOICE=1` | Start local wake detection. Set `XPLORER_VOSK_MODEL` to the English model directory and optionally `XPLORER_VOSK_MODEL_DE` to the German model directory. Use small Vosk models that support custom wake-word grammars. |
 
 Direct HTTP is available for trusted LAN bring-up. For routine shared-network use, run HTTP and WebSocket behind the same HTTPS origin. The browser cookie is scoped to the same site, and the server checks browser API origins.
 
@@ -129,6 +129,8 @@ sudo systemctl enable --now xplorer-web
 ```
 
 For voice, set `XPLORER_VOICE=1`, `XPLORER_VOICE_PYTHON=/home/xplorer/xplorer-runtime/voice/venv/bin/python` and `XPLORER_VOSK_MODEL=/home/xplorer/xplorer-runtime/voice/vosk-model-small-en-us-0.15` in the same file. Set model credentials and `XPLORER_CHAT=pi` for spoken prompts to chat.
+
+To enable German, extract `vosk-model-small-de-0.15` from the [Vosk model list](https://alphacephei.com/vosk/models) and set `XPLORER_VOSK_MODEL_DE` to its absolute path. Restart the dashboard service. Select **Local speech model** under **Settings → Voice**. The selected model handles wake words, voice commands, **Define by voice**, and manual audio transcription locally. Each language keeps its own wake words. German starts with `hallo roboter`.
 
 The Pi passed the Node and Python test suites on Raspberry Pi OS 64-bit. Authenticated MJPEG over the LAN delivered 61 frames in 6 seconds at 640 × 480, about 10 fps and 56 KiB/s. Run `python3 scripts/check-pi-media.py --seconds 10` on the Pi to repeat the MJPEG benchmark. The Pi SDK initialized an ARM64 session without submitting a model request. The USB lavalier recorded 64,000 bytes for a two-second mono 16 kHz sample. In this USB arrangement it is ALSA `plughw:CARD=Device,DEV=0`, and the Jieli playback device is `plughw:CARD=Device_1,DEV=0` at 30% PCM. ALSA accepted the acknowledgement tone on that output. Recheck names when the USB arrangement changes. The English Vosk model and virtual environment started on ARM64. Wake-word and transcription acceptance still needs an utterance at the microphone.
 
