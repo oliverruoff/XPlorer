@@ -378,10 +378,11 @@ function App() {
               <path d="M12 3v9m-4.9-6a8 8 0 1 0 9.8 0"/>
             </svg>
           </button>
-          <div id="overview-power" className="power-popover" popover="auto" role="group" aria-label="Power options">
-            <button type="button" popoverTarget="overview-power" popoverTargetAction="hide"
+          <div id="overview-power" className="power-popover" popover="auto" role="group" aria-label="Power options"
+            onClick={event=>{if(event.target instanceof HTMLButtonElement) event.currentTarget.hidePopover();}}>
+            <button type="button"
               disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
-            <button type="button" popoverTarget="overview-power" popoverTargetAction="hide"
+            <button type="button"
               disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shutdown</button>
           </div>
         </>}
