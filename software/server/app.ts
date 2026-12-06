@@ -7,7 +7,7 @@ import {resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,defaultWakeWords,startVoice,voiceLanguages,voiceLanguageSchema,voiceModel,type VoiceLanguage} from './voice.ts';
+import {checkWakeWord,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {pollHardware,type ImuSample} from './hardware.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
@@ -118,8 +118,9 @@ export async function createApp(options:Options) {
   };
 
   let voiceReady=false;
-  let voicePhase:'idle'|'wake'|'capturing'='idle';
-  let lastVoiceEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string}|null=null;
+  let voicePhase:'idle'|'wake'|'capturing'|'transcribing'='idle';
+  let lastVoiceEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string;source?:'local'|'openai'|'fallback'}|null=null;
+  let cloudRequest:AbortController|null=null;
   let audioPaused=false;
   let wakeTestUntil=0;
   let retryVoice:ReturnType<typeof setTimeout>|undefined;
@@ -127,11 +128,14 @@ export async function createApp(options:Options) {
   let stopVoice:(()=>Promise<void>)|null=null;
   const listening=()=>robot.store.setting('listenForWakeWord',options.voice===true);
   const voiceLanguage=()=>robot.store.setting<VoiceLanguage>('voiceLanguage','en');
+  const transcriptionMode=()=>robot.store.setting<TranscriptionMode>('transcriptionMode','local');
+  const cloudAvailable=()=>!robot.simulated&&options.voice===true&&!!transcriptionKey();
   const wakeWordsKey=(language:VoiceLanguage)=>language==='en'?'wakeWords':'wakeWordsDe';
   const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
     [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
   const voiceState=()=>({enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
+    transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
     words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
     tested:robot.store.setting('wakeTested',false)});
   const publishVoiceState=()=>broadcast('voice-state',voiceState());
@@ -141,7 +145,7 @@ export async function createApp(options:Options) {
     if(!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
     stopVoice=startVoice(language,words,async detected=>{
       const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
-      if(!word) return false;
+      if(!word||cloudRequest) return 'skip';
       const testing=wakeTestUntil>Date.now();
       voicePhase='wake';
       lastVoiceEvent={type:'wake',at:Date.now(),word};
@@ -153,22 +157,35 @@ export async function createApp(options:Options) {
       }
       try { await media.sound('wake-acknowledged',undefined,true); }
       catch(error) { app.log.warn({err:error},'Wake acknowledgement could not play'); }
-      if(language!==voiceLanguage()) return false;
+      if(language!==voiceLanguage()) return 'skip';
       const capture=!testing&&listening();
       voicePhase=capture?'capturing':'idle';
       publishVoiceState();
-      return capture;
-    },text=>{
-      if(closing||!listening()) return;
+      if(!capture) return 'skip';
+      return transcriptionMode()==='openai'&&cloudAvailable()?'capture-cloud':'capture';
+    },async result=>{
+      if(closing||!listening()||language!==voiceLanguage()) return;
+      let text=result.text;
+      let source:'local'|'openai'|'fallback'=transcriptionMode()==='openai'&&!cloudAvailable()?'fallback':'local';
+      if(result.pcm&&transcriptionMode()==='openai'&&cloudAvailable()) {
+        const request=new AbortController();
+        cloudRequest=request;
+        voicePhase='transcribing';
+        publishVoiceState();
+        try {
+          ({text,source}=await transcribeCommand(result,language,request.signal));
+        } finally {cloudRequest=null;}
+        if(closing||!listening()||language!==voiceLanguage()) return;
+      }
       voicePhase='idle';
-      lastVoiceEvent={type:text?'recognized':'empty',at:Date.now(),word:lastVoiceEvent?.word};
+      lastVoiceEvent={type:text?'recognized':'empty',at:Date.now(),word:lastVoiceEvent?.word,source};
       publishVoiceState();
       if(!text) return;
       const id=voiceLog.add(text);
       broadcast('voice-transcript',text,true);
       broadcast('voice-log',null,true);
       handleChat(text,id);
-    },ready=>{voiceReady=ready;if(!ready) voicePhase='idle';publishVoiceState();},()=>{
+    },ready=>{voiceReady=ready;if(!ready&&!cloudRequest) voicePhase='idle';publishVoiceState();},()=>{
       stopVoice=null;
       if(!closing&&listening()&&wakeWords().length&&!audioPaused&&!voiceStopping) retryVoice=setTimeout(launchVoice,2000);
     });
@@ -328,7 +345,7 @@ export async function createApp(options:Options) {
     if(enabled&&!options.voice) throw new Error('Wake-word detection engine unavailable');
     robot.store.set('listenForWakeWord',enabled);
     if(enabled) launchVoice();
-    else { wakeTestUntil=0; await stopListening(); }
+    else { wakeTestUntil=0; cloudRequest?.abort(); await stopListening(); }
     publishVoiceState();
     return voiceState();
   });
@@ -338,6 +355,14 @@ export async function createApp(options:Options) {
     voiceUpdate=update.catch(()=>{});
     return update;
   };
+  app.post('/api/voice/transcription',req=>{
+    const {mode}=z.object({mode:transcriptionModes}).parse(req.body);
+    if(mode==='openai'&&!cloudAvailable()) throw new Error('OpenAI transcription is not configured on the robot');
+    robot.store.set('transcriptionMode',mode);
+    if(mode==='local') cloudRequest?.abort();
+    publishVoiceState();
+    return voiceState();
+  });
   app.post('/api/voice/language',async req=>{
     const {language}=z.object({language:voiceLanguageSchema}).parse(req.body);
     if(!options.voice||!voiceModel(language)) throw new Error('This local voice model is not installed');
@@ -345,6 +370,7 @@ export async function createApp(options:Options) {
       if(language===voiceLanguage()) return;
       if(!robot.simulated) await checkWakeWord('',language);
       robot.store.set('voiceLanguage',language);
+      cloudRequest?.abort();
       robot.store.set('wakeCandidate',null);
       robot.store.set('wakeTested',false);
       wakeTestUntil=0;
@@ -444,7 +470,7 @@ export async function createApp(options:Options) {
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
-  app.addHook('preClose',async()=>{closing=true;media.stop();camera.close();});
+  app.addHook('preClose',async()=>{closing=true;cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');

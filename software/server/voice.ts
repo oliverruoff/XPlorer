@@ -3,11 +3,17 @@ import {execFile,spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {promisify} from 'node:util';
 import {z} from 'zod';
+import {wav} from './sounds.ts';
+
+const transcriptSchema=z.object({
+  type:z.literal('transcript'),text:z.string().max(4000),pcm:z.string().max(341_336).optional()
+});
+type Transcript=z.infer<typeof transcriptSchema>;
 
 const schema=z.discriminatedUnion('type',[
   z.object({type:z.literal('ready')}),
   z.object({type:z.literal('wake'),word:z.string().min(1).max(80)}),
-  z.object({type:z.literal('transcript'),text:z.string().max(4000)})
+  transcriptSchema
 ]);
 
 const python=()=>process.env.XPLORER_VOICE_PYTHON??'python3';
@@ -18,6 +24,51 @@ export const voiceLanguages=voiceLanguageSchema.options;
 export const defaultWakeWords={en:'Explorer',de:'hallo roboter'};
 export const voiceModel=(language:VoiceLanguage)=>language==='de'?process.env.XPLORER_VOSK_MODEL_DE:process.env.XPLORER_VOSK_MODEL;
 export const voiceEnvironment=(language:VoiceLanguage)=>({...process.env,XPLORER_VOSK_MODEL:voiceModel(language)});
+export const transcriptionKey=()=>process.env.XPLORER_TRANSCRIPTION_API_KEY?.trim()||process.env.OPENAI_API_KEY?.trim();
+export const transcriptionModes=z.enum(['local','openai']);
+export type TranscriptionMode=z.infer<typeof transcriptionModes>;
+
+export async function transcribeCommand({text,pcm}:Transcript,language:VoiceLanguage,signal:AbortSignal) {
+  const key=transcriptionKey();
+  if(!pcm||!key||signal.aborted) return {text,source:'local' as const};
+  const samples=Buffer.from(pcm,'base64');
+  if(samples.length<1600||samples.length>256_000||samples.length%2) return {text,source:'local' as const};
+  if(!text.trim()&&!hasSpeechEnergy(samples)) return {text,source:'local' as const};
+  const form=new FormData();
+  form.set('model','gpt-transcribe');
+  form.append('languages[]',language);
+  form.set('file',new Blob([Uint8Array.from(wav(samples))],{type:'audio/wav'}),'command.wav');
+  try {
+    const response=await fetch('https://api.openai.com/v1/audio/transcriptions',{
+      method:'POST',headers:{Authorization:'Bearer '+key},body:form,
+      signal:AbortSignal.any([signal,AbortSignal.timeout(6000)])
+    });
+    if(!response.ok) {
+      await response.body?.cancel();
+      return {text,source:'fallback' as const};
+    }
+    const result=z.object({text:z.string().trim().min(1).max(4000)}).safeParse(await response.json());
+    if(result.success&&!signal.aborted) return {text:result.data.text,source:'openai' as const};
+  } catch {
+    // The local recognizer already processed this exact recording.
+  }
+  return {text,source:'fallback' as const};
+}
+
+function hasSpeechEnergy(samples:Buffer) {
+  let voicedBlocks=0;
+  for(let offset=0;offset+1600<=samples.length;offset+=1600) {
+    let sum=0;
+    let squares=0;
+    for(let i=offset;i<offset+1600;i+=2) {
+      const sample=samples.readInt16LE(i);
+      sum+=sample;
+      squares+=sample*sample;
+    }
+    if(squares/800-(sum/800)**2>180**2&&++voicedBlocks>=2) return true;
+  }
+  return false;
+}
 
 export async function checkWakeWord(word:string,language:VoiceLanguage) {
   let missing:string[];
@@ -59,7 +110,7 @@ export async function captureWakeWord(language:VoiceLanguage,signal:AbortSignal,
   }
 }
 
-export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string)=>Promise<boolean>,onTranscript:(text:string)=>void,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{}) {
+export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{}) {
   const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...voiceEnvironment(language),XPLORER_WAKE_WORDS:JSON.stringify(wakeWords)}});
   child.stdin.on('error',()=>onReady(false));
   const lines=createInterface({input:child.stdout});
@@ -67,8 +118,8 @@ export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(wor
     try {
       const result=schema.parse(JSON.parse(line));
       if(result.type==='ready') onReady(true);
-      if(result.type==='wake') child.stdin.write(await onWake(result.word)?'capture\n':'skip\n');
-      if(result.type==='transcript') onTranscript(result.text);
+      if(result.type==='wake') child.stdin.write((await onWake(result.word))+'\n');
+      if(result.type==='transcript') await onTranscript(result);
     } catch {child.kill();}
   });
   child.on('error',()=>onReady(false));

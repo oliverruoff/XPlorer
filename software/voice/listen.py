@@ -1,5 +1,6 @@
 """Local wake word and transcription using ALSA and an installed Vosk model."""
 from contextlib import contextmanager
+import base64
 import json
 import os
 from select import select
@@ -51,7 +52,7 @@ def detect(model, wake_words, audio):
     raise RuntimeError('Microphone capture ended')
 
 
-def utterance(model, audio, on_ready=None):
+def utterance(model, audio, on_ready=None, recording=None):
     recognizer = KaldiRecognizer(model, RATE)
     if on_ready:
         block = audio.read(1600)
@@ -60,7 +61,11 @@ def utterance(model, audio, on_ready=None):
         recognizer.AcceptWaveform(block)
         on_ready()
     deadline = time.monotonic() + 8
-    while time.monotonic() < deadline and (block := audio.read(1600)):
+    for _ in range(160):
+        if time.monotonic() >= deadline or not (block := audio.read(1600)):
+            break
+        if recording is not None:
+            recording.extend(block)
         if recognizer.AcceptWaveform(block):
             result = json.loads(recognizer.Result()).get('text', '')
             if result:
@@ -99,7 +104,11 @@ def main():
             command = command_after_cue(audio)
             if not command:
                 return
-            if command == 'capture':
+            if command == 'capture-cloud':
+                recording = bytearray()
+                text = utterance(model, audio, recording=recording)
+                emit('transcript', text=text, pcm=base64.b64encode(recording).decode('ascii'))
+            elif command == 'capture':
                 emit('transcript', text=utterance(model, audio))
 
 

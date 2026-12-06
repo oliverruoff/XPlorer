@@ -522,6 +522,26 @@ function App() {
             <option value="de" disabled={!voice?.languages.includes('de')}>{voice?.languages.includes('de')?'Deutsch':'Deutsch (not installed)'}</option>
           </select>
         </label>
+        <label className="setting-row"><span>Speech after wake word</span>
+          <select value={voice?.transcriptionMode??'local'} aria-describedby="transcription-help"
+            disabled={!voice?.available||voicePending} onChange={event=>{
+              const mode=event.target.value;
+              setVoicePending(true);
+              void run(async()=>{
+                try {setVoice(await api<VoiceSettings>('voice/transcription',{mode}));}
+                finally {setVoicePending(false);}
+              });
+            }}>
+            <option value="local">Local · Vosk</option>
+            <option value="openai" disabled={!voice?.cloudAvailable}>OpenAI · with local fallback</option>
+          </select>
+        </label>
+        <p id="transcription-help" className="muted">
+          {voice?.cloudAvailable
+            ?'OpenAI receives the recorded command after the wake word. Wake-word detection stays local.'
+            :'OpenAI requires an API key on the robot. Local transcription is available offline.'}
+          {voice?.lastEvent?.source==='fallback'&&' The last command used local fallback.'}
+        </p>
         <label className="setting-row"><span>Listen for wake words</span>
           <input type="checkbox" checked={voice?.enabled??false} disabled={!voice||!voice.available||voicePending} onChange={event=>{
             const enabled=event.target.checked;
