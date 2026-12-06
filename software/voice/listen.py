@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+from select import select
 import signal
 import subprocess
 import sys
@@ -30,50 +31,59 @@ def microphone():
             process.terminate()
 
 
-def detect(model, wake_words):
+def detect(model, wake_words, audio):
     recognizer = KaldiRecognizer(model, RATE, json.dumps([*wake_words, '[unk]']))
-    with microphone() as audio:
-        ready = False
-        while block := audio.read(1600):
-            if not ready:
-                emit('ready')
-                ready = True
-            if recognizer.AcceptWaveform(block):
-                result = json.loads(recognizer.Result()).get('text', '')
-                tokens = result.split()
-                while tokens and tokens[0] == '[unk]':
-                    tokens.pop(0)
-                while tokens and tokens[-1] == '[unk]':
-                    tokens.pop()
-                match = ' '.join(tokens)
-                if match in wake_words:
-                    return match
+    ready = False
+    while block := audio.read(1600):
+        if not ready:
+            emit('ready')
+            ready = True
+        if recognizer.AcceptWaveform(block):
+            result = json.loads(recognizer.Result()).get('text', '')
+            tokens = result.split()
+            while tokens and tokens[0] == '[unk]':
+                tokens.pop(0)
+            while tokens and tokens[-1] == '[unk]':
+                tokens.pop()
+            match = ' '.join(tokens)
+            if match in wake_words:
+                return match
     raise RuntimeError('Microphone capture ended')
 
 
-def utterance(model, on_ready=None):
+def utterance(model, audio, on_ready=None):
     recognizer = KaldiRecognizer(model, RATE)
-    with microphone() as audio:
-        if on_ready:
-            block = audio.read(1600)
-            if not block:
-                raise RuntimeError('Microphone capture ended')
-            recognizer.AcceptWaveform(block)
-            on_ready()
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and (block := audio.read(1600)):
-            if recognizer.AcceptWaveform(block):
-                result = json.loads(recognizer.Result()).get('text', '')
-                if result:
-                    return result
+    if on_ready:
+        block = audio.read(1600)
+        if not block:
+            raise RuntimeError('Microphone capture ended')
+        recognizer.AcceptWaveform(block)
+        on_ready()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and (block := audio.read(1600)):
+        if recognizer.AcceptWaveform(block):
+            result = json.loads(recognizer.Result()).get('text', '')
+            if result:
+                return result
     return json.loads(recognizer.FinalResult()).get('text', '')
+
+
+def command_after_cue(audio):
+    # Discard microphone samples during playback so the cue cannot enter the transcript.
+    while True:
+        readable, _, _ = select([audio, sys.stdin], [], [])
+        if audio in readable and not audio.read1(1600):
+            raise RuntimeError('Microphone capture ended')
+        if sys.stdin in readable:
+            return sys.stdin.readline().strip()
 
 
 def main():
     SetLogLevel(-1)
     model = Model(os.environ['XPLORER_VOSK_MODEL'])
     if sys.argv[1:] == ['--capture-wake-word']:
-        emit('transcript', text=utterance(model, lambda: emit('ready')))
+        with microphone() as audio:
+            emit('transcript', text=utterance(model, audio, lambda: emit('ready')))
         return
     if len(sys.argv) == 3 and sys.argv[1] == '--check-word':
         missing = [word for word in sys.argv[2].split() if model.vosk_model_find_word(word) < 0]
@@ -82,16 +92,15 @@ def main():
     wake_words = [word.lower() for word in json.loads(os.getenv('XPLORER_WAKE_WORDS', '["Explorer"]'))]
     if not wake_words:
         return
-    while True:
-        word = detect(model, wake_words)
-        emit('wake', word=word)
-        command = sys.stdin.readline().strip()
-        if not command:
-            return
-        if command == 'capture':
-            time.sleep(.15)
-            text = utterance(model)
-            emit('transcript', text=text)
+    with microphone() as audio:
+        while True:
+            word = detect(model, wake_words, audio)
+            emit('wake', word=word)
+            command = command_after_cue(audio)
+            if not command:
+                return
+            if command == 'capture':
+                emit('transcript', text=utterance(model, audio))
 
 
 def terminate(_signal, _frame):

@@ -43,7 +43,10 @@ const phrases:Record<SoundCue,Call[]>={
     {pitches:[440,465,517,553,525],ms:490,level:.87,gap:145},
     {pitches:[448,473,526,560,532],ms:540,level:.85}
   ],
-  'wake-acknowledged':[{pitches:[580,635,720,740],ms:145,level:1}]
+  'wake-acknowledged':[
+    {pitches:[820,850,870],ms:105,level:1.55,gap:35},
+    {pitches:[1100,1140,1170],ms:145,level:1.65,gap:45}
+  ]
 };
 
 export const audioRate=16000;
@@ -71,11 +74,12 @@ export function robotSound(cue:SoundCue) {
   const release=wake?.024:cue==='angry'?.055:.115;
   const body=cue==='angry'?.12:cue==='annoyed'?.06:0;
   const samplesPerMs=audioRate/1000;
+  const leadingSamples=wake?90*samplesPerMs:0;
   const calls=phrases[cue].map(({pitches,ms,gap=0,level=1})=>({
     contour:pitches.map(Math.log2),level,length:Math.round(ms*samplesPerMs),silence:Math.round(gap*samplesPerMs)
   }));
-  const pcm=Buffer.alloc(2*calls.reduce((sum,call)=>sum+call.length+call.silence,0));
-  let offset=0;
+  const pcm=Buffer.alloc(2*calls.reduce((sum,call)=>sum+call.length+call.silence,leadingSamples));
+  let offset=leadingSamples*2;
   for(const {contour,level,length,silence} of calls) {
     let phase=0;
     for(let i=0;i<length;i++) {

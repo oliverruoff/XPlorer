@@ -70,8 +70,8 @@ export class Media {
     signal?.throwIfAborted();
     if(this.simulated) this.broadcast('mood',mood);
     else await this.withAudio('playing',signal,async abort=>{
-      this.broadcast('mood',mood);
       await this.speaker(robotSound(mood),abort);
+      this.broadcast('mood',mood);
     },!voiceOwnsMicrophone);
     return {status:this.simulated?'simulated':'completed',mood};
   }

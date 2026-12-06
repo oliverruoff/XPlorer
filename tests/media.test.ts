@@ -20,12 +20,13 @@ test('moods have distinct deterministic, bounded WAV voices',()=>{
     assert.equal(length,sound.length-44);
     assert.equal(sound.readUInt32LE(24),16000);
     const duration=length/(2*16000);
-    if(mood==='wake-acknowledged') assert.ok(duration>=.1&&duration<=.2);
+    if(mood==='wake-acknowledged') assert.ok(duration>=.35&&duration<=.5);
     else assert.ok(duration>=.95&&duration<=1.8);
     assert.equal(sound.readInt16LE(44),0);
     assert.equal(sound.readInt16LE(sound.length-2),0);
     assert.ok(sound.subarray(44).some(byte=>byte!==0));
-    for(let i=44;i<sound.length;i+=2) assert.ok(Math.abs(sound.readInt16LE(i))<9000);
+    const peakLimit=mood==='wake-acknowledged'?12500:9000;
+    for(let i=44;i<sound.length;i+=2) assert.ok(Math.abs(sound.readInt16LE(i))<peakLimit);
     fingerprints.add(createHash('sha256').update(sound).digest('hex'));
     assert.deepEqual(sound,robotSound(mood));
   }
