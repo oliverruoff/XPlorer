@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
 import {audioRate,robotSound,wav} from './sounds.ts';
+import {captureWakeWord} from './voice.ts';
 
 type Item={id:string;kind:'photo'|'audio';mimeType:'image/jpeg'|'audio/wav';createdAt:number;seconds?:number;simulated?:boolean};
 const maxAge=30*60_000;
@@ -37,6 +38,10 @@ export class Media {
   }
 
   stop() { this.audio?.abort(); }
+  captureWakeWord(signal:AbortSignal,onReady:()=>void) {
+    return this.withAudio('listening',signal,abort=>captureWakeWord(abort,onReady));
+  }
+
   async setVolume(percent:number) {
     if(this.simulated) return;
     const card=process.env.XPLORER_MIXER_CARD;

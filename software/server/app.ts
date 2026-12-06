@@ -4,6 +4,7 @@ import {createReadStream,existsSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
+import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,startVoice} from './voice.ts';
@@ -296,6 +297,22 @@ export async function createApp(options:Options) {
     return settings;
   });
   app.get('/api/voice',voiceState);
+  app.post('/api/voice/capture',(_,reply)=>{
+    if(!options.voice||robot.simulated) throw new Error('Robot voice engine unavailable');
+    const stream=new PassThrough();
+    const controller=new AbortController();
+    const cancel=()=>controller.abort();
+    reply.raw.once('close',cancel);
+    const send=(event:object)=>stream.write(JSON.stringify(event)+'\n');
+    void media.captureWakeWord(controller.signal,()=>send({type:'ready'}))
+      .then(text=>send({type:'transcript',text}))
+      .catch(error=>{if(!controller.signal.aborted) send({type:'error',text:error.message});})
+      .finally(()=>{
+        reply.raw.off('close',cancel);
+        stream.end();
+      });
+    return reply.type('application/x-ndjson').header('Cache-Control','no-store').send(stream);
+  });
   app.post('/api/voice/listening',async req=>{
     const {enabled}=z.object({enabled:z.boolean()}).parse(req.body);
     if(enabled&&!options.voice) throw new Error('Wake-word detection engine unavailable');

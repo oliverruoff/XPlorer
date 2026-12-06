@@ -25,6 +25,34 @@ export async function checkWakeWord(word:string) {
   if(missing.length) throw new Error('The installed English voice model does not recognize: '+missing.join(', '));
 }
 
+export async function captureWakeWord(signal:AbortSignal,onReady:()=>void) {
+  const abort=AbortSignal.any([signal,AbortSignal.timeout(20_000)]);
+  abort.throwIfAborted();
+  const child=spawn(python(),[listener,'--capture-wake-word'],{stdio:['ignore','pipe','inherit']});
+  const stop=()=>child.kill();
+  abort.addEventListener('abort',stop,{once:true});
+  let transcript:string|undefined;
+  const lines=createInterface({input:child.stdout});
+  lines.on('line',line=>{
+    try {
+      const event=schema.parse(JSON.parse(line));
+      if(event.type==='ready') onReady();
+      if(event.type==='transcript') transcript=event.text;
+    } catch {stop();}
+  });
+  try {
+    const [code]=await once(child,'close');
+    abort.throwIfAborted();
+    if(code!==0||transcript===undefined) throw new Error('Voice capture failed');
+    return transcript;
+  } catch(error) {
+    throw new Error('Could not capture speech from the robot microphone. Try again.',{cause:error});
+  } finally {
+    lines.close();
+    abort.removeEventListener('abort',stop);
+  }
+}
+
 export function startVoice(wakeWords:string[],onWake:(word:string)=>Promise<boolean>,onTranscript:(text:string)=>void,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{}) {
   const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...process.env,XPLORER_WAKE_WORDS:JSON.stringify(wakeWords)}});
   child.stdin.on('error',()=>onReady(false));

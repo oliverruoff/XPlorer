@@ -51,10 +51,16 @@ def detect(model, wake_words):
     raise RuntimeError('Microphone capture ended')
 
 
-def utterance(model):
+def utterance(model, on_ready=None):
     recognizer = KaldiRecognizer(model, RATE)
-    deadline = time.monotonic() + 8
     with microphone() as audio:
+        if on_ready:
+            block = audio.read(1600)
+            if not block:
+                raise RuntimeError('Microphone capture ended')
+            recognizer.AcceptWaveform(block)
+            on_ready()
+        deadline = time.monotonic() + 8
         while time.monotonic() < deadline and (block := audio.read(1600)):
             if recognizer.AcceptWaveform(block):
                 result = json.loads(recognizer.Result()).get('text', '')
@@ -66,6 +72,9 @@ def utterance(model):
 def main():
     SetLogLevel(-1)
     model = Model(os.environ['XPLORER_VOSK_MODEL'])
+    if sys.argv[1:] == ['--capture-wake-word']:
+        emit('transcript', text=utterance(model, lambda: emit('ready')))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == '--check-word':
         missing = [word for word in sys.argv[2].split() if model.vosk_model_find_word(word) < 0]
         print(json.dumps(missing))

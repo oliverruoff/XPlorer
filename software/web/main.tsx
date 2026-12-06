@@ -12,6 +12,7 @@ import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
+import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample} from '../server/hardware.ts';
 
@@ -508,6 +509,11 @@ function App() {
             onChange={event=>{setWake(event.target.value);setWakeFeedback(null);}} />
           <button disabled={!voice||voicePending||!wake.trim()}><span aria-hidden="true">+ </span>Add</button>
         </form>
+        <WakeWordDialog disabled={!voice?.available||state?.simulated===true||voicePending||!!mediaActivity}
+          save={async word=>{
+            setVoice(await api<VoiceSettings>('voice/words',{action:'add',word}));
+            setWakeFeedback({text:`Saved “${word}”.`});
+          }}/>
         {wakeFeedback&&<p id="wake-word-feedback" role={wakeFeedback.error?'alert':'status'}
           className={wakeFeedback.error?'wake-error':'muted'}>{wakeFeedback.text}</p>}
         <p className="muted">Recognized speech, Pi replies and actions are recorded in <button className="text-button" onClick={()=>navigate('Logs')}>Logs</button>.</p>
