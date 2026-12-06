@@ -43,7 +43,7 @@ const phrases:Record<SoundCue,Call[]>={
     {pitches:[440,465,517,553,525],ms:490,level:.87,gap:145},
     {pitches:[448,473,526,560,532],ms:540,level:.85}
   ],
-  'wake-acknowledged':[{pitches:[580,635,720,740],ms:82,level:.8}]
+  'wake-acknowledged':[{pitches:[580,635,720,740],ms:145,level:1}]
 };
 
 export const audioRate=16000;

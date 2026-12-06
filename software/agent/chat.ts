@@ -31,7 +31,7 @@ import deleteMedia from './tools/delete-media.ts';
 
 const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'utf8').trim();
 
-export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use express_mood sparingly. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
+export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
 
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean) {
   const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
@@ -67,7 +67,7 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   mkdirSync(agentDir,{recursive:true});
   const resourceLoader=new DefaultResourceLoader({cwd,agentDir,noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,
     agentsFilesOverride:()=>({agentsFiles:[]}),
-    systemPromptOverride:()=> 'You are XPlorer, a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use express_mood sparingly for a reaction: happy for delight, playful for jokes, thinking for uncertainty while working, confused if you need clarification, annoyed or angry only as gentle role-play, sad for disappointment. Continue using text for details. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
+    systemPromptOverride:()=> 'You are XPlorer, a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
   await resourceLoader.reload();
   let supportsVision=()=>false;
   const customTools=createRobotTools(robot,media,()=>supportsVision());
@@ -84,6 +84,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
       notify(event.type,{
         id:event.toolCallId,name:event.toolName,
         status:event.type==='tool_execution_start'?'running':event.isError?'error':'completed',
+        playedReaction:event.type==='tool_execution_end'&&event.toolName==='express_mood'&&
+          !event.isError&&event.result?.details?.status==='completed',
         input:event.type==='tool_execution_start'?JSON.stringify(event.args)?.slice(0,8000):undefined,
         result:event.type==='tool_execution_end'?event.result?.content?.flatMap((chunk:{type:string;text?:string})=>
           chunk.type==='text'&&chunk.text?[chunk.text]:[]).join('\n').slice(0,8000):undefined

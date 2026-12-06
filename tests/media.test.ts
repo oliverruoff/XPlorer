@@ -20,7 +20,7 @@ test('moods have distinct deterministic, bounded WAV voices',()=>{
     assert.equal(length,sound.length-44);
     assert.equal(sound.readUInt32LE(24),16000);
     const duration=length/(2*16000);
-    if(mood==='wake-acknowledged') assert.ok(duration>=.06&&duration<=.1);
+    if(mood==='wake-acknowledged') assert.ok(duration>=.1&&duration<=.2);
     else assert.ok(duration>=.95&&duration<=1.8);
     assert.equal(sound.readInt16LE(44),0);
     assert.equal(sound.readInt16LE(sound.length-2),0);
