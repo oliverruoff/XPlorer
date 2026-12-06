@@ -46,6 +46,8 @@ class Bridge(Node):
         self.discard_line = False
         self.latest_power = {}
         self.latest_imu = None
+        self.latest_scan = None
+        self.laser_yaw = float(transform.split(",")[3]) if transform else None
         self.create_timer(.02, self.poll)
 
     def open_serial(self, variable, baud):
@@ -98,9 +100,16 @@ class Bridge(Node):
                 scan.range_min, scan.range_max = .03, 12.
                 scan.ranges, scan.intensities = map(list, zip(*self.samples.raw_scan()))
                 self.raw_scan.publish(scan)
+                filtered_ranges, filtered_intensities = map(list, zip(*self.samples.filtered_scan()))
                 if self.scan is not None:
-                    scan.ranges, scan.intensities = map(list, zip(*self.samples.filtered_scan()))
+                    scan.ranges, scan.intensities = filtered_ranges, filtered_intensities
                     self.scan.publish(scan)
+                # The read-only dashboard can use a laser-relative frame even in ROS raw-only mode.
+                self.latest_scan = dict(
+                    ranges=[round(value, 3) if math.isfinite(value) else None for value in filtered_ranges],
+                    yaw=self.laser_yaw if self.scan is not None else None,
+                    observedAt=int(time.time()*1000),
+                )
             self.scan_started = now
             self.samples.clear()
         self.last_angle = angle
@@ -163,7 +172,7 @@ def main():
     rclpy.init()
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
-    server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu}) if path else None
+    server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan}) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

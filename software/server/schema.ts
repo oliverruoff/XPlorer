@@ -21,6 +21,7 @@ export const schemas = {
   'list-places':z.object({floor:name.optional()}),
   'list-movements':z.object({}),
   'get-job':z.object({id:z.uuid()}),
+  'get-lidar-scan':z.object({}),
   'get-robot-status':z.object({}),
   'relocalize':z.object({floor:name.optional(),hint:pose.optional()}),
   'drive-distance':z.object({distance:z.number().min(-2).max(2)}),

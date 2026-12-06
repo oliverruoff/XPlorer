@@ -1,14 +1,14 @@
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {defaultCompanion,schemas,type Annotation,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
-import type {PowerSample} from './hardware.ts';
+import {scanMatcher,stationaryGrid} from './scan-map.ts';
+import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
-import {demoGrid,route} from './planning.ts';
+import {BatteryEstimate,batteryCharge} from './battery.ts';
+import {demoGrid,inside,route} from './planning.ts';
 
 type Job = {id:string;action:string;status:'running'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number};
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
-const batteryEmptyVoltage=9.9;
-const batteryFullVoltage=12.6;
 
 export class Robot extends EventEmitter {
   mode:Mode='remote';
@@ -24,6 +24,81 @@ export class Robot extends EventEmitter {
   private activityAfter=performance.now()+60_000;
   private activityAllowed=false;
   power:PowerSample|null=null;
+  batteryCapacityAh:number|null;
+  private batteryEstimate=new BatteryEstimate();
+
+  updatePower(sample:PowerSample|null) {
+    this.power=sample;
+    if(sample) this.batteryEstimate.update(sample);
+  }
+
+  setBatteryCapacity(capacityAh:number|null) {
+    this.store.set('batteryCapacityAh',capacityAh);
+    this.batteryCapacityAh=capacityAh;
+  }
+  scan:ScanSample|null=null;
+  private matchers=new Map<string,ReturnType<typeof scanMatcher>>();
+  private locationMap:Revision|null=null;
+  private lastMatch=0;
+  private lastMotion=0;
+  private previousMatch:{id:string;pose:Pose}|null=null;
+
+  get liveScan() {
+    return this.scan&&Date.now()-this.scan.observedAt<1500?this.scan:null;
+  }
+
+  updateScan(scan:ScanSample|null,moving:boolean) {
+    this.scan=scan;
+    const now=Date.now();
+    if(moving) this.lastMotion=now;
+    if(!this.liveScan||now-this.lastMotion<1800||this.mode==='setup') {
+      this.pose=null;
+      this.previousMatch=null;
+      return;
+    }
+    if(now-this.lastMatch>=1800) this.matchLocation();
+  }
+
+  private matchLocation(floor?:string) {
+    this.lastMatch=Date.now();
+    const scan=this.liveScan;
+    if(!scan||Date.now()-this.lastMotion<1800) return false;
+    const floors=this.store.floors().filter(row=>row.active&&(!floor||row.name===floor));
+    const active=new Set(floors.map(row=>row.active));
+    for(const id of this.matchers.keys()) if(!active.has(id)) this.matchers.delete(id);
+    const matches=floors.flatMap(row=>{
+      const id=row.active!;
+      let matcher=this.matchers.get(id);
+      if(!matcher) {
+        matcher=scanMatcher(this.store.revision(id).grid);
+        this.matchers.set(id,matcher);
+      }
+      const match=matcher(scan);
+      return match?[{...match,id,floor:row.name}]:[];
+    }).sort((a,b)=>b.score-a.score);
+    const best=matches[0];
+    const expected=best&&(!matches[1]||best.score-matches[1].score>=.09)?best:null;
+    const previous=this.previousMatch;
+    this.previousMatch=expected;
+    if(!expected||!previous||expected.id!==previous.id||
+      Math.hypot(expected.pose.x-previous.pose.x,expected.pose.y-previous.pose.y)>.35||
+      Math.cos(expected.pose.heading-previous.pose.heading)<.95) {
+      this.pose=null;
+      return false;
+    }
+    this.floor=expected.floor;
+    this.revision=expected.id;
+    if(this.locationMap?.id!==expected.id) this.locationMap=this.store.revision(expected.id);
+    this.pose=expected.pose;
+    return true;
+  }
+
+  setupGrid() {
+    if(this.mode!=='setup') return null;
+    if(this.simulated) return demoGrid();
+    const scan=this.liveScan;
+    return scan&&Date.now()-this.lastMotion>=1800?stationaryGrid(scan):null;
+  }
   readonly jobs=new Map<string,Job>();
   readonly moves:Segment[]=[];
   readonly proposals=new Map<string,{revision:string;zone:Annotation}>();
@@ -38,15 +113,20 @@ export class Robot extends EventEmitter {
     super();
     this.store=store;
     this.simulated=simulated;
+    this.batteryCapacityAh=store.setting('batteryCapacityAh',null);
   }
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
+    const estimate=power?this.batteryEstimate.reading(this.batteryCapacityAh):null;
     const packCharge=power&&power.voltage>0
-      ? Math.round(100*Math.max(0,Math.min(1,(power.voltage-batteryEmptyVoltage)/(batteryFullVoltage-batteryEmptyVoltage))))
+      ? estimate?.percent??Math.round(100*batteryCharge(power.voltage))
       : null;
-    return {mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
-      confidence:this.pose?'verified':'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
+    const map=this.simulated&&this.revision&&this.pose?this.store.revision(this.revision):this.locationMap;
+    const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
+    return {room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
+      confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
+      remainingMinutes:estimate?.remainingMinutes??null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging:this.simulated?this.charging:null,observedAt:this.simulated?Date.now():power?.observedAt??null},
       proposals:[...this.proposals].map(([id,value])=>({id,...value}))};
   }
@@ -113,7 +193,7 @@ export class Robot extends EventEmitter {
   }
 
   startSetup(floor:string) {
-    if(!this.simulated) throw new Error('Live SLAM capture is unavailable');
+    if(!this.simulated&&!this.liveScan) throw new Error('Map capture unavailable: a live LiDAR scan is required');
     if(!this.store.floors().some(row=>row.name===floor)) throw new Error('Unknown floor');
     this.setMode('setup');
     this.setupFloor=floor;
@@ -122,7 +202,9 @@ export class Robot extends EventEmitter {
 
   saveSetup() {
     if(this.mode!=='setup'||!this.setupFloor) throw new Error('No mapping session');
-    const draft=this.store.saveDraft(this.setupFloor,demoGrid());
+    const grid=this.setupGrid();
+    if(!grid) throw new Error('Hold the robot still and wait for a usable LiDAR scan');
+    const draft=this.store.saveDraft(this.setupFloor,grid);
     this.setMode('remote');
     return draft;
   }
@@ -225,6 +307,12 @@ export class Robot extends EventEmitter {
         }));
       }
       case 'get-robot-status': return this.state();
+      case 'get-lidar-scan': {
+        const scan=this.liveScan;
+        if(!scan) return {status:'unavailable',detail:'No fresh LiDAR scan is available'};
+        return {status:'completed',observedAt:scan.observedAt,frame:'laser',angleStartDegrees:-180,
+          angleStepDegrees:1,laserYawDegrees:scan.yaw===null?null:scan.yaw*180/Math.PI,rangesMeters:scan.ranges};
+      }
       case 'set-wake-word':
         if(String(args.word).toLowerCase()!=='explorer') return {status:'blocked',detail:'No commissioned model for this word'};
         this.store.set('wakeCandidate','Explorer');
@@ -246,8 +334,9 @@ export class Robot extends EventEmitter {
         return {status:'completed',segments:this.moves.length};
       case 'relocalize':
         return this.startJob(tool,async signal=>{
-          if(!this.simulated) return {status:'localization required',detail:'Live scan matching unavailable'};
           if(this.mode==='setup') return {status:'blocked',detail:'Finish mapping first'};
+          if(!this.simulated) return this.matchLocation(args.floor as string|undefined)
+            ?{detail:'Position estimated from LiDAR'}:{status:'localization required',detail:'Hold still within a mapped area while LiDAR searches for a unique match'};
           const candidates=this.store.floors().filter(f=>f.active&&(!args.floor||f.name===args.floor));
           if(candidates.length!==1) {
             this.pose=null;

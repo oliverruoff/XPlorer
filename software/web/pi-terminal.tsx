@@ -12,7 +12,7 @@ export function PiTerminal() {
   useEffect(()=>{
     if(!attempt||!host.current) return;
     const element=host.current;
-    const terminal=new Terminal({cursorBlink:true,scrollback:2000,convertEol:false,fontSize:16,lineHeight:1.15});
+    const terminal=new Terminal({cursorBlink:true,scrollback:2000,convertEol:false,fontSize:14,lineHeight:1.3,theme:{background:'#181818',foreground:'#efefed',cursor:'#efefed'}});
     const fit=new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(element);
@@ -24,7 +24,7 @@ export function PiTerminal() {
       if(socket.readyState===WebSocket.OPEN) socket.send(JSON.stringify(message));
     };
     const resize=()=>send({type:'resize',cols:terminal.cols,rows:terminal.rows});
-    const observer=new ResizeObserver(()=>{fit.fit();resize();});
+    const observer=new ResizeObserver(()=>{if(element.clientWidth>0&&element.clientHeight>0) {fit.fit();resize();}});
     observer.observe(element);
     const input=terminal.onData(data=>send({type:'input',data}));
     socket.onopen=()=>{setStatus('');resize();terminal.focus();};
@@ -42,7 +42,8 @@ export function PiTerminal() {
 
   return <section className={expanded?'terminal-panel terminal-expanded':'terminal-panel'}><h2>Pi terminal</h2>
     <div className="actions">
-      <button onClick={()=>{setStatus('Connecting…');setAttempt(value=>value+1);}}>Open Pi</button>
+      <button onClick={()=>{setStatus('Connecting…');setAttempt(value=>value+1);}}>{attempt?'Reconnect':'Open Pi'}</button>
+      {attempt>0&&<button onClick={()=>{setAttempt(0);setStatus('Session closed.');}}>Close session</button>}
       <button aria-pressed={expanded} onClick={()=>setExpanded(value=>!value)}>{expanded?'Restore size':'Expand terminal'}</button>
     </div>
     {status&&<p role="status">{status}</p>}

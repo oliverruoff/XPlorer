@@ -145,3 +145,13 @@ The full ARM64 `xplorer-ros` image built on the Pi. A device-free bench run star
 | Companion behavior | Browser/Pi chat, robot tools, configurable response style, simulated idle greeting and low-battery docking | Commission physical battery thresholds, idle motion and permitted activity areas |
 
 Record each hardware trial with software revision, configuration, floor and map revision. For designated targets record independent localization and endpoint errors separately, including misses, ambiguous attempts, maximum and fraction within 5 cm. The 5 cm requirement has no physical measurements yet. Use a separate record for angular error, recovery time and confirmed charging.
+
+### Stationary room mapping
+
+Open **Map**, select or add a floor, and place the robot level where its LiDAR can see the room. Keep it still during capture. Save a draft, outline the room and its arrival point, add any keep-out polygons, then activate the finished revision. The preview leaves unseen cells unknown. Each capture makes a new map for the selected floor, so save independent room captures on separate map entries if you want to keep them available for matching.
+
+The dashboard reads scans through the private ROS socket. Update both the dashboard and the ROS bridge image to enable the live LiDAR view. In ROS raw-only mode the dashboard uses laser-relative coordinates and the nominal CAD support mask. The heading is relative to the captured map. Docking, navigation and motor output remain disabled on hardware. Automatic relocalization requires repeated, distinct matches in an active map and can leave the location unknown in symmetric or changed rooms.
+
+Open **Settings → Voice** to control wake-word listening. Add one or more words or short phrases in **Settings → Voice**. The Pi checks them against its installed English model. Say any configured wake word, wait for the acknowledgement, then speak. Removing the last word pauses detection until another is added. The dashboard forwards the recognized text to Pi chat and persists the transcript, reply, and tool activity in **Logs**. The voice history follows the dashboard access policy, including token-free access when the dashboard is configured as open. It contains recognized text and does not store a microphone recording.
+
+The overview battery tooltip estimates remaining runtime from the smoothed voltage-based charge estimate, configured full-pack capacity and recent discharge current. Set the full pack capacity in Ah under **Settings → Battery**. The installed 3S2P pack is rated at 6.0 Ah. Runtime is unavailable until the dashboard has a measurable discharge current and enough recent samples.

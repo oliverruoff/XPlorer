@@ -2,8 +2,8 @@ import React,{useEffect,useState} from 'react';
 import type {ImuSample} from '../server/hardware.ts';
 
 const windowMs=20_000;
-const acceleration=[{key:'ax',label:'X',color:'#b3354b'},{key:'ay',label:'Y',color:'#16694b'},{key:'az',label:'Z',color:'#2667aa'}] as const;
-const rotation=[{key:'yawRate',label:'Z',color:'#6b3bad'}] as const;
+const acceleration=[{key:'ax',label:'X',dash:undefined},{key:'ay',label:'Y',dash:'7 3'},{key:'az',label:'Z',dash:'2 3'}] as const;
+const rotation=[{key:'yawRate',label:'Z',dash:undefined}] as const;
 type Series=(typeof acceleration)[number]|(typeof rotation)[number];
 
 function Plot({title,unit,values,series,scale}:{title:string;unit:string;values:ImuSample[];series:readonly Series[];scale:number}) {
@@ -15,7 +15,7 @@ function Plot({title,unit,values,series,scale}:{title:string;unit:string;values:
     <figcaption>{title} ({unit})</figcaption>
     <svg viewBox="0 0 492 150" role="img" aria-label={title+' over the last 20 seconds'}>
       {[limit,0,-limit].map(value=><g key={value}>
-        <line x1="48" x2="480" y1={y(value)} y2={y(value)} stroke="#d8e2dd"/>
+        <line x1="48" x2="480" y1={y(value)} y2={y(value)} stroke="var(--line)"/>
         <text x="43" y={y(value)+4} textAnchor="end">{value.toFixed(1)}</text>
       </g>)}
       {series.map(axis=>{
@@ -25,12 +25,12 @@ function Plot({title,unit,values,series,scale}:{title:string;unit:string;values:
           previous=sample.observedAt;
           return command+x(sample.observedAt).toFixed(1)+','+y(sample[axis.key]).toFixed(1);
         }).join(' ');
-        return <g key={axis.key}><path d={path} fill="none" stroke={axis.color} strokeWidth="2"/>
-          <circle cx="480" cy={y(latest[axis.key])} r="3" fill={axis.color}/></g>;
+        return <g key={axis.key}><path d={path} fill="none" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
+          <circle cx="480" cy={y(latest[axis.key])} r="3" fill="currentColor"/></g>;
       })}
       <text x="48" y="143">−20 s</text><text x="480" y="143" textAnchor="end">Now</text>
     </svg>
-    <p>{series.map(axis=><span key={axis.key} style={{color:axis.color}}>{axis.label} {latest[axis.key].toFixed(2)} {unit}</span>)}</p>
+    <p>{series.map(axis=><span key={axis.key}>{axis.label} {latest[axis.key].toFixed(2)} {unit}</span>)}</p>
   </figure>;
 }
 

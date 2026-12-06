@@ -213,7 +213,7 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 | 2 | 12 V encoder gearmotor and mounting bracket | 100 rpm nominal. The bracket and motor are included in the [motor kit](https://www.amazon.de/dp/B08HNF23VM). Verify encoder pinout and signal levels against the actual motors. | <a href="docs/hardware/photos/encoder-motor-and-wheel.jpg"><img src="docs/hardware/photos/encoder-motor-and-wheel.jpg" alt="encoder motor and wheel photo" width="124"></a> |
 | 2 | Drive wheel | Wheel model in STEP is approximately Ø68.5. The motor kit lists Ø65 wheels. Measure the installed tires before setting odometry or checking wheel clearance. | [Motor and wheel close-up](docs/hardware/photos/encoder-motor-and-wheel.jpg) |
 | 1 | Rear swivel caster and mount | Passive rear support. The caster and mount are present in the STEP assembly. | [Assembled base](docs/hardware/photos/assembled-base.jpg) |
-| 6 | 18650 Li-ion cells | Three pairs of parallel cells in series (3S2P), 11.1 V nominal and 12.6 V when fully charged. Cell model and capacity are to be specified. | |
+| 6 | 18650 Li-ion cells | Three pairs of parallel cells in series (3S2P), 11.1 V nominal and 12.6 V when fully charged. The installed cells are rated at 3,000 mAh each, yielding a nominal pack capacity of 6,000 mAh. | |
 | 6 | 18650 spring holders | The holder reference bodies in STEP are 21 × 76 × 20 each. | <a href="docs/hardware/photos/18650-holders.jpg"><img src="docs/hardware/photos/18650-holders.jpg" alt="18650 holders photo" width="124"></a> |
 | 1 | Magnetic Pogo connector | [Three positions, 2.3 mm pitch](https://www.amazon.de/dp/B0CFL97HQN). The STEP chassis slot is about 15.75 × 5. The middle contact is spare in the current layout. | |
 

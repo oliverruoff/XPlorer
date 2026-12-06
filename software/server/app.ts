@@ -5,8 +5,8 @@ import {writeFile} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
 import {z} from 'zod';
-import {createRobotTools,makeChat} from '../agent/chat.ts';
-import {startVoice} from './voice.ts';
+import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
+import {checkWakeWord,startVoice} from './voice.ts';
 import {pollHardware,type ImuSample} from './hardware.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
@@ -15,6 +15,7 @@ import {Camera} from './camera.ts';
 import {Robot} from './robot.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
+import {VoiceLog,type VoiceTool} from './voice-log.ts';
 
 type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string};
 const pair=z.object({floor:name,id:z.uuid()});
@@ -31,16 +32,42 @@ export async function createApp(options:Options) {
   const robot=new Robot(new Store(options.directory),options.simulated);
   if(options.simulated&&!robot.store.floors().length) robot.store.createFloor('Ground Floor');
   let imu:ImuSample|null=null;
-  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample)=>{
-    robot.power=power;
+  let imuObservedAt=0;
+  let gyroBias:number|null=null;
+  let gravity=imuRest?Math.hypot(...imuRest):null;
+  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan)=>{
+    robot.updatePower(power);
     imu=sample;
+    let moving=false;
+    if(sample&&Date.now()-sample.observedAt<1500) {
+      const magnitude=Math.hypot(sample.ax,sample.ay,sample.az);
+      gravity??=magnitude;
+      const elapsed=(sample.observedAt-imuObservedAt)/1000;
+      const accelerating=Math.abs(magnitude-gravity)>.9;
+      if(sample.observedAt>imuObservedAt) {
+        if(elapsed>1.5) gyroBias=null;
+        if(!accelerating&&Math.abs(sample.yawRate)<.08) {
+          gyroBias=gyroBias===null?sample.yawRate:gyroBias+.08*(sample.yawRate-gyroBias);
+        }
+        imuObservedAt=sample.observedAt;
+      }
+      moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
+    }
+    robot.updateScan(scan,moving);
   }):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
+  const voiceSockets=new Set<string>();
+  const privatePeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);
+  const canReadVoice=(req:import('fastify').FastifyRequest)=>{
+    const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'';
+    const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
+    return privatePeers.has(peer)||(cookie!==undefined&&sessions.has(cookie));
+  };
   const camera=new Camera();
-  const broadcast=(type:string,data:unknown)=>{
+  const broadcast=(type:string,data:unknown,privateVoice=false)=>{
     const payload=JSON.stringify({type,data});
-    for(const send of sockets.values()) send(payload);
+    for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)) send(payload);
   };
   const media=new Media(camera,options.camera===true,options.simulated,broadcast);
   const savedVolume=()=>robot.store.setting<number>('speakerVolume',30);
@@ -48,45 +75,103 @@ export async function createApp(options:Options) {
     try { await media.setVolume(savedVolume()); }
     catch(error) { app.log.warn({err:error},'Speaker volume could not be restored'); }
   }
-  let chat=async (_prompt:string)=>{ throw new Error('Chat provider unavailable'); };
-  try { chat=await makeChat(robot,media,broadcast,options.provider) as typeof chat; }
+  let chat:ChatPrompt=async()=>{ throw new Error('Chat provider unavailable'); };
+  try { chat=await makeChat(robot,media,broadcast,options.provider); }
   catch(error) { app.log.warn({err:error},'Chat initialization failed'); }
 
-  const handleChat=async(prompt:string)=>{
-    try { await chat(prompt); }
-    catch(error) {
-      broadcast('chat-error',error instanceof Error?error.message:String(error));
-      void media.sound('confused').catch(()=>{});
-    }
+  const voiceLog=new VoiceLog(robot.store.db);
+  let closing=false;
+  let chatQueue=Promise.resolve();
+  const handleChat=(prompt:string,voiceId?:number)=>{
+    chatQueue=chatQueue.then(async()=>{
+      if(closing) return;
+      const tools=new Map<string,VoiceTool>();
+      if(voiceId!==undefined) voiceLog.status(voiceId,'running');
+      try {
+        await chat(prompt,(type,data)=>{
+          if(closing) return;
+          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,voiceId!==undefined);
+          if(voiceId===undefined) return;
+          if(type==='chat-delta'&&typeof data==='string') voiceLog.append(voiceId,data);
+          if(type==='tool_execution_start'||type==='tool_execution_end') {
+            const tool=data as VoiceTool;
+            tools.set(tool.id,{...tool,input:tool.input??tools.get(tool.id)?.input});
+            voiceLog.tools(voiceId,[...tools.values()]);
+          }
+        });
+        if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'completed');
+      } catch(error) {
+        const message=error instanceof Error?error.message:String(error);
+        if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'error',message);
+        if(!closing) {
+          broadcast('chat-error',message,voiceId!==undefined);
+          void media.sound('confused').catch(()=>{});
+        }
+      }
+    }).catch(error=>{app.log.error({err:error},'Chat queue failed');});
   };
 
   let voiceReady=false;
+  let voicePhase:'idle'|'wake'|'capturing'='idle';
+  let lastVoiceEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string}|null=null;
+  let audioPaused=false;
   let wakeTestUntil=0;
-  let closing=false;
+  let retryVoice:ReturnType<typeof setTimeout>|undefined;
+  let voiceStopping:Promise<void>|null=null;
   let stopVoice:(()=>Promise<void>)|null=null;
+  const listening=()=>robot.store.setting('listenForWakeWord',options.voice===true);
+  const wakeWords=()=>robot.store.setting<string[]>('wakeWords',[robot.store.setting('wakeWord','Explorer')]);
+  const voiceState=()=>({enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
+    words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
+    tested:robot.store.setting('wakeTested',false)});
+  const publishVoiceState=()=>broadcast('voice-state',voiceState());
   const launchVoice=()=>{
-    if(!options.voice||closing||stopVoice) return;
-    stopVoice=startVoice(async()=>{
+    const words=wakeWords();
+    if(!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
+    stopVoice=startVoice(words,async detected=>{
+      const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
+      if(!word) return false;
       const testing=wakeTestUntil>Date.now();
+      voicePhase='wake';
+      lastVoiceEvent={type:'wake',at:Date.now(),word};
+      publishVoiceState();
       if(testing) {
         wakeTestUntil=0;
         robot.store.set('wakeTested',true);
-        broadcast('voice-test','Explorer detected');
+        broadcast('voice-test',word+' detected');
       }
       try { await media.sound('wake-acknowledged',undefined,true); }
-      catch { return false; }
-      return !testing&&options.provider!=='off';
+      catch(error) { app.log.warn({err:error},'Wake acknowledgement could not play'); }
+      const capture=!testing&&listening();
+      voicePhase=capture?'capturing':'idle';
+      publishVoiceState();
+      return capture;
     },text=>{
-      broadcast('voice-transcript',text);
-      void handleChat(text);
-    },ready=>{voiceReady=ready;});
+      if(closing||!listening()) return;
+      voicePhase='idle';
+      lastVoiceEvent={type:text?'recognized':'empty',at:Date.now(),word:lastVoiceEvent?.word};
+      publishVoiceState();
+      if(!text) return;
+      const id=voiceLog.add(text);
+      broadcast('voice-transcript',text,true);
+      broadcast('voice-log',null,true);
+      handleChat(text,id);
+    },ready=>{voiceReady=ready;if(!ready) voicePhase='idle';publishVoiceState();},()=>{
+      stopVoice=null;
+      if(!closing&&listening()&&wakeWords().length&&!audioPaused&&!voiceStopping) retryVoice=setTimeout(launchVoice,2000);
+    });
   };
-  media.pauseVoice=async()=>{
-    const active=stopVoice;
-    stopVoice=null;
-    await active?.();
+  const stopListening=async()=>{
+    clearTimeout(retryVoice);
+    if(voiceStopping) return voiceStopping;
+    if(!stopVoice) return;
+    voiceStopping=stopVoice();
+    await voiceStopping;
+    voiceStopping=null;
+    launchVoice();
   };
-  media.resumeVoice=launchVoice;
+  media.pauseVoice=async()=>{audioPaused=true;await stopListening();};
+  media.resumeVoice=()=>{audioPaused=false;launchVoice();};
   launchVoice();
 
   app.setErrorHandler((error,_,reply)=>{
@@ -132,6 +217,11 @@ export async function createApp(options:Options) {
     return reply.code(202).send({accepted:true});
   });
   let volumeUpdate=Promise.resolve();
+  app.post('/api/battery-capacity',req=>{
+    const {capacityAh}=z.object({capacityAh:z.number().min(.1).max(100).nullable()}).parse(req.body);
+    robot.setBatteryCapacity(capacityAh);
+    return {capacityAh};
+  });
   app.get('/api/speaker-volume',()=>({percent:savedVolume()}));
   app.post('/api/speaker-volume',async req=>{
     const {percent}=z.object({percent:z.number().int().min(0).max(100)}).parse(req.body);
@@ -152,11 +242,8 @@ export async function createApp(options:Options) {
   app.get('/api/revisions',req=>robot.store.revisions(z.object({floor:name}).parse(req.query).floor));
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
   app.post('/api/map/start',req=>{robot.startSetup(z.object({floor:name}).parse(req.body).floor);return robot.state();});
-  app.get('/api/map/live',async(_,reply)=>{
-    if(robot.mode!=='setup'||!robot.simulated) return reply.code(404).send({error:'No live map'});
-    const {demoGrid}=await import('./planning.ts');
-    return demoGrid();
-  });
+  app.get('/api/lidar',()=>robot.liveScan);
+  app.get('/api/map/live',(_,reply)=>robot.setupGrid()??reply.code(404).send({error:'No live map'}));
   app.post('/api/map/save',()=>robot.saveSetup());
   app.post('/api/map/activate',req=>{
     const {floor,id}=pair.parse(req.body);
@@ -208,7 +295,47 @@ export async function createApp(options:Options) {
     robot.store.set('companion',settings);
     return settings;
   });
-  app.get('/api/voice',()=>({word:robot.store.setting('wakeWord','Explorer'),candidate:robot.store.setting('wakeCandidate',null),tested:robot.store.setting('wakeTested',false),ready:voiceReady}));
+  app.get('/api/voice',voiceState);
+  app.post('/api/voice/listening',async req=>{
+    const {enabled}=z.object({enabled:z.boolean()}).parse(req.body);
+    if(enabled&&!options.voice) throw new Error('Wake-word detection engine unavailable');
+    robot.store.set('listenForWakeWord',enabled);
+    if(enabled) launchVoice();
+    else { wakeTestUntil=0; await stopListening(); }
+    publishVoiceState();
+    return voiceState();
+  });
+  let voiceWordUpdate=Promise.resolve();
+  app.post('/api/voice/words',async req=>{
+    const {action,word}=z.object({
+      action:z.enum(['add','remove']),
+      word:z.string().trim().transform(value=>value.replace(/\s+/g,' '))
+        .pipe(z.string().max(80).regex(/^[a-z]+(?:'[a-z]+)?(?: [a-z]+(?:'[a-z]+)?)*$/i,
+          'Use words supported by the installed English voice model'))
+    }).parse(req.body);
+    const update=voiceWordUpdate.then(async()=>{
+      const current=wakeWords();
+      const others=current.filter(value=>value.toLowerCase()!==word.toLowerCase());
+      const exists=current.length!==others.length;
+      if(action==='add'&&exists||action==='remove'&&!exists) return;
+      if(action==='add'&&options.voice&&!robot.simulated) await checkWakeWord(word);
+      robot.store.set('wakeWords',action==='add'?[...current,word]:others);
+      await stopListening();
+      launchVoice();
+      publishVoiceState();
+    });
+    voiceWordUpdate=update.catch(()=>{});
+    await update;
+    return voiceState();
+  });
+  app.get('/api/logs/voice',(req,reply)=>{
+    const {before}=z.object({before:z.coerce.number().int().positive().default(Number.MAX_SAFE_INTEGER)}).parse(req.query);
+    return reply.header('Cache-Control','no-store').send(voiceLog.list(before));
+  });
+  app.post('/api/media/play-sound',req=>{
+    const {sound}=z.object({sound:z.enum(soundCues)}).parse(req.body);
+    return media.sound(sound);
+  });
   app.post('/api/voice/test',()=>{
     if(!robot.store.setting('wakeCandidate',null)) throw new Error('Stage a wake word first');
     if(voiceReady) {
@@ -219,9 +346,16 @@ export async function createApp(options:Options) {
     robot.store.set('wakeTested',true);
     return {status:'simulated detection'};
   });
-  app.post('/api/voice/confirm',()=>{
+  app.post('/api/voice/confirm',async()=>{
     if(!robot.store.setting('wakeTested',false)) throw new Error('Test the candidate first');
-    robot.store.set('wakeWord',robot.store.setting('wakeCandidate','Explorer'));
+    const candidate=robot.store.setting('wakeCandidate','Explorer');
+    const words=wakeWords();
+    if(!words.some(word=>word.toLowerCase()===candidate.toLowerCase())) {
+      robot.store.set('wakeWords',[...words,candidate]);
+      await stopListening();
+      launchVoice();
+      publishVoiceState();
+    }
     robot.store.set('wakeCandidate',null);
     robot.store.set('wakeTested',false);
     return {status:'confirmed'};
@@ -236,17 +370,18 @@ export async function createApp(options:Options) {
     reply.hijack();
     camera.attach(reply.raw);
   });
-  app.get('/api/live',{websocket:true},socket=>{
+  app.get('/api/live',{websocket:true},(socket,req)=>{
     const id=randomUUID();
     const send=(message:string)=>{if(socket.readyState===1&&socket.bufferedAmount<128_000) socket.send(message);};
     sockets.set(id,send);
+    if(canReadVoice(req)) voiceSockets.add(id);
     socket.on('message',(message:Buffer)=>{
       try {
         const {linear,angular}=drive.parse(JSON.parse(String(message)));
         robot.drive(id,linear,angular);
       } catch(error) { send(JSON.stringify({type:'drive-error',data:error instanceof Error?error.message:String(error)})); }
     });
-    const disconnect=()=>{robot.release(id);sockets.delete(id);};
+    const disconnect=()=>{robot.release(id);sockets.delete(id);voiceSockets.delete(id);};
     socket.on('close',disconnect);
     socket.on('error',disconnect);
     send(JSON.stringify({type:'state',data:dashboardState()}));
@@ -257,16 +392,18 @@ export async function createApp(options:Options) {
   const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
   app.addHook('preClose',async()=>{closing=true;media.stop();camera.close();});
-  app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await media.pauseVoice();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
+  app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
+  const assetTypes={js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');
   if(existsSync(resolve(root,'index.html'))) {
     app.get('/',(_,reply)=>reply.type('text/html').send(createReadStream(resolve(root,'index.html'))));
     app.get('/robot-model',(_,reply)=>reply.type('text/html').send(createReadStream(resolve('docs/assembly/XPlorer-Konstruktionsverzeichnis.html'))));
     app.get('/assets/:file',(req,reply)=>{
-      const {file}=z.object({file:z.string().regex(/^[A-Za-z0-9_-]+\.(js|css)$/)}).parse(req.params);
+      const {file}=z.object({file:z.string().regex(/^[A-Za-z0-9_-]+\.(js|css|png|woff2)$/)}).parse(req.params);
+      const extension=file.slice(file.lastIndexOf('.')+1) as keyof typeof assetTypes;
       const path=resolve(root,'assets',file);
       if(!existsSync(path)) return reply.code(404).send();
-      return reply.type(file.endsWith('.js')?'text/javascript':'text/css')
+      return reply.type(assetTypes[extension])
         .header('Cache-Control','public, max-age=31536000, immutable').send(createReadStream(path));
     });
   }

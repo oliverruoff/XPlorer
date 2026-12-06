@@ -11,7 +11,6 @@ from vosk import KaldiRecognizer, Model, SetLogLevel
 
 
 RATE = 16000
-WAKE_WORD = 'explorer'
 
 
 def emit(kind, **fields):
@@ -31,14 +30,24 @@ def microphone():
             process.terminate()
 
 
-def detect(model):
-    recognizer = KaldiRecognizer(model, RATE, json.dumps([WAKE_WORD, '[unk]']))
+def detect(model, wake_words):
+    recognizer = KaldiRecognizer(model, RATE, json.dumps([*wake_words, '[unk]']))
     with microphone() as audio:
+        ready = False
         while block := audio.read(1600):
+            if not ready:
+                emit('ready')
+                ready = True
             if recognizer.AcceptWaveform(block):
                 result = json.loads(recognizer.Result()).get('text', '')
-                if result == WAKE_WORD:
-                    return
+                tokens = result.split()
+                while tokens and tokens[0] == '[unk]':
+                    tokens.pop(0)
+                while tokens and tokens[-1] == '[unk]':
+                    tokens.pop()
+                match = ' '.join(tokens)
+                if match in wake_words:
+                    return match
     raise RuntimeError('Microphone capture ended')
 
 
@@ -57,18 +66,23 @@ def utterance(model):
 def main():
     SetLogLevel(-1)
     model = Model(os.environ['XPLORER_VOSK_MODEL'])
-    emit('ready')
+    if len(sys.argv) == 3 and sys.argv[1] == '--check-word':
+        missing = [word for word in sys.argv[2].split() if model.vosk_model_find_word(word) < 0]
+        print(json.dumps(missing))
+        return
+    wake_words = [word.lower() for word in json.loads(os.getenv('XPLORER_WAKE_WORDS', '["Explorer"]'))]
+    if not wake_words:
+        return
     while True:
-        detect(model)
-        emit('wake', word='Explorer')
+        word = detect(model, wake_words)
+        emit('wake', word=word)
         command = sys.stdin.readline().strip()
         if not command:
             return
         if command == 'capture':
             time.sleep(.15)
             text = utterance(model)
-            if text:
-                emit('transcript', text=text)
+            emit('transcript', text=text)
 
 
 def terminate(_signal, _frame):

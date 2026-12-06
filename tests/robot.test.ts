@@ -96,6 +96,13 @@ test('hardware configuration cannot move or claim simulation telemetry',async()=
     assert.throws(()=>robot.setMode('autonomous'),/unavailable/);
     assert.throws(()=>robot.drive('user',.1,0),/unavailable/);
     assert.throws(()=>robot.startSetup('Ground Floor'),/unavailable/);
+    const when=Date.now();
+    const ranges=Array.from({length:360},(_,index)=>index===180?1.2:null);
+    robot.scan={yaw:Math.PI/2,observedAt:when,ranges};
+    assert.deepEqual(robot.command('get-lidar-scan',{}),{status:'completed',observedAt:when,frame:'laser',
+      angleStartDegrees:-180,angleStepDegrees:1,laserYawDegrees:90,rangesMeters:ranges});
+    robot.scan={...robot.scan,observedAt:when-2000};
+    assert.match(JSON.stringify(robot.command('get-lidar-scan',{})),/unavailable/);
     assert.equal(robot.state().telemetry.observedAt,null);
     assert.equal(robot.state().telemetry.battery,null);
     for (const [voltage,battery] of [[9,0],[11.25,50],[12.6,100],[13,100]]) {

@@ -1,0 +1,96 @@
+import type {ScanSample} from './hardware.ts';
+import type {Grid,Pose} from './schema.ts';
+
+const resolution=.12;
+const maxRange=10;
+
+export function returns(scan:ScanSample) {
+  return scan.ranges.flatMap((range,index)=>{
+    if(range===null||range>maxRange) return [];
+    const angle=(index-180)*Math.PI/180+(scan.yaw??0);
+    return [{x:range*Math.cos(angle),y:range*Math.sin(angle)}];
+  });
+}
+
+/** Map coordinates are centered on the laser at capture time. Occluded cells stay unknown. */
+export function stationaryGrid(scan:ScanSample):Grid|null {
+  const hits=returns(scan);
+  if(hits.length<90) return null;
+  const minX=Math.floor(Math.min(0,...hits.map(p=>p.x))/resolution)-2;
+  const minY=Math.floor(Math.min(0,...hits.map(p=>p.y))/resolution)-2;
+  const width=Math.ceil(Math.max(0,...hits.map(p=>p.x))/resolution)-minX+2;
+  const height=Math.ceil(Math.max(0,...hits.map(p=>p.y))/resolution)-minY+2;
+  const cells=new Array<number>(width*height).fill(-1);
+  const index=(x:number,y:number)=>(Math.floor(y/resolution)-minY)*width+Math.floor(x/resolution)-minX;
+  for(const {x,y} of hits) {
+    const steps=Math.ceil(Math.hypot(x,y)/(resolution/2));
+    for(let i=0;i<steps;i++) cells[index(x*i/steps,y*i/steps)]=0;
+  }
+  for(const {x,y} of hits) cells[index(x,y)]=100;
+  return {width,height,resolution,origin:{x:minX*resolution,y:minY*resolution},cells};
+}
+
+export function scanMatcher(grid:Grid) {
+  const {width,height,cells,resolution:step,origin}=grid;
+  if(width*height>32_000) return ()=>null;
+  const weights=new Float32Array(cells.length);
+  for(let i=0;i<cells.length;i++) {
+    if(cells[i]!==100) continue;
+    const x=i%width,y=Math.floor(i/width);
+    for(let dy=-2;dy<=2;dy++) for(let dx=-2;dx<=2;dx++) {
+      if(x+dx<0||x+dx>=width||y+dy<0||y+dy>=height) continue;
+      const j=i+dy*width+dx;
+      weights[j]=Math.max(weights[j],1-Math.hypot(dx,dy)/3);
+    }
+  }
+  const stride=Math.max(1,Math.round(.28/step));
+  const free=cells.flatMap((value,i)=>value===0&&i%width%stride===0&&Math.floor(i/width)%stride===0?[i]:[]);
+  return (scan:ScanSample):{pose:Pose;score:number}|null=>{
+    const hits=returns(scan);
+    if(hits.length<90) return null;
+    const points=hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
+    const candidates:{pose:Pose;score:number}[]=[];
+    const evaluate=(x:number,y:number,heading:number,offsets:{x:number;y:number}[])=>{
+      let score=0;
+      for(const point of offsets) {
+        const col=Math.floor(x+point.x),row=Math.floor(y+point.y);
+        if(col>=0&&col<width&&row>=0&&row<height) score+=weights[row*width+col];
+      }
+      return {pose:{x:origin.x+x*step,y:origin.y+y*step,heading:Math.atan2(Math.sin(heading),Math.cos(heading))},score:score/offsets.length};
+    };
+    const rotated=(heading:number)=>points.map(p=>({
+      x:(p.x*Math.cos(heading)-p.y*Math.sin(heading))/step,
+      y:(p.x*Math.sin(heading)+p.y*Math.cos(heading))/step
+    }));
+    for(let angle=0;angle<36;angle++) {
+      const heading=angle*Math.PI/18, offsets=rotated(heading);
+      for(const i of free) {
+        const candidate=evaluate(i%width+.5,Math.floor(i/width)+.5,heading,offsets);
+        if(candidate.score>=.42) candidates.push(candidate);
+      }
+    }
+    const distinct=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y)>.48||Math.cos(a.heading-b.heading)<.9;
+    const seeds:typeof candidates=[];
+    for(const candidate of candidates.sort((a,b)=>b.score-a.score)) {
+      if(seeds.every(seed=>distinct(seed.pose,candidate.pose))) seeds.push(candidate);
+      if(seeds.length===8) break;
+    }
+    const refined=seeds.map(seed=>{
+      let best=seed;
+      const x=(seed.pose.x-origin.x)/step,y=(seed.pose.y-origin.y)/step;
+      for(let angle=-2;angle<=2;angle++) {
+        const heading=seed.pose.heading+angle*Math.PI/72, offsets=rotated(heading);
+        for(let dy=-stride;dy<=stride;dy++) for(let dx=-stride;dx<=stride;dx++) {
+          const col=Math.floor(x)+dx,row=Math.floor(y)+dy;
+          if(col<0||col>=width||row<0||row>=height||cells[row*width+col]!==0) continue;
+          const candidate=evaluate(x+dx,y+dy,heading,offsets);
+          if(candidate.score>best.score) best=candidate;
+        }
+      }
+      return best;
+    }).sort((a,b)=>b.score-a.score);
+    const best=refined[0];
+    if(!best||best.score<.68||refined.some(candidate=>distinct(best.pose,candidate.pose)&&best.score-candidate.score<.09)) return null;
+    return best;
+  };
+}
