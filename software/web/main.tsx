@@ -153,6 +153,7 @@ function App() {
   const [transcript,setTranscript]=useState('');
   const preview=useRef<HTMLAudioElement|null>(null);
   const [wake,setWake]=useState('');
+  const [wakeFeedback,setWakeFeedback]=useState<{text:string;error?:boolean}|null>(null);
   const [companion,setCompanion]=useState<CompanionSettings>(defaultCompanion);
   const [camera,setCamera]=useState(true);
   const [cameraReady,setCameraReady]=useState(false);
@@ -197,14 +198,23 @@ function App() {
     if(menu.current) menu.current.open=false;
     window.scrollTo(0,0);
   };
-  const updateWakeWord=(action:'add'|'remove',word:string)=>{
+  const updateWakeWord=async(action:'add'|'remove',value:string)=>{
+    const word=value.trim().replace(/\s+/g,' ');
+    const existing=voice?.words.find(item=>item.toLowerCase()===word.toLowerCase());
+    if(action==='add'&&existing) {
+      setWakeFeedback({text:`“${existing}” is already in the list.`});
+      return;
+    }
     setVoicePending(true);
-    void run(async()=>{
-      try {
-        setVoice(await api<VoiceSettings>('voice/words',{action,word}));
-        if(action==='add') setWake('');
-      } finally {setVoicePending(false);}
-    });
+    setWakeFeedback({text:action==='add'?`Checking “${word}”…`:`Removing “${word}”…`});
+    try {
+      const updated=await api<VoiceSettings>('voice/words',{action,word});
+      setVoice(updated);
+      if(action==='add') setWake('');
+      setWakeFeedback({text:action==='add'?`Added “${word}”.`:`Removed “${word}”.`});
+    } catch(error) {
+      setWakeFeedback({text:(error as Error).message,error:true});
+    } finally {setVoicePending(false);}
   };
   const refreshVoice=async()=>setVoice(await api<NonNullable<typeof voice>>('voice'));
   const loadFloors=async()=>{const result=await api<Floor[]>('floors');setFloors(result);setFloor(old=>old||result[0]?.name||'');};
@@ -350,7 +360,7 @@ function App() {
       <div className="header-controls">
         <div className="header-status">
           <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
-          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{wakeStatus(voice)}</span>}
+          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
         </div>
         <label className="global-volume" title="Robot volume">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></svg>
@@ -487,16 +497,19 @@ function App() {
         <p className="muted" role="status">{!voice?.available?'Voice engine unavailable':!voice.enabled?'Microphone listening is off':wakeStatus(voice)}</p>
         <ul className="wake-words" aria-label="Wake words">
           {voice?.words.map(word=><li key={word.toLowerCase()}><span>{word}</span>
-            <button type="button" aria-label={'Remove '+word} disabled={voicePending} onClick={()=>updateWakeWord('remove',word)}>
+            <button type="button" aria-label={'Remove '+word} disabled={voicePending} onClick={()=>void updateWakeWord('remove',word)}>
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m3.5 3.5 5 5m0-5-5 5"/></svg>
             </button>
           </li>)}
         </ul>
-        <form className="wake-word-form" onSubmit={event=>{event.preventDefault();if(wake.trim()) updateWakeWord('add',wake);}}>
+        <form className="wake-word-form" onSubmit={event=>{event.preventDefault();if(wake.trim()) void updateWakeWord('add',wake);}}>
           <input aria-label="New wake word" placeholder="Add a wake word or phrase" maxLength={80}
-            value={wake} onChange={event=>setWake(event.target.value)} />
-          <button disabled={!voice||voicePending||!wake.trim()}>Add</button>
+            value={wake} aria-describedby={wakeFeedback?'wake-word-feedback':undefined} aria-invalid={wakeFeedback?.error||undefined}
+            onChange={event=>{setWake(event.target.value);setWakeFeedback(null);}} />
+          <button disabled={!voice||voicePending||!wake.trim()}><span aria-hidden="true">+ </span>Add</button>
         </form>
+        {wakeFeedback&&<p id="wake-word-feedback" role={wakeFeedback.error?'alert':'status'}
+          className={wakeFeedback.error?'wake-error':'muted'}>{wakeFeedback.text}</p>}
         <p className="muted">Recognized speech, Pi replies and actions are recorded in <button className="text-button" onClick={()=>navigate('Logs')}>Logs</button>.</p>
       </section>
       {systemPower&&<section><h2>Power</h2><div className="actions">

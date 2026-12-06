@@ -89,6 +89,14 @@ try {
   await page.getByLabel('New wake word').fill('Hello robot');
   await page.getByRole('button',{name:'Add',exact:true}).click();
   await words.getByText('Hello robot',{exact:true}).waitFor();
+  await page.getByText('Added “Hello robot”.',{exact:true}).waitFor();
+  await page.getByLabel('New wake word').fill('HELLO ROBOT');
+  await page.getByRole('button',{name:'Add',exact:true}).click();
+  await page.getByText('“Hello robot” is already in the list.',{exact:true}).waitFor();
+  await page.getByLabel('New wake word').fill('robot!');
+  await page.getByRole('button',{name:'Add',exact:true}).click();
+  await page.locator('#wake-word-feedback[role=alert]').getByText(/installed English voice model/).waitFor();
+  assert.equal(await page.getByLabel('New wake word').inputValue(),'robot!');
   await words.getByRole('button',{name:'Remove Explorer',exact:true}).click();
   await words.getByText('Explorer',{exact:true}).waitFor({state:'detached'});
   await page.getByLabel('Menu',{exact:true}).click();

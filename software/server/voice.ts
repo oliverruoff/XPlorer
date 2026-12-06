@@ -14,10 +14,15 @@ const python=()=>process.env.XPLORER_VOICE_PYTHON??'python3';
 const listener='software/voice/listen.py';
 
 export async function checkWakeWord(word:string) {
-  const {stdout}=await promisify(execFile)(python(),[listener,'--check-word',word.toLowerCase()],
-    {timeout:15_000,maxBuffer:8192});
-  const missing=z.array(z.string()).parse(JSON.parse(stdout));
-  if(missing.length) throw new Error('Words missing from the installed English voice model: '+missing.join(', '));
+  let missing:string[];
+  try {
+    const {stdout}=await promisify(execFile)(python(),[listener,'--check-word',word.toLowerCase()],
+      {timeout:15_000,maxBuffer:8192});
+    missing=z.array(z.string()).parse(JSON.parse(stdout));
+  } catch(error) {
+    throw new Error('Could not check the wake word. Please try again.',{cause:error});
+  }
+  if(missing.length) throw new Error('The installed English voice model does not recognize: '+missing.join(', '));
 }
 
 export function startVoice(wakeWords:string[],onWake:(word:string)=>Promise<boolean>,onTranscript:(text:string)=>void,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{}) {

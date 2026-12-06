@@ -306,13 +306,15 @@ export async function createApp(options:Options) {
     return voiceState();
   });
   let voiceWordUpdate=Promise.resolve();
-  app.post('/api/voice/words',async req=>{
-    const {action,word}=z.object({
+  app.post('/api/voice/words',async (req,reply)=>{
+    const input=z.object({
       action:z.enum(['add','remove']),
       word:z.string().trim().transform(value=>value.replace(/\s+/g,' '))
         .pipe(z.string().max(80).regex(/^[a-z]+(?:'[a-z]+)?(?: [a-z]+(?:'[a-z]+)?)*$/i,
           'Use words supported by the installed English voice model'))
-    }).parse(req.body);
+    }).safeParse(req.body);
+    if(!input.success) return reply.code(400).send({error:input.error.issues[0]?.message??'Invalid wake word'});
+    const {action,word}=input.data;
     const update=voiceWordUpdate.then(async()=>{
       const current=wakeWords();
       const others=current.filter(value=>value.toLowerCase()!==word.toLowerCase());

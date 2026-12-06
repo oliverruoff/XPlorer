@@ -233,3 +233,9 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .wake-words button { display: grid; flex-shrink: 0; place-items: center; width: 25px; height: 25px; padding: 0; border-radius: 50%; color: var(--muted); }
 .wake-words button:hover:not(:disabled) { background: var(--card); color: var(--ink); }
 .wake-word-form { max-width: 430px; }
+
+.wake-error { color: #a33b32; }
+:root[data-theme=dark] .wake-error { color: #f0ad9f; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) .wake-error { color: #f0ad9f; }
+}
