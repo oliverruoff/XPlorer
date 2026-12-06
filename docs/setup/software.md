@@ -32,7 +32,6 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
 | `XPLORER_PI_TERMINAL_CLIENTS` | Comma-separated LAN client IP addresses permitted to open Pi directly. Loopback is also accepted. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
-| `XPLORER_POWER_CLIENTS` | Comma-separated LAN client IP addresses permitted to request shutdown and reboot. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown. |
 | `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
 | `XPLORER_VOICE=1` | Start local wake detection. Supply `XPLORER_VOSK_MODEL` and optionally `XPLORER_VOICE_PYTHON`, `XPLORER_MIC` and `XPLORER_SPEAKER`. |
 
@@ -118,6 +117,8 @@ For the voice worker, install `vosk` in a Pi virtual environment, point to a com
 ## Installed Pi dashboard
 
 The read-only hardware dashboard runs at http://xplorer.local:8080 through the repository's `deploy/xplorer-web.service` unit and starts at boot. Its application lives at `/home/xplorer/xplorer-software` and uses Node 24.13.0 under `/home/xplorer/xplorer-runtime`. After updating the built dashboard and production dependencies, restart the service with `sudo systemctl restart xplorer-web`.
+
+Anyone with access to the hardware dashboard can reboot or shut down the Pi from the power menu. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown.
 
 Read the generated dashboard token on the Pi with `sed -n 's/^XPLORER_TOKEN=//p' ~/.config/xplorer/web.env`. The same private environment file controls camera, voice and provider configuration. For a fresh deployment with the same paths, prepare the application and its production dependencies under `/home/xplorer/xplorer-software` and install the ARM64 Node distribution at the path in the unit. Create `~/.config/xplorer/web.env` with mode 0600 and set `XPLORER_BACKEND=hardware`, `XPLORER_HOST=0.0.0.0`, `XPLORER_CAMERA=1` and `XPLORER_DATA=/home/xplorer/xplorer-software/data-hardware`, alongside a generated token. Then install and enable the unit.
 

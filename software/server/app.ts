@@ -201,15 +201,13 @@ export async function createApp(options:Options) {
   });
   const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,
     imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null});
-  const powerClients=new Set((process.env.XPLORER_POWER_CLIENTS??'').split(',').map(ip=>ip.trim()).filter(Boolean));
-  const canControlPower=(peer:string|undefined)=>!options.simulated&&powerClients.has(peer?.replace(/^::ffff:/,'')??'');
-  app.get('/api/state',req=>({...dashboardState(),systemPower:canControlPower(req.raw.socket.remoteAddress)}));
+  app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.post('/api/system-power',async(req,reply)=>{
     const origin=req.headers.origin;
     const host=req.headers.host;
-    if(!canControlPower(req.raw.socket.remoteAddress)||!host||!origin||
+    if(options.simulated||!host||!origin||
       (origin!=='http://'+host&&origin!=='https://'+host)) {
-      return reply.code(403).send({error:'System power controls are unavailable for this client'});
+      return reply.code(403).send({error:'System power controls are unavailable for this request'});
     }
     const {action}=z.object({action:z.enum(['poweroff','reboot'])}).parse(req.body);
     media.stop();
