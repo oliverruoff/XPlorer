@@ -17,6 +17,10 @@ sudo -n id -u
 
 Der zweite Befehl gibt bei funktionierendem sudo-Zugriff `0` aus. Die folgenden Hardwarebefehle laufen auf dem Pi.
 
+## Dashboard auf dem Roboter bereitstellen
+
+Nach Änderungen am Dashboard oder an dessen Backend die neue Version auf dem Raspberry Pi bereitstellen. Anschließend unter [http://xplorer.local:8080/](http://xplorer.local:8080/) prüfen, dass das Dashboard erreichbar ist und die geänderte Funktion dort verfügbar ist.
+
 ## USB-Lautsprecher
 
 Der Lautsprecher hängt am USB-Hub. Bei der zuletzt geprüften USB-Belegung erkennt ALSA ihn als `USB Composite Device` (Jieli Technology) mit Karten-ID `Device_1` und Playback-Gerät `0`. Bei geänderter USB-Belegung mit `aplay -l` prüfen.
