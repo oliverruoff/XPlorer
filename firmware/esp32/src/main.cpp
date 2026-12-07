@@ -7,7 +7,11 @@ constexpr int motorPins[] = {25, 26, 27, 14};
 constexpr int leftA = 32, leftB = 33, rightA = 34, rightB = 35;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
 constexpr int direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-constexpr bool outputsEnabled = false;  // Enable only after bench commissioning.
+#ifdef XPLORER_LEFT_MOTOR_TEST
+constexpr bool leftOutputEnabled = true;
+#else
+constexpr bool leftOutputEnabled = false;
+#endif
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t leftTicks = 0, rightTicks = 0;
 volatile uint8_t leftState = 0, rightState = 0;
@@ -31,7 +35,7 @@ void motor(int channel, int duty) {
   const int inactive = channel + (duty >= 0 ? 1 : 0);
   const int active = channel + (duty >= 0 ? 0 : 1);
   ledcWrite(inactive, 0);
-  ledcWrite(active, outputsEnabled ? abs(duty) : 0);
+  ledcWrite(active, leftOutputEnabled && channel == 0 ? abs(duty) : 0);
 }
 
 bool readRegisters(int address, int reg, uint8_t* data, uint8_t size) {
@@ -57,7 +61,7 @@ void telemetry() {
     imuOk ? signedWord(imu) : 0, imuOk ? signedWord(imu + 2) : 0,
     imuOk ? signedWord(imu + 4) : 0, imuOk ? signedWord(imu + 12) : 0,
     powerOk ? uint16_t(signedWord(bus)) * .00125 : 0.0,
-    powerOk ? signedWord(shunt) * .00125 : 0.0, !outputsEnabled);
+    powerOk ? signedWord(shunt) * .00125 : 0.0, !leftOutputEnabled);
 }
 
 void consume(char c) {
@@ -72,7 +76,7 @@ void consume(char c) {
   }
   line[length] = 0;
   int left, right;
-  if (!discard && parseDuty(line, left, right)) lease.update(left, right, millis());
+  if (leftOutputEnabled && !discard && parseDuty(line, left, right) && right == 0) lease.update(left, 0, millis());
   else lease.stop();
   length = 0;
   discard = false;
