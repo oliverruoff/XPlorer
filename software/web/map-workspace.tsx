@@ -1,0 +1,325 @@
+import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
+import {inside,route} from '../server/planning.ts';
+import type {Robot} from '../server/robot.ts';
+import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
+
+type State=ReturnType<Robot['state']>;
+type LibraryEntry={active:string|null;map:Revision};
+type Editor={base:Revision;entries:Annotation[];step:number;creating:boolean};
+type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
+const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen','Interessante Orte','Übersicht'];
+const kinds={room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
+const stageKinds=['room','keep-out','poi'] as const;
+const heading=(point:MapPoint)=>({...point,heading:0});
+const isPolygon=(kind:Annotation['kind'])=>kind==='room'||kind==='keep-out';
+
+function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation):Drawing {
+  const points=entry?.kind==='room'||entry?.kind==='keep-out'?entry.vertices:
+    entry?.kind==='poi'?[entry.center,{x:entry.center.x+entry.radius,y:entry.center.y}]:
+    entry?.kind==='pose'?[entry.pose]:entry?.kind==='dock'?[entry.approach]:[];
+  return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null};
+}
+
+export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onState,driveControls,stopDriving}:{
+  api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;lidarReady:boolean;
+  theme:string|null;visible:boolean;onState:(state:State)=>void;driveControls:ReactNode;stopDriving:()=>void;
+}) {
+  const [library,setLibrary]=useState<LibraryEntry[]>([]);
+  const [loaded,setLoaded]=useState(false);
+  const [selected,setSelected]=useState<Revision|null>(null);
+  const [setup,setSetup]=useState(false);
+  const [floorName,setFloorName]=useState('');
+  const [grid,setGrid]=useState<Grid|null>(null);
+  const [editor,setEditor]=useState<Editor|null>(null);
+  const [drawing,setDrawing]=useState<Drawing|null>(null);
+  const [testing,setTesting]=useState(false);
+  const [start,setStart]=useState<MapPoint|null>(null);
+  const [goal,setGoal]=useState<MapPoint|null>(null);
+  const [path,setPath]=useState<MapPoint[]|null>(null);
+  const [revisions,setRevisions]=useState<{id:string;created:number}[]|null>(null);
+  const [error,setError]=useState('');
+  const [status,setStatus]=useState('');
+  const [busy,setBusy]=useState(false);
+  const lock=useRef(false);
+  const captureFloor=state.setupFloor;
+  const captureOpen=setup||Boolean(captureFloor);
+  const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
+  const map=editor?.base??selected;
+  const step=editor?.step??0;
+  const stageKind=step>=1&&step<=3?stageKinds[step-1]:null;
+  const robot=map?.id===state.revision?state.pose:null;
+  const entries=editor?.entries??map?.annotations??[];
+
+  async function run(action:()=>Promise<void>) {
+    if(lock.current) return;
+    lock.current=true;
+    setBusy(true);
+    setError('');
+    try { await action(); }
+    catch(error) { setError((error as Error).message); }
+    finally { lock.current=false;setBusy(false); }
+  }
+
+  async function load() {
+    const rows=await api<LibraryEntry[]>('maps');
+    setLibrary(rows);
+    setSelected(current=>current??rows[0]?.map??null);
+    setLoaded(true);
+  }
+
+  useEffect(()=>{
+    if(visible&&!loaded) void run(load);
+  },[visible,loaded]);
+
+  useEffect(()=>{
+    setGrid(null);
+    if(!captureFloor||!visible||!connected) return;
+    let current=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const result=await api<Grid>('map/live');
+        if(current) setGrid(result);
+      } catch {
+        if(current) setGrid(null);
+      }
+      if(current) timer=setTimeout(()=>void poll(),650);
+    }
+    void poll();
+    return ()=>{current=false;clearTimeout(timer);};
+  },[captureFloor,visible,connected]);
+
+  function resetRoute() {
+    setStart(null);setGoal(null);setPath(null);
+  }
+
+  function select(next:Revision) {
+    setSelected(next);setRevisions(null);resetRoute();setError('');setStatus('');
+  }
+
+  function beginEdit(base:Revision,creating:boolean) {
+    setTesting(false);
+    resetRoute();
+    setEditor({base,entries:base.annotations,step:1,creating});
+    setDrawing(null);
+    setStatus('');
+  }
+
+  function completeCapture(save:boolean) {
+    stopDriving();
+    void run(async()=>{
+      const result=await api<{map:Revision|null;state:State}>('map/capture/finish',{floor:captureFloor,save});
+      onState(result.state);
+      setSetup(false);
+      if(result.map) {
+        select(result.map);
+        beginEdit(result.map,true);
+        await load();
+      }
+    });
+  }
+
+  function updateDrawing() {
+    if(!drawing||!editor) return;
+    const {kind,name,points,arrival,index}=drawing;
+    const first=points[0],last=points.at(-1);
+    const shape=kind==='room'?{vertices:points,arrival:arrival&&heading(arrival)}:
+      kind==='keep-out'?{vertices:points}:
+      kind==='poi'?{center:first,radius:first&&last&&Math.hypot(last.x-first.x,last.y-first.y)}:
+      kind==='dock'?{approach:first&&heading(first)}:{pose:first&&heading(first)};
+    const result=annotation.safeParse({kind,name,...shape});
+    if(!result.success) {
+      setError(kind==='poi'?'Setze einen Mittelpunkt und einen Randpunkt im Abstand von 5 cm bis 5 m.':
+        'Prüfe den Namen und zeichne eine Fläche mit mindestens drei unterschiedlichen Eckpunkten.');
+      return;
+    }
+    if(kind==='room'&&(!arrival||!inside(arrival,points))) {
+      setError('Setze den Ankunftspunkt innerhalb des Raums.');
+      return;
+    }
+    const next=[...editor.entries];
+    if(index===null) next.push(result.data);
+    else next[index]=result.data;
+    setEditor({...editor,entries:next});
+    setDrawing(null);setError('');
+  }
+
+  function putPoint(point:MapPoint) {
+    if(busy) return;
+    setError('');
+    if(drawing) {
+      if(drawing.boundary) {
+        if(!inside(point,drawing.points)) { setError('Setze den Ankunftspunkt innerhalb des Raums.');return; }
+        setDrawing({...drawing,arrival:point});
+      } else {
+        const points=isPolygon(drawing.kind)?[...drawing.points,...(drawing.points.length<100?[point]:[])]:
+          drawing.kind==='poi'&&drawing.points.length===1?[...drawing.points,point]:[point];
+        setDrawing({...drawing,points,arrival:null});
+      }
+    } else if(testing&&map) {
+      if(!start) {setStart(point);return;}
+      setGoal(point);
+      const {resolution,origin}=map.grid;
+      const column=(x:number)=>Math.floor((x-origin.x)/resolution);
+      const row=(y:number)=>Math.floor((y-origin.y)/resolution);
+      const result=route(map,heading(start),candidate=>column(candidate.x)===column(point.x)&&row(candidate.y)===row(point.y));
+      setPath(result?[start,...result,point]:null);
+    }
+  }
+
+  function save() {
+    if(!editor) return;
+    void run(async()=>{
+      const updated=editor.entries===editor.base.annotations?editor.base:
+        await api<Revision>('map/edit',{id:editor.base.id,annotations:editor.entries});
+      select(updated);
+      setEditor(null);
+      setStatus('Karte gespeichert.');
+      setLibrary(current=>current.map(entry=>entry.map.floor===updated.floor?{...entry,map:updated}:entry));
+      await load();
+    });
+  }
+
+  const locator=testing?(goal?(path?'Route gefunden. Klicke für ein anderes Ziel.':'Kein freier Pfad. Wähle ein anderes Ziel oder setze den Start zurück.'):
+    start?'Klicke auf das Ziel.':'Klicke auf den Startpunkt oder übernimm die Roboterposition.'):null;
+  const drawnArrival=drawing?.kind==='room'&&drawing.boundary?drawing.arrival:null;
+
+  return <section id="map" aria-labelledby="maps-title">
+    <header className="map-header">
+      <div><h1 id="maps-title">Karten</h1><p>Etagen erfassen, Räume einzeichnen und Wege prüfen.</p></div>
+      <button className="map-primary" disabled={captureOpen||Boolean(editor)||busy||!loaded} onClick={()=>{
+        setSetup(true);setFloorName('');setTesting(false);setError('');setStatus('');
+      }}>+ Neue Karte</button>
+    </header>
+    <div className="map-layout">
+      <aside className="map-library" aria-label="Gespeicherte Karten">
+        <h2>Gespeicherte Karten</h2>
+        {!loaded?<p>Lade Karten …</p>:library.length===0?<p>Hier erscheinen deine gespeicherten Etagen.</p>:null}
+        {library.map(({map:preview,active})=>{
+          const rooms=preview.annotations.filter(entry=>entry.kind==='room').length;
+          return <button type="button" className="map-tile" key={preview.floor}
+          aria-pressed={selected?.floor===preview.floor&&!captureOpen} disabled={captureOpen||Boolean(editor)||busy} onClick={()=>select(preview)}>
+          <MapCanvas grid={preview.grid} annotations={preview.annotations} theme={theme} thumbnail/>
+          <strong>{preview.floor}</strong>
+          <small>{rooms===1?'1 Raum':rooms+' Räume'}{active===preview.id?' · Aktiv':''}</small>
+        </button>;
+        })}
+      </aside>
+
+      <div className="map-work">
+        {(captureOpen||editor?.creating)&&<ol className="map-steps" aria-label="Kartenassistent">
+          {steps.map((label,index)=><li key={label} aria-current={index===step?'step':undefined} className={index<step?'map-step-done':undefined}>
+            <span>{index<step?'✓':index+1}</span><div>{label}{(index===2||index===3)&&<small>Optional</small>}</div>
+          </li>)}
+        </ol>}
+        {captureOpen?<div className="map-content">
+          <h2>{captureFloor??'Neue Karte erstellen'}</h2>
+          {captureFloor?<><p>{state.simulated?'Fahre mit den Pfeiltasten durch die Simulation, um weitere Bereiche der Karte aufzudecken.':'Halte XPlorer ruhig. Speichere die Aufnahme, sobald du die Flächen erkennen kannst, die du einzeichnen möchtest.'}</p>
+            {!state.simulated&&<p role="status">Der Fahrantrieb ist gesperrt. Die LiDAR-Aufnahme am Roboter läuft im Stillstand.</p>}
+            {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
+              <div className="map-empty" role="status">{connected?'Warte auf einen brauchbaren LiDAR-Scan …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
+            {driveControls}
+            <div className="map-actions"><button disabled={busy||!connected} onClick={()=>completeCapture(false)}>Aufnahme verwerfen</button>
+              <button className="map-primary" disabled={busy||!grid||!connected} onClick={()=>completeCapture(true)}>Aufnahme übernehmen</button></div>
+          </>:<><p>{state.simulated?'Gib der Etage einen Namen und starte die simulierte LiDAR-Aufnahme.':'Gib der Etage einen Namen und stelle XPlorer waagerecht mit freier Sicht auf. Die Aufnahme erfasst den Bereich, den der LiDAR von diesem Standort aus sieht.'}</p>
+            <form onSubmit={event=>{event.preventDefault();void run(async()=>onState(await api<State>('map/capture',{floor:floorName})));}}>
+              <label>Etagenname<input placeholder="z. B. Erdgeschoss" value={floorName} onChange={event=>setFloorName(event.target.value)} maxLength={80} required autoFocus/></label>
+              <button type="button" onClick={()=>{setSetup(false);setError('');}} disabled={busy}>Abbrechen</button>
+              <button className="map-primary" disabled={busy||!floorName.trim()||!connected||(!state.simulated&&!lidarReady)}>LiDAR-Aufnahme starten</button>
+            </form>
+            {!state.simulated&&!lidarReady&&<p role="status">Warte auf LiDAR-Daten.</p>}
+          </>}
+        </div>:map?<div className="map-content">
+          <div className="map-title">
+            <div><h2>{map.floor}</h2><p>{editor?(editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===active?'Aktive Version':'Gespeicherte Karte'}</p></div>
+            {!editor&&<div className="map-actions">
+              <button aria-pressed={testing} onClick={()=>{setTesting(!testing);resetRoute();setError('');}}>Testnavigation</button>
+              <button className="map-primary" disabled={busy} onClick={()=>beginEdit(map,false)}>Bearbeiten</button>
+            </div>}
+          </div>
+          {editor&&!editor.creating&&<nav className="map-edit-tabs" aria-label="Kartenbereiche">
+            {steps.slice(1).map((label,index)=><button key={label} aria-pressed={step===index+1} disabled={Boolean(drawing)||busy}
+              onClick={()=>setEditor({...editor,step:index+1})}>{label}</button>)}
+          </nav>}
+          {testing&&<div className="map-instructions">
+            <p role="status">{locator}</p><small>Die Route wird auf der gespeicherten Karte berechnet. Der Roboter bleibt stehen.</small>
+            <div className="map-actions">{robot&&<button onClick={()=>{resetRoute();setStart(robot);}}>Roboterposition als Start</button>}
+              {start&&<button onClick={resetRoute}>Start und Ziel zurücksetzen</button>}</div>
+          </div>}
+          {editor&&!drawing&&<div className="map-instructions">
+            <p>{step===1?'Zeichne die Räume einzeln ein. Jeder Raum erhält einen Namen und einen Ankunftspunkt.':
+              step===2?'Markiere Flächen, die der Pfadplaner meiden soll.':
+              step===3?'Markiere wichtige Orte, etwa einen Schreibtisch oder den Eingang.':
+              'Prüfe die Karte und speichere deine Änderungen. Sie erscheint links in der Kartenliste.'}</p>
+            {stageKind&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing(stageKind,null));setError('');}}>+ {kinds[stageKind]} hinzufügen</button>}
+          </div>}
+          {drawing&&<div className="map-instructions map-drawing" style={{borderInlineStartColor:`var(${mapColors[drawing.kind]})`}}>
+            <label>Name für {kinds[drawing.kind]}<input maxLength={80} value={drawing.name} onChange={event=>setDrawing({...drawing,name:event.target.value})} autoFocus/></label>
+            <p role="status">{drawing.boundary?'Klicke innerhalb des Raums auf den Ankunftspunkt.':
+              isPolygon(drawing.kind)?`Klicke die Eckpunkte der Reihe nach an. Ab drei Punkten schließt sich die Fläche. (${drawing.points.length} gesetzt)`:
+              drawing.kind==='poi'?(drawing.points.length===1?'Klicke auf den Rand des gewünschten Bereichs.':'Setze den Mittelpunkt oder klicke erneut, um den Kreis neu zu zeichnen.'):
+              'Klicke auf die gewünschte Position.'}</p>
+            <div className="map-actions">
+              <button onClick={()=>{setDrawing(null);setError('');}}>Abbrechen</button>
+              <button disabled={!drawing.points.length} onClick={()=>{
+                setDrawing(drawing.boundary?{...drawing,boundary:false,arrival:null}:{...drawing,points:drawing.points.slice(0,-1),arrival:null});setError('');
+              }}>{drawing.boundary?'Ecken weiter bearbeiten':'Letzten Punkt entfernen'}</button>
+              {drawing.points.length>0&&<button onClick={()=>setDrawing({...drawing,points:[],arrival:null,boundary:false})}>Neu zeichnen</button>}
+              {drawing.kind==='room'&&!drawing.boundary?<button className="map-primary" disabled={drawing.points.length<3} onClick={()=>setDrawing({...drawing,boundary:true})}>Umriss übernehmen</button>:
+                <button className="map-primary" disabled={!drawing.name.trim()||(drawing.kind==='room'?!drawing.arrival:
+                  drawing.kind==='keep-out'?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
+            </div>
+          </div>}
+          <div className="map-board"><MapCanvas grid={map.grid} theme={theme} annotations={entries.filter((_,index)=>index!==drawing?.index)}
+            marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}
+            onPoint={drawing||testing?putPoint:undefined}/></div>
+          <div className="map-legend" aria-label="Kartenlegende">
+            <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
+            <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>{testing&&<span className="map-route-key">━ Testroute</span>}
+          </div>
+          {editor&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind)&&
+            <li key={index}><span style={{color:`var(${mapColors[entry.kind]})`}}>●</span><strong>{entry.name}</strong><small>{kinds[entry.kind]}</small>
+              <button disabled={busy} onClick={()=>setDrawing(editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
+              <button disabled={busy} aria-label={entry.name+' entfernen'} onClick={()=>setEditor({...editor,entries:entries.filter((_,i)=>i!==index)})}>Entfernen</button></li>)}</ul>}
+          {editor?<footer className="map-footer">
+            <button disabled={busy||Boolean(drawing)} onClick={()=>{
+              if(editor.entries!==editor.base.annotations&&!window.confirm('Ungespeicherte Änderungen verwerfen?')) return;
+              setEditor(null);setError('');
+            }}>{editor.creating?'Später weiterbearbeiten':'Abbrechen'}</button>
+            {editor.creating&&step>1&&<button disabled={Boolean(drawing)||busy} onClick={()=>setEditor({...editor,step:step-1})}>Zurück</button>}
+            {editor.creating&&step<4?<button className="map-primary" disabled={Boolean(drawing)||busy||
+              (step===1&&!entries.some(entry=>entry.kind==='room'))}
+              onClick={()=>setEditor({...editor,step:step+1})}>{step===2&&!entries.some(entry=>entry.kind==='keep-out')||
+                step===3&&!entries.some(entry=>entry.kind==='poi')?'Überspringen':'Weiter'}</button>:
+              <button className="map-primary" disabled={Boolean(drawing)||busy} onClick={save}>Karte speichern</button>}
+          </footer>:!testing&&<details key={map.floor} className="map-details" onToggle={event=>{
+            if(event.currentTarget.open&&!revisions) void run(async()=>setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor))));
+          }}>
+            <summary>Versionen und Roboter</summary>
+            <div className="map-actions">
+              {revisions&&<select aria-label="Kartenversion" value={map.id} disabled={busy} onChange={event=>{
+                const id=event.target.value;void run(async()=>{setSelected(await api('revision/'+id));resetRoute();setStatus('');});
+              }}>{revisions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString('de-DE')} · {item.id.slice(0,6)}{item.id===active?' · Aktiv':''}</option>)}</select>}
+              <button disabled={busy||map.id===active} onClick={()=>void run(async()=>{
+                onState(await api<State>('map/activate',{floor:map.floor,id:map.id}));await load();setStatus('Kartenversion aktiviert.');
+              })}>Version aktivieren</button>
+              <button disabled={busy||!active} onClick={()=>void run(async()=>{
+                await api('command/relocalize',{floor:map.floor});setStatus('Lokalisierung angefragt.');
+              })}>Roboter lokalisieren</button>
+            </div>
+          </details>}
+        </div>:<div className="map-empty"><h2>Deine erste Karte</h2><p>Erstelle eine LiDAR-Aufnahme, zeichne Räume ein und speichere die Karte unter dem Namen der Etage.</p></div>}
+        {error&&<p className="map-feedback" role="alert">{error}</p>}
+        {status&&<p className="map-feedback" role="status">{status}</p>}
+        {!captureOpen&&!editor&&state.proposals.map(proposal=><div className="map-actions map-proposal" key={proposal.id}>
+          <span>{proposal.zone.name} · {kinds[proposal.zone.kind]}</span>
+          <button disabled={busy} onClick={()=>void run(async()=>{
+            select(await api<Revision>('map/proposal',{id:proposal.id,approve:true}));await load();
+          })}>Vorschlag übernehmen</button>
+          <button disabled={busy} onClick={()=>void run(async()=>{await api('map/proposal',{id:proposal.id,approve:false});})}>Verwerfen</button>
+        </div>)}
+      </div>
+    </div>
+  </section>;
+}

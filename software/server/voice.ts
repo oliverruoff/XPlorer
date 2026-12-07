@@ -28,15 +28,21 @@ export const transcriptionKey=()=>process.env.XPLORER_TRANSCRIPTION_API_KEY?.tri
 export const transcriptionModes=z.enum(['local','openai']);
 export type TranscriptionMode=z.infer<typeof transcriptionModes>;
 
-export async function transcribeCommand({text,pcm}:Transcript,language:VoiceLanguage,signal:AbortSignal) {
-  const key=transcriptionKey();
+export const transcriptionModels=z.enum(['gpt-transcribe','whisper-1','gpt-4o-transcribe','gpt-4o-mini-transcribe']);
+export type TranscriptionModel=z.infer<typeof transcriptionModels>;
+export const transcriptionLanguages=z.enum(['match','auto','de','en']);
+export type TranscriptionLanguage=z.infer<typeof transcriptionLanguages>;
+export const defaultTranscriptionModel:TranscriptionModel='gpt-transcribe';
+
+export async function transcribeCommand({text,pcm}:Transcript,language:VoiceLanguage|undefined,signal:AbortSignal,
+  {key,model}:{key?:string;model:TranscriptionModel}={key:transcriptionKey(),model:defaultTranscriptionModel}) {
   if(!pcm||!key||signal.aborted) return {text,source:'local' as const};
   const samples=Buffer.from(pcm,'base64');
   if(samples.length<1600||samples.length>256_000||samples.length%2) return {text,source:'local' as const};
   if(!text.trim()&&!hasSpeechEnergy(samples)) return {text,source:'local' as const};
   const form=new FormData();
-  form.set('model','gpt-transcribe');
-  form.append('languages[]',language);
+  form.set('model',model);
+  if(language) form.set(model==='gpt-transcribe'?'languages[]':'language',language);
   form.set('file',new Blob([Uint8Array.from(wav(samples))],{type:'audio/wav'}),'command.wav');
   try {
     const response=await fetch('https://api.openai.com/v1/audio/transcriptions',{

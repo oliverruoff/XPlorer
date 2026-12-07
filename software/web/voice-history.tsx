@@ -1,11 +1,12 @@
 import React from 'react';
 import type {VoiceTurn} from '../server/voice-log.ts';
-import type {TranscriptionMode,VoiceLanguage} from '../server/voice.ts';
+import type {TranscriptionLanguage,TranscriptionMode,TranscriptionModel,VoiceLanguage} from '../server/voice.ts';
 
 export type VoiceStatus={
   enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing';
   language:VoiceLanguage;languages:VoiceLanguage[];
   transcriptionMode:TranscriptionMode;cloudAvailable:boolean;
+  cloudModel:TranscriptionModel;cloudLanguage:TranscriptionLanguage;cloudKeySource:'dashboard'|'environment'|null;
   lastEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string;source?:'local'|'openai'|'fallback'}|null;
 };
 

@@ -1,17 +1,20 @@
 /// <reference types="vite/client" />
-import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
-import type {Annotation,CompanionSettings,Grid,Mode,Pose,Revision} from '../server/schema.ts';
+import type {CompanionSettings,Mode} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
-import {pose,annotation,defaultCompanion} from '../server/schema.ts';
+import {defaultCompanion} from '../server/schema.ts';
 import '@fontsource-variable/roboto/wght.css';
 import './style.css';
 import mascot from './assets/xplorer-mascot.png';
 import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
+import {VoltageChart} from './voltage-chart.tsx';
+import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
+import {MapWorkspace} from './map-workspace.tsx';
 import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample} from '../server/hardware.ts';
@@ -26,15 +29,16 @@ function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|nu
     `${Math.floor(minutes/60)} h${minutes%60?` ${minutes%60} min`:''}`;
   const detail=duration?`${duration} remaining at the current load`:
     value===null?'Waiting for live battery data':
-    telemetry?.dischargeAmps==null?'No measurable discharge':telemetry?.capacityAh==null?'Pack capacity unknown':'Calculating from recent load';
+    telemetry?.dischargeAmps==null?'Runtime unavailable · measured discharge below 30 mA':telemetry?.capacityAh==null?'Pack capacity unknown':'Calculating from recent load';
   return <div className="battery-tooltip">
     <div className="header-battery" role="img" aria-label={label} aria-describedby="battery-runtime" tabIndex={0}>
       <span className="battery-fill" aria-hidden="true" style={{width:`${value??0}%`}}/>
-      <span className="battery-value" aria-hidden="true">{value===null?'—':`${estimated?'≈':''}${value}%`}</span>
+      <span className="battery-value" aria-hidden="true">{value===null?'—':`${value}%`}</span>
     </div>
     <div className="battery-runtime" id="battery-runtime" role="tooltip">
       <strong>Estimated runtime</strong><span>{detail}</span>
-      {telemetry?.dischargeAmps!=null&&<span>{telemetry.dischargeAmps.toFixed(2)} A average discharge</span>}
+      {telemetry?.dischargeAmps!=null?<span>{telemetry.dischargeAmps.toFixed(2)} A average discharge</span>:
+        telemetry?.current!=null&&<span>{Math.round(telemetry.current*1000)} mA measured at the shunt</span>}
       {estimated&&telemetry?.capacityAh==null&&<span>Set pack capacity in Settings.</span>}
     </div>
   </div>;
@@ -45,9 +49,6 @@ type VoicePage={turns:VoiceTurn[];next:number|null};
 
 type MediaItem={id:string;kind:'photo'|'audio';seconds?:number};
 type MediaCapabilities={camera:boolean;microphone:boolean;speaker:boolean;simulated:boolean;localTranscription:boolean};
-type Floor={name:string;active:string|null};
-type Point={x:number;y:number};
-const heading=(p:Point)=>({...p,heading:0});
 async function api<T=unknown>(path:string,body?:unknown):Promise<T> {
   const response=await fetch('/api/'+path,body===undefined?undefined:{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
@@ -57,62 +58,24 @@ async function api<T=unknown>(path:string,body?:unknown):Promise<T> {
   return result as T;
 }
 
-function MapView({map,grid,robot,points,click,theme}:{map:Revision|null;grid:Grid|null;robot:Pose|null;points:Point[];click:(p:Point)=>void;theme:string|null}) {
-  const canvas=useRef<HTMLCanvasElement>(null);
-  const surface=map?.grid??grid;
-  useEffect(()=>{
-    const ctx=canvas.current?.getContext('2d');
-    if(!ctx||!surface) return;
-    const {width,height,resolution,origin,cells}=surface;
-    const scale=8;
-    const x=(value:number)=>(value-origin.x)/resolution*scale;
-    const y=(value:number)=>(height-(value-origin.y)/resolution)*scale;
-    const palette=getComputedStyle(canvas.current!);
-    const free=palette.getPropertyValue('--map-free');
-    const unknown=palette.getPropertyValue('--map-unknown');
-    const wall=palette.getPropertyValue('--map-wall');
-    for(let i=0;i<cells.length;i++) {
-      ctx.fillStyle=cells[i]===0?free:cells[i]<0?unknown:wall;
-      ctx.fillRect(i%width*scale,(height-1-Math.floor(i/width))*scale,scale,scale);
-    }
-    const poly=(vertices:Point[],close:boolean)=>{
-      if(!vertices.length) return;
-      ctx.beginPath();
-      vertices.forEach((v,i)=>i?ctx.lineTo(x(v.x),y(v.y)):ctx.moveTo(x(v.x),y(v.y)));
-      if(close) ctx.closePath();
-      if(close) ctx.fill();
-      ctx.stroke();
-    };
-    for(const entry of map?.annotations??[]) {
-      ctx.strokeStyle=entry.kind==='keep-out'?'#737373':wall;
-      ctx.fillStyle=entry.kind==='keep-out'?'#73737365':'#85858528';
-      const p=entry.kind==='room'?entry.arrival:entry.kind==='poi'?entry.center:entry.kind==='pose'?entry.pose:entry.kind==='dock'?entry.approach:null;
-      if(entry.kind==='room'||entry.kind==='keep-out') poly(entry.vertices,true);
-      if(entry.kind==='poi') {
-        ctx.beginPath();ctx.arc(x(entry.center.x),y(entry.center.y),entry.radius/resolution*scale,0,Math.PI*2);ctx.fill();ctx.stroke();
-      }
-      if(p) {
-        ctx.fillStyle=wall;
-        ctx.fillRect(x(p.x)-2,y(p.y)-2,4,4);
-        ctx.font='12px system-ui';
-        ctx.fillText(entry.name,x(p.x)+6,y(p.y)-5);
-      }
-    }
-    ctx.strokeStyle=wall;ctx.fillStyle=wall;
-    poly(points,false);
-    for(const p of points) ctx.fillRect(x(p.x)-3,y(p.y)-3,6,6);
-    if(robot) {
-      ctx.strokeStyle=wall;ctx.fillStyle=wall;
-      ctx.beginPath();ctx.arc(x(robot.x),y(robot.y),5,0,Math.PI*2);ctx.fill();
-      poly([robot,{x:robot.x+.23*Math.cos(robot.heading),y:robot.y+.23*Math.sin(robot.heading)}],false);
-    }
-  },[surface,map,robot,points,theme]);
-  if(!surface) return <p className="empty">Select a floor and start map setup.</p>;
-  return <canvas aria-label="Occupancy grid and map annotations" ref={canvas} width={surface.width*8} height={surface.height*8} onClick={event=>{
-    const rect=event.currentTarget.getBoundingClientRect();
-    click({x:surface.origin.x+(event.clientX-rect.left)/rect.width*surface.width*surface.resolution,
-      y:surface.origin.y+(1-(event.clientY-rect.top)/rect.height)*surface.height*surface.resolution});
-  }}/>;
+const loadVoltageHistory:React.ComponentProps<typeof VoltageChart>['load']=()=>api('battery-voltage');
+
+const themes=['system','light','dark'] as const;
+type Theme=typeof themes[number];
+const systemTheme=window.matchMedia('(prefers-color-scheme: dark)');
+const compactOverview=window.matchMedia('(max-width: 880px)');
+const watchCompactOverview=(update:()=>void)=>{
+  compactOverview.addEventListener('change',update);
+  return ()=>compactOverview.removeEventListener('change',update);
+};
+function watchSystemTheme(update:()=>void) {
+  systemTheme.addEventListener('change',update);
+  return ()=>systemTheme.removeEventListener('change',update);
+}
+const isSystemDark=()=>systemTheme.matches;
+function readTheme():Theme {
+  const saved=localStorage.getItem('xplorer-theme');
+  return saved==='light'||saved==='dark'?saved:'system';
 }
 
 function App() {
@@ -124,21 +87,13 @@ function App() {
   const [powerPending,setPowerPending]=useState(false);
   const [notice,setNoticeState]=useState({text:'',error:false});
   const setNotice=(text:string,error=false)=>setNoticeState({text,error});
-  const [floors,setFloors]=useState<Floor[]>([]);
-  const [floor,setFloor]=useState('');
-  const [newFloor,setNewFloor]=useState('');
-  const [revisions,setRevisions]=useState<{id:string;created:number}[]>([]);
-  const [map,setMap]=useState<Revision|null>(null);
-  const [grid,setGrid]=useState<Grid|null>(null);
-  const [kind,setKind]=useState<Annotation['kind']>('room');
-  const [label,setLabel]=useState('');
-  const [points,setPoints]=useState<Point[]>([]);
   const [prompt,setPrompt]=useState('');
   const [chat,setChat]=useState<{role:string;text:string;id?:number}[]>([]);
   const [voice,setVoice]=useState<VoiceSettings|null>(null);
   const [voicePending,setVoicePending]=useState(false);
   const [view,setView]=useState<View>('Overview');
   const [mobileChat,setMobileChat]=useState(false);
+  const overviewIsCompact=useSyncExternalStore(watchCompactOverview,()=>compactOverview.matches);
   const [capacityDraft,setCapacityDraft]=useState<string|null>(null);
   const [logs,setLogs]=useState<VoicePage>({turns:[],next:null});
   const [logError,setLogError]=useState('');
@@ -159,20 +114,21 @@ function App() {
   const [camera,setCamera]=useState(true);
   const [cameraReady,setCameraReady]=useState(false);
   const [scan,setScan]=useState<ScanSample|null>(null);
-  const [theme,setTheme]=useState(()=>localStorage.getItem('xplorer-theme'));
+  const [theme,setTheme]=useState(readTheme);
+  const systemDark=useSyncExternalStore(watchSystemTheme,isSystemDark);
+  const resolvedTheme=theme==='system'?(systemDark?'dark':'light'):theme;
   const [speakerVolume,setSpeakerVolume]=useState<number|null>(null);
   const [speakerDraft,setSpeakerDraft]=useState<number|null>(null);
   const ws=useRef<WebSocket|null>(null);
   const repeat=useRef<ReturnType<typeof setInterval>|null>(null);
-  useEffect(()=>{
-    document.documentElement.dataset.theme=theme??'system';
-    if(theme) localStorage.setItem('xplorer-theme',theme);
-  },[theme]);
+  useLayoutEffect(()=>{
+    document.documentElement.dataset.theme=resolvedTheme;
+  },[resolvedTheme]);
+  useEffect(()=>localStorage.setItem('xplorer-theme',theme),[theme]);
   useLayoutEffect(()=>{
     const list=messageList.current;
     if(list&&list.scrollHeight>list.clientHeight) list.scrollTop=list.scrollHeight;
   },[chat,view,mobileChat]);
-  const activeFloor=floors.find(row=>row.name===floor);
   const refreshMedia=async()=>setMedia(await api<MediaItem[]>('media/list-media',{}));
   const loadLogs=async(before?:number)=>{
     try {
@@ -218,7 +174,6 @@ function App() {
     } finally {setVoicePending(false);}
   };
   const refreshVoice=async()=>setVoice(await api<NonNullable<typeof voice>>('voice'));
-  const loadFloors=async()=>{const result=await api<Floor[]>('floors');setFloors(result);setFloor(old=>old||result[0]?.name||'');};
   const run=async(action:()=>Promise<unknown>)=>{try {setNotice('');await action();}catch(error){setNotice(String((error as Error).message),true);}};
   const requestPower=async(action:'poweroff'|'reboot')=>{
     const restart=action==='reboot';
@@ -244,16 +199,55 @@ function App() {
     }),250);
     return ()=>{active=false;clearTimeout(timer);};
   },[speakerDraft]);
-  const send=(linear:number,angular:number)=>{
-    if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({linear,angular}));
-  };
-  const release=()=>{if(!repeat.current) return;clearInterval(repeat.current);repeat.current=null;send(0,0);};
-  const hold=(linear:number,angular:number)=>{release();send(linear,angular);repeat.current=setInterval(()=>send(linear,angular),75);};
+  const send=useCallback((linear:number,angular:number,setupFloor?:string)=>{
+    if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({linear,angular,setupFloor}));
+  },[]);
+  const repeatFloor=useRef<string|undefined>(undefined);
+  const release=useCallback(()=>{
+    if(!repeat.current) return;
+    clearInterval(repeat.current);
+    repeat.current=null;
+    send(0,0,repeatFloor.current);
+  },[send]);
+  const hold=useCallback((linear:number,angular:number,setupFloor?:string)=>{
+    release();
+    repeatFloor.current=setupFloor;
+    send(linear,angular,setupFloor);
+    repeat.current=setInterval(()=>send(linear,angular,setupFloor),75);
+  },[release,send]);
+  const setupDriveFloor=view==='Map'&&state?.simulated&&connected?state.setupFloor:null;
+  useEffect(()=>{
+    if(!setupDriveFloor) return;
+    const moves={ArrowUp:[.12,0],ArrowLeft:[0,.55],ArrowDown:[-.1,0],ArrowRight:[0,-.55]} as const;
+    let activeKey:string|null=null;
+    const down=(event:KeyboardEvent)=>{
+      if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+        (event.target instanceof HTMLElement&&event.target.closest('input,textarea,select,[contenteditable]'))) return;
+      if(!Object.hasOwn(moves,event.key)) return;
+      event.preventDefault();
+      if(event.repeat) return;
+      activeKey=event.key;
+      const [linear,angular]=moves[event.key as keyof typeof moves];
+      hold(linear,angular,setupDriveFloor);
+    };
+    const up=(event:KeyboardEvent)=>{
+      if(event.key!==activeKey) return;
+      activeKey=null;
+      release();
+    };
+    window.addEventListener('keydown',down);
+    window.addEventListener('keyup',up);
+    return ()=>{
+      release();
+      window.removeEventListener('keydown',down);
+      window.removeEventListener('keyup',up);
+    };
+  },[setupDriveFloor]);
 
   useEffect(()=>{void api<State>('state').then(value=>{setState(value);setSystemPower(value.systemPower===true);setLoggedIn(true);},()=>setLoggedIn(false));},[]);
   useEffect(()=>{
     if(!loggedIn) return;
-    void run(async()=>{await loadFloors();await refreshVoice();setCompanion(await api<CompanionSettings>('companion'));setMediaCaps(await api<MediaCapabilities>('media/get-media-capabilities',{}));setSpeakerVolume((await api<{percent:number}>('speaker-volume')).percent);await refreshMedia();});
+    void run(async()=>{await refreshVoice();setCompanion(await api<CompanionSettings>('companion'));setMediaCaps(await api<MediaCapabilities>('media/get-media-capabilities',{}));setSpeakerVolume((await api<{percent:number}>('speaker-volume')).percent);await refreshMedia();});
     let closed=false;
     let retry:ReturnType<typeof setTimeout>;
     const open=()=>{
@@ -294,17 +288,6 @@ function App() {
     return ()=>{closed=true;clearTimeout(retry);release();ws.current?.close();window.removeEventListener('blur',release);document.removeEventListener('visibilitychange',hidden);};
   },[loggedIn]);
   useEffect(()=>{
-    if(!floor) return;
-    let current=true;
-    setPoints([]);setMap(null);
-    void run(async()=>{
-      const list=await api<typeof revisions>('revisions?floor='+encodeURIComponent(floor));
-      const selected=activeFloor?.active?await api<Revision>('revision/'+activeFloor.active):null;
-      if(current){setRevisions(list);setMap(selected);}
-    });
-    return ()=>{current=false;};
-  },[floor,activeFloor?.active]);
-  useEffect(()=>{
     if(!loggedIn||!connected||state?.simulated!==false) {setScan(null);return;}
     let current=true;
     let timer:ReturnType<typeof setTimeout>;
@@ -316,18 +299,6 @@ function App() {
     void poll();
     return ()=>{current=false;clearTimeout(timer);};
   },[loggedIn,connected,state?.simulated]);
-  useEffect(()=>{
-    if(state?.mode!=='setup'||!connected) {setGrid(null);return;}
-    let current=true;
-    let timer:ReturnType<typeof setTimeout>;
-    const poll=async()=>{
-      try {const value=await api<Grid>('map/live');if(current) setGrid(value);}
-      catch {if(current) setGrid(null);}
-      if(current) timer=setTimeout(()=>void poll(),700);
-    };
-    void poll();
-    return ()=>{current=false;clearTimeout(timer);};
-  },[connected,state?.mode,state?.setupFloor]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
   if(loggedIn===null) return <main><p role="status">Connecting to XPlorer…</p></main>;
@@ -336,26 +307,17 @@ function App() {
   });}}><label>LAN access token<input type="password" autoComplete="current-password" value={token} onChange={event=>setToken(event.target.value)} required/></label><button>Connect</button></form>{notice.text&&<p role="alert">{notice.text}</p>}</main>;
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
-  const updateDraft=async(annotations:Annotation[])=>{
-    if(!map) throw new Error('Select a map revision');
-    const next=await api<Revision>('map/edit',{id:map.id,annotations});
-    setMap(next);setRevisions(await api('revisions?floor='+encodeURIComponent(floor)));setPoints([]);
-  };
-  const add=()=>run(async()=>{
-    if(!points.length) throw new Error('Mark the geometry on the map first');
-    const last=points.at(-1)!;
-    const base={name:label,kind};
-    const shape=kind==='room'?{vertices:points.slice(0,-1),arrival:heading(last)}:
-      kind==='keep-out'?{vertices:points}:kind==='poi'?{center:points[0],radius:Math.hypot(last.x-points[0].x,last.y-points[0].y)}:
-      kind==='dock'?{approach:heading(last)}:{pose:heading(last)};
-    await updateDraft([...(map?.annotations??[]),annotation.parse({...base,...shape})]);setLabel('');
-  });
   return <>
     <header className="top-bar">
       <div className="identity">
         <details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
-          <nav aria-label="Dashboard views">{(['Overview','Map',...(state?.simulated?['Drive']:[]),'Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}</nav>
+          <nav aria-label="Dashboard views">{(['Overview','Map',...(state?.simulated?['Drive']:[]),'Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
+            <div className="theme-picker" role="group" aria-label="Color theme">
+              {themes.map(option=><button type="button" key={option} aria-pressed={theme===option}
+                onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}
+            </div>
+          </nav>
         </details>
         <button className="brand" onClick={()=>navigate('Overview')} aria-label="XPlorer overview"><img className="brand-icon" src={mascot} alt=""/><span>XPlorer</span></button>
       </div>
@@ -371,6 +333,14 @@ function App() {
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>
         <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>
+        <button type="button" className="icon-button theme-toggle" role="switch" aria-label="Dark mode"
+          aria-checked={resolvedTheme==='dark'} title={resolvedTheme==='dark'?'Switch to light mode':'Switch to dark mode'}
+          onClick={()=>setTheme(resolvedTheme==='dark'?'light':'dark')}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {resolvedTheme==='dark'?<><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></>:
+              <path d="M20.9 13A9 9 0 1 1 11 3.1a7 7 0 0 0 9.9 9.9Z"/>}
+          </svg>
+        </button>
         {view==='Overview'&&systemPower&&<>
           <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
@@ -401,11 +371,13 @@ function App() {
         <section className="overview-content" aria-label="Live overview">
           <div className="card-title overview-title"><h1>Overview</h1></div>
       <div className="overview">
-        <div className="sensor-pane"><div className="card-title"><h2>Camera</h2><span>{connected&&cameraReady?'Live':camera?'Connecting':'Offline'}</span></div>
+        <div className="sensor-pane overview-camera"><div className="card-title"><h2>Camera</h2><span>{connected&&cameraReady?'Live':camera?'Connecting':'Offline'}</span></div>
           <div className="sensor-frame">
             {camera?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
               <div className="sensor-placeholder"><p>Camera unavailable</p><button onClick={()=>setCamera(true)}>Reconnect camera</button></div>}
           </div>
+          <DriveKeypad enabled={connected&&state?.simulated===true&&state.mode==='remote'&&!(overviewIsCompact&&mobileChat)}
+            locked={state?.simulated===false} start={hold} stop={release}/>
         </div>
         <div className="sensor-pane"><div className="card-title"><h2>LiDAR</h2><button onClick={()=>navigate('Map')}>Open map</button></div><LidarView scan={scan}/></div>
       </div>
@@ -418,48 +390,22 @@ function App() {
           </form>
         </section>
       </div></div>}
-      {view==='Map'&&<section id="map"><div className="card-title"><h2>Map</h2><span>{state?.mode==='setup'?'Capturing':map?.id&&map.id===activeFloor?.active?'Active revision':'Map setup'}</span></div>
-        <div className="wizard" aria-label="Map setup guide">
-          <h3>{state?.mode==='setup'?'Capture the room':map?'Review the map':'Set up a map'}</h3>
-          <p>{state?.mode==='setup'
-            ?'Keep XPlorer level and still. Wait for the map preview, then save a draft. Leave areas blocked from the sensor marked as unknown.'
-            :map?'Mark the room boundary and an arrival point. Add keep-out polygons where needed, then activate the finished revision. XPlorer looks for a room match when it is set down.'
-            :'Add or select a floor. Place XPlorer on a level spot with a clear view of the room, then start capture.'}</p>
-          {!state?.simulated&&!scan&&<p role="status">Waiting for a live LiDAR scan.</p>}
-        </div>
-        <form onSubmit={event=>{event.preventDefault();void run(async()=>{await api('floors',{floor:newFloor});setFloor(newFloor.trim());setNewFloor('');await loadFloors();});}}>
-          <input aria-label="New floor name" value={newFloor} onChange={event=>setNewFloor(event.target.value)} placeholder="New floor" required/><button>Add floor</button>
-        </form>
-        <div className="actions">
-          <select aria-label="Floor" disabled={state?.mode==='setup'} value={floor} onChange={event=>setFloor(event.target.value)}>{floors.map(row=><option key={row.name}>{row.name}</option>)}</select>
-          <button disabled={!floor||!connected||(!state?.simulated&&!scan)||state?.mode==='setup'} onClick={()=>void run(async()=>{setMap(null);setState(await api<State>('map/start',{floor}));})}>Start capture</button>
-          <button disabled={state?.mode!=='setup'||!grid} onClick={()=>void run(async()=>{const result=await api<Revision>('map/save',{});setFloor(result.floor);setMap(result);setRevisions(await api('revisions?floor='+encodeURIComponent(result.floor)));})}>Save draft</button>
-          <button disabled={state?.mode!=='setup'} onClick={()=>void mode('remote')}>Discard capture</button>
-          <button disabled={!floor||state?.mode==='setup'} onClick={()=>void run(()=>api('command/relocalize',{floor,...(points[0]?{hint:pose.parse(heading(points[0]))}:{})}))}>Relocalize</button>
-          <select aria-label="Map revision" value={map?.id??''} onChange={event=>{const id=event.target.value;void run(async()=>{setMap(id?await api('revision/'+id):null);setPoints([]);});}}>
-            <option value="">Select revision</option>{revisions.map(row=><option key={row.id} value={row.id}>{row.id===activeFloor?.active?'Active · ':''}{new Date(row.created).toLocaleTimeString()} · {row.id.slice(0,6)}</option>)}
-          </select>
-          <button disabled={!map||map.id===activeFloor?.active||state?.mode==='setup'} onClick={()=>void run(async()=>{if(map){setState(await api<State>('map/activate',{floor:map.floor,id:map.id}));await loadFloors();}})}>Activate revision</button>
-        </div>
-        <MapView theme={theme} map={state?.mode==='setup'?null:map} grid={grid} robot={map?.id===state?.revision?state?.pose??null:null} points={points} click={p=>setPoints(old=>[...old.slice(-99),p])}/>
-        {map&&state?.mode!=='setup'&&<><div className="actions"><select aria-label="Annotation type" value={kind} onChange={event=>{setKind(event.target.value as Annotation['kind']);setPoints([]);}}>
-          <option value="room">Room</option><option value="poi">Point of interest</option><option value="keep-out">Keep-out</option><option value="pose">Named pose</option><option value="dock">Dock</option>
-          </select><input aria-label="Annotation name" placeholder="Name" value={label} onChange={event=>setLabel(event.target.value)}/>
-          <button onClick={()=>void add()}>Save annotation as draft</button><button onClick={()=>setPoints([])}>Clear marks</button></div>
-          <p>{kind==='room'?'Mark polygon vertices, then the arrival point.':kind==='poi'?'Mark the center and a point on the edge.':kind==='keep-out'?'Mark the vertices of the keep-out polygon.':'Mark the target position.'}</p>
-          <ul>{map.annotations.map((entry,i)=><li key={i}>{entry.name} · {entry.kind} <button onClick={()=>void run(()=>updateDraft(map.annotations.filter((_,index)=>index!==i)))}>Remove</button></li>)}</ul>
-        </>}
-        {state?.proposals.map(proposal=><p key={proposal.id}>{proposal.zone.name} · {proposal.zone.kind}{' '}
-          <button onClick={()=>void run(async()=>{const draft=await api<Revision>('map/proposal',{id:proposal.id,approve:true});setFloor(draft.floor);setMap(draft);setRevisions(await api('revisions?floor='+encodeURIComponent(draft.floor)));})}>Accept as draft</button>{' '}
-          <button onClick={()=>void run(()=>api('map/proposal',{id:proposal.id,approve:false}))}>Dismiss</button></p>)}
-      </section>}
+      <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} lidarReady={Boolean(scan)} theme={resolvedTheme} visible={view==='Map'} onState={setState}
+        stopDriving={release} driveControls={state.simulated&&state.setupFloor?<div className="directions" role="group" aria-label="Fahrsteuerung der Simulation">
+          {([['↑','Vorwärts',.12,0],['←','Links',0,.55],['↓','Rückwärts',-.1,0],['→','Rechts',0,-.55]] as const).map(([arrow,label,linear,angular])=><button
+            key={label} aria-label={label} disabled={!setupDriveFloor}
+            onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);hold(linear,angular,setupDriveFloor??undefined);}}
+            onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
+            onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular,setupDriveFloor??undefined);}}}
+            onKeyUp={event=>{if(event.key===' '||event.key==='Enter') release();}} onBlur={release}>{arrow}</button>)}
+        </div>:null}/>}</div>
       {view==='Drive'&&state?.simulated&&<section><h2>Drive</h2><nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>
           <button onClick={()=>navigate('Map')}>Map setup</button>
         </nav>
         <div className="directions">{([['Forward',.12,0],['Left',0,.55],['Reverse',-.1,0],['Right',0,-.55]] as const).map(([text,linear,angular])=><button key={text}
-          disabled={!connected||!state?.simulated||state.mode==='autonomous'}
+          disabled={!connected||!state?.simulated||state.mode!=='remote'}
           onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);hold(linear,angular);}}
           onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
           onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular);}}}
@@ -476,11 +422,12 @@ function App() {
           <dt>Floor</dt><dd>{state?.floor??'Unknown'}</dd>
           <dt>Pose</dt><dd>{state?.pose?[state.pose.x,state.pose.y,state.pose.heading].map(n=>n.toFixed(2)).join(' / '):'Unresolved'}</dd>
         </dl></section>
+        {state?.simulated===false&&<VoltageChart connected={connected} load={loadVoltageHistory}/>}
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
       <section className="workspace"><h2>Appearance</h2>
-        <label>Theme <select value={theme??'system'} onChange={event=>setTheme(event.target.value)}>
+        <label>Theme <select value={theme} onChange={event=>setTheme(event.target.value as Theme)}>
           <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
         </select></label>
       </section>
@@ -539,9 +486,66 @@ function App() {
         <p id="transcription-help" className="muted">
           {voice?.cloudAvailable
             ?'OpenAI receives the recorded command after the wake word. Wake-word detection stays local.'
-            :'OpenAI requires an API key on the robot. Local transcription is available offline.'}
+            :'Add an OpenAI API key below to enable cloud transcription on the robot. Local transcription works offline.'}
           {voice?.lastEvent?.source==='fallback'&&' The last command used local fallback.'}
         </p>
+        {voice&&<form className="openai-settings" onSubmit={event=>{
+          event.preventDefault();
+          const form=event.currentTarget;
+          const fields=new FormData(form);
+          const remove=event.nativeEvent instanceof SubmitEvent&&event.nativeEvent.submitter?.id==='remove-openai-key';
+          const apiKey=String(fields.get('apiKey')??'').trim();
+          setVoicePending(true);
+          void run(async()=>{
+            try {
+              setVoice(await api<VoiceSettings>('voice/openai',{
+                model:fields.get('model'),language:fields.get('language'),apiKey:remove?null:apiKey||undefined
+              }));
+              const keyInput=form.elements.namedItem('apiKey');
+              if(keyInput instanceof HTMLInputElement) keyInput.value='';
+              setNotice(remove?'Saved OpenAI key removed':'OpenAI settings saved');
+            } finally {setVoicePending(false);}
+          });
+        }}>
+          <div className="openai-settings-heading">
+            <h3>OpenAI transcription</h3>
+            <details>
+              <summary aria-label="Where to get an OpenAI API key" title="Where to get an OpenAI API key">ⓘ</summary>
+              <p>Sign in to the <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">OpenAI API platform</a>,
+                choose your project, and select <strong>Create new secret key</strong>. Copy the key here and save.
+                The API has separate <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noreferrer">billing settings</a> from ChatGPT.</p>
+            </details>
+          </div>
+          <fieldset disabled={voicePending}>
+            <label>API key
+              <input name="apiKey" type="password" autoComplete="new-password" maxLength={512} spellCheck={false}
+                placeholder={voice.cloudKeySource?'Enter a replacement key':'sk-…'} aria-describedby="openai-key-status"/>
+            </label>
+            <p id="openai-key-status" className="muted">{voice.cloudKeySource==='dashboard'
+              ?'An API key is saved on the robot.' :voice.cloudKeySource==='environment'
+                ?'The robot is using an API key from its service environment.' :'No API key configured.'}</p>
+            <label>Model
+              <select name="model" key={voice.cloudModel} defaultValue={voice.cloudModel}>
+                <option value="whisper-1">Whisper (whisper-1)</option>
+                <option value="gpt-transcribe">GPT Transcribe</option>
+                <option value="gpt-4o-transcribe">GPT-4o Transcribe</option>
+                <option value="gpt-4o-mini-transcribe">GPT-4o Mini Transcribe</option>
+              </select>
+            </label>
+            <label>Transcription language
+              <select name="language" key={voice.cloudLanguage} defaultValue={voice.cloudLanguage}>
+                <option value="match">Match local speech model</option>
+                <option value="auto">Detect automatically</option>
+                <option value="en">English</option>
+                <option value="de">Deutsch</option>
+              </select>
+            </label>
+            <div className="openai-settings-actions">
+              <button>Save OpenAI settings</button>
+              {voice.cloudKeySource==='dashboard'&&<button id="remove-openai-key">Remove saved API key</button>}
+            </div>
+          </fieldset>
+        </form>}
         <label className="setting-row"><span>Listen for wake words</span>
           <input type="checkbox" checked={voice?.enabled??false} disabled={!voice||!voice.available||voicePending} onChange={event=>{
             const enabled=event.target.checked;

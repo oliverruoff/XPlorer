@@ -1,13 +1,13 @@
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import {createReadStream,existsSync} from 'node:fs';
+import {createReadStream,existsSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
+import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {pollHardware,type ImuSample} from './hardware.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
@@ -16,11 +16,12 @@ import {Camera} from './camera.ts';
 import {Robot} from './robot.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
+import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
 
 type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string};
 const pair=z.object({floor:name,id:z.uuid()});
-const drive=z.object({linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7)});
+const drive=z.object({linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),setupFloor:name.optional()});
 const closeEnough=(a:string,b:string)=>{
   const left=Buffer.from(a),right=Buffer.from(b);
   return left.length===right.length&&timingSafeEqual(left,right);
@@ -129,13 +130,24 @@ export async function createApp(options:Options) {
   const listening=()=>robot.store.setting('listenForWakeWord',options.voice===true);
   const voiceLanguage=()=>robot.store.setting<VoiceLanguage>('voiceLanguage','en');
   const transcriptionMode=()=>robot.store.setting<TranscriptionMode>('transcriptionMode','local');
-  const cloudAvailable=()=>!robot.simulated&&options.voice===true&&!!transcriptionKey();
+  const configPath=resolve(robot.store.directory,'openai-transcription.json');
+  const cloudConfigSchema=z.object({
+    model:transcriptionModels,
+    language:transcriptionLanguages,
+    apiKey:z.string().trim().min(1).max(512).regex(/^[!-~]+$/).optional()
+  });
+  let cloudConfig:z.infer<typeof cloudConfigSchema>={model:defaultTranscriptionModel,language:'match'};
+  if(existsSync(configPath)) cloudConfig=cloudConfigSchema.parse(JSON.parse(readFileSync(configPath,'utf8')));
+  const cloudKey=()=>cloudConfig.apiKey??transcriptionKey();
+  const cloudAvailable=()=>!robot.simulated&&options.voice===true&&!!cloudKey();
   const wakeWordsKey=(language:VoiceLanguage)=>language==='en'?'wakeWords':'wakeWordsDe';
   const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
     [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
   const voiceState=()=>({enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
+    cloudModel:cloudConfig.model,cloudLanguage:cloudConfig.language,
+    cloudKeySource:cloudConfig.apiKey?'dashboard' as const:transcriptionKey()?'environment' as const:null,
     words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
     tested:robot.store.setting('wakeTested',false)});
   const publishVoiceState=()=>broadcast('voice-state',voiceState());
@@ -173,7 +185,9 @@ export async function createApp(options:Options) {
         voicePhase='transcribing';
         publishVoiceState();
         try {
-          ({text,source}=await transcribeCommand(result,language,request.signal));
+          const cloudLanguage=cloudConfig.language;
+          ({text,source}=await transcribeCommand(result,cloudLanguage==='match'?language:cloudLanguage==='auto'?undefined:cloudLanguage,
+            request.signal,{key:cloudKey(),model:cloudConfig.model}));
         } finally {cloudRequest=null;}
         if(closing||!listening()||language!==voiceLanguage()) return;
       }
@@ -245,6 +259,10 @@ export async function createApp(options:Options) {
     return reply.code(202).send({accepted:true});
   });
   let volumeUpdate=Promise.resolve();
+  app.get('/api/battery-voltage',()=>{
+    const samples=robot.store.batteryVoltageHistory();
+    return {samples,range:batteryVoltageRange,forecast:forecastVoltage(samples)};
+  });
   app.post('/api/battery-capacity',req=>{
     const {capacityAh}=z.object({capacityAh:z.number().min(.1).max(100).nullable()}).parse(req.body);
     robot.setBatteryCapacity(capacityAh);
@@ -269,9 +287,26 @@ export async function createApp(options:Options) {
   app.post('/api/floors',req=>{robot.store.createFloor(z.object({floor:name}).parse(req.body).floor);return robot.store.floors();});
   app.get('/api/revisions',req=>robot.store.revisions(z.object({floor:name}).parse(req.query).floor));
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
+  app.get('/api/maps',()=>robot.store.mapLibrary());
+  app.post('/api/map/capture',req=>{
+    const {floor}=z.object({floor:name}).parse(req.body);
+    if(robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
+    if(robot.store.revisions(floor).length>0) throw new Error('Unter diesem Namen gibt es bereits eine Karte.');
+    if(!robot.simulated&&!robot.liveScan) throw new Error('Es liegt noch kein LiDAR-Scan vor.');
+    robot.store.createFloor(floor);
+    robot.startSetup(floor);
+    return robot.state();
+  });
   app.post('/api/map/start',req=>{robot.startSetup(z.object({floor:name}).parse(req.body).floor);return robot.state();});
   app.get('/api/lidar',()=>robot.liveScan);
   app.get('/api/map/live',(_,reply)=>robot.setupGrid()??reply.code(404).send({error:'No live map'}));
+  app.post('/api/map/capture/finish',req=>{
+    const {floor,save}=z.object({floor:name,save:z.boolean()}).parse(req.body);
+    if(robot.setupFloor!==floor) throw new Error('Diese Aufnahme läuft nicht mehr.');
+    const map=save?robot.saveSetup():null;
+    if(!save) robot.setMode('remote');
+    return {map,state:robot.state()};
+  });
   app.post('/api/map/save',()=>robot.saveSetup());
   app.post('/api/map/activate',req=>{
     const {floor,id}=pair.parse(req.body);
@@ -360,6 +395,22 @@ export async function createApp(options:Options) {
     if(mode==='openai'&&!cloudAvailable()) throw new Error('OpenAI transcription is not configured on the robot');
     robot.store.set('transcriptionMode',mode);
     if(mode==='local') cloudRequest?.abort();
+    publishVoiceState();
+    return voiceState();
+  });
+  app.post('/api/voice/openai',(req,reply)=>{
+    const update=cloudConfigSchema.extend({apiKey:cloudConfigSchema.shape.apiKey.nullable()}).safeParse(req.body);
+    if(!update.success) return reply.code(400).send({error:'Enter a valid API key and choose a supported model and language.'});
+    const {apiKey,model,language}=update.data;
+    const next={model,language,apiKey:apiKey===null?undefined:apiKey??cloudConfig.apiKey};
+    const tempPath=configPath+'.'+randomUUID();
+    try {
+      writeFileSync(tempPath,JSON.stringify(next),{flag:'wx',mode:0o600,flush:true});
+      renameSync(tempPath,configPath);
+    } finally {rmSync(tempPath,{force:true});}
+    cloudConfig=next;
+    if(!cloudKey()&&transcriptionMode()==='openai') robot.store.set('transcriptionMode','local');
+    cloudRequest?.abort();
     publishVoiceState();
     return voiceState();
   });
@@ -456,7 +507,8 @@ export async function createApp(options:Options) {
     if(canReadVoice(req)) voiceSockets.add(id);
     socket.on('message',(message:Buffer)=>{
       try {
-        const {linear,angular}=drive.parse(JSON.parse(String(message)));
+        const {linear,angular,setupFloor}=drive.parse(JSON.parse(String(message)));
+        if((setupFloor??null)!==robot.setupFloor) return;
         robot.drive(id,linear,angular);
       } catch(error) { send(JSON.stringify({type:'drive-error',data:error instanceof Error?error.message:String(error)})); }
     });

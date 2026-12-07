@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {defaultCompanion,schemas,type Annotation,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {scanMatcher,stationaryGrid} from './scan-map.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
-import {BatteryEstimate,batteryCharge} from './battery.ts';
+import {BatteryEstimate,batteryCharge,voltageSampleInterval} from './battery.ts';
 import {demoGrid,inside,route} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
@@ -27,10 +27,16 @@ export class Robot extends EventEmitter {
   power:PowerSample|null=null;
   batteryCapacityAh:number|null;
   private batteryEstimate=new BatteryEstimate();
+  private lastVoltageSample=0;
 
   updatePower(sample:PowerSample|null) {
     this.power=sample;
-    if(sample) this.batteryEstimate.update(sample);
+    if(!sample) return;
+    this.batteryEstimate.update(sample);
+    if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
+      this.store.recordBatteryVoltage(sample);
+      this.lastVoltageSample=sample.observedAt;
+    }
   }
 
   setBatteryCapacity(capacityAh:number|null) {
@@ -42,6 +48,7 @@ export class Robot extends EventEmitter {
   private locationMap:Revision|null=null;
   private lastMatch=0;
   private lastMotion=0;
+  private setupSimulation:{world:Grid;grid:Grid;pose:Pose;lastScan:number}|null=null;
   private previousMatch:{id:string;pose:Pose}|null=null;
 
   get liveScan() {
@@ -96,7 +103,7 @@ export class Robot extends EventEmitter {
 
   setupGrid() {
     if(this.mode!=='setup') return null;
-    if(this.simulated) return demoGrid();
+    if(this.setupSimulation) return this.setupSimulation.grid;
     const scan=this.liveScan;
     return scan&&Date.now()-this.lastMotion>=1800?stationaryGrid(scan):null;
   }
@@ -125,7 +132,7 @@ export class Robot extends EventEmitter {
       : null;
     const map=this.simulated&&this.revision&&this.pose?this.store.revision(this.revision):this.locationMap;
     const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
-    return {room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
+    return {setupPose:this.setupSimulation?.pose??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:estimate?.remainingMinutes??null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging:this.simulated?this.charging:null,observedAt:this.simulated?Date.now():power?.observedAt??null},
@@ -155,6 +162,7 @@ export class Robot extends EventEmitter {
     this.batteryHelp=false;
     this.activityAfter=performance.now()+60_000;
     this.setupFloor=null;
+    this.setupSimulation=null;
     this.emit('change');
   }
 
@@ -198,11 +206,17 @@ export class Robot extends EventEmitter {
     if(!this.store.floors().some(row=>row.name===floor)) throw new Error('Unknown floor');
     this.setMode('setup');
     this.setupFloor=floor;
+    if(this.simulated) {
+      const world=demoGrid();
+      this.setupSimulation={world,grid:{...world,cells:world.cells.map(()=>-1)},pose:{x:0,y:0,heading:0},lastScan:0};
+      this.scanSimulation();
+    }
     this.emit('change');
   }
 
   saveSetup() {
     if(this.mode!=='setup'||!this.setupFloor) throw new Error('No mapping session');
+    this.scanSimulation();
     const grid=this.setupGrid();
     if(!grid) throw new Error('Hold the robot still and wait for a usable LiDAR scan');
     const draft=this.store.saveDraft(this.setupFloor,grid);
@@ -227,6 +241,15 @@ export class Robot extends EventEmitter {
     if(!this.lease) return;
     if(this.lease.until<=now) { this.lease=null; return; }
     const distance=this.lease.linear*dt, turn=this.lease.angular*dt;
+    const simulation=this.setupSimulation;
+    if(simulation) {
+      const pose=simulation.pose;
+      const next={x:pose.x+distance*Math.cos(pose.heading),y:pose.y+distance*Math.sin(pose.heading),heading:wrap(pose.heading+turn)};
+      const {world}=simulation;
+      if(world.cells[this.simulationCell(world,next.x,next.y)]===0) simulation.pose=next;
+      if(now-simulation.lastScan>=150) this.scanSimulation();
+      return;
+    }
     const pose=this.pose;
     if(pose&&this.revision) {
       const next={x:pose.x+distance*Math.cos(pose.heading),y:pose.y+distance*Math.sin(pose.heading),heading:wrap(pose.heading+turn)};
@@ -234,6 +257,31 @@ export class Robot extends EventEmitter {
       this.pose=next;
       this.record(distance,turn);
     }
+  }
+
+  private simulationCell(grid:Grid,x:number,y:number) {
+    const col=Math.floor((x-grid.origin.x)/grid.resolution);
+    const row=Math.floor((y-grid.origin.y)/grid.resolution);
+    return col>=0&&col<grid.width&&row>=0&&row<grid.height?row*grid.width+col:-1;
+  }
+
+  private scanSimulation() {
+    const simulation=this.setupSimulation;
+    if(!simulation) return;
+    const {world,grid,pose}=simulation;
+    const step=world.resolution/3;
+    const range=Math.hypot(world.width,world.height)*world.resolution;
+    for(let angle=0;angle<360;angle++) {
+      const heading=pose.heading+angle*Math.PI/180;
+      const dx=Math.cos(heading),dy=Math.sin(heading);
+      for(let distance=0;distance<range;distance+=step) {
+        const cell=this.simulationCell(world,pose.x+distance*dx,pose.y+distance*dy);
+        if(cell<0) break;
+        grid.cells[cell]=world.cells[cell];
+        if(world.cells[cell]===100) break;
+      }
+    }
+    simulation.lastScan=performance.now();
   }
 
   private record(distance:number,turn:number) {

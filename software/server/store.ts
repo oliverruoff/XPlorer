@@ -2,6 +2,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {voltageHistoryWindow} from './battery.ts';
+import type {PowerSample} from './hardware.ts';
 import type {Annotation, Grid, Revision, Segment} from './schema.ts';
 
 export class Store {
@@ -17,11 +19,31 @@ export class Store {
       CREATE TABLE IF NOT EXISTS floor(name TEXT PRIMARY KEY, active TEXT);
       CREATE TABLE IF NOT EXISTS revision(id TEXT PRIMARY KEY, floor TEXT NOT NULL REFERENCES floor(name), annotations TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS movement(name TEXT PRIMARY KEY, segments TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS battery_voltage(observedAt INTEGER PRIMARY KEY, voltage REAL NOT NULL, current REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
+  recordBatteryVoltage({observedAt,voltage,current}:PowerSample) {
+    this.db.prepare('INSERT OR IGNORE INTO battery_voltage VALUES (?,?,?)').run(observedAt,voltage,current);
+    this.db.prepare('DELETE FROM battery_voltage WHERE observedAt<?').run(observedAt-voltageHistoryWindow);
+  }
+
+  batteryVoltageHistory(now=Date.now()) {
+    return this.db.prepare('SELECT observedAt, voltage, current FROM battery_voltage WHERE observedAt>=? ORDER BY observedAt')
+      .all(now-voltageHistoryWindow) as PowerSample[];
+  }
+
   floors() { return this.db.prepare('SELECT * FROM floor ORDER BY name').all() as {name:string;active:string|null}[]; }
-  revisions(floor:string) { return this.db.prepare('SELECT id, created FROM revision WHERE floor=? ORDER BY created DESC').all(floor); }
+  revisions(floor:string) { return this.db.prepare('SELECT id, created FROM revision WHERE floor=? ORDER BY created DESC, rowid DESC').all(floor); }
+  mapLibrary() {
+    const rows = this.db.prepare(`
+      SELECT floor.active, (
+        SELECT id FROM revision WHERE revision.floor=floor.name ORDER BY created DESC, rowid DESC LIMIT 1
+      ) AS latest
+      FROM floor ORDER BY floor.name
+    `).all() as {active:string|null;latest:string|null}[];
+    return rows.flatMap(({active,latest})=>latest?[{active,map:this.revision(latest)}]:[]);
+  }
   createFloor(name:string) { this.db.prepare('INSERT OR IGNORE INTO floor(name) VALUES (?)').run(name); }
   saveDraft(floor:string,grid:Grid,annotations:Annotation[]=[]):Revision {
     if (!this.floors().some(row=>row.name===floor)) throw new Error('Unknown floor');
