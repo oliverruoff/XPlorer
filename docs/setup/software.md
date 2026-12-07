@@ -134,6 +134,17 @@ To enable German, extract `vosk-model-small-de-0.15` from the [Vosk model list](
 
 **Speech after wake word** defaults to **Local · Vosk**. To enable the optional OpenAI mode, set `XPLORER_TRANSCRIPTION_API_KEY` (or `OPENAI_API_KEY`) in the private dashboard environment file and restart the service. When selected, the dashboard sends the command recording after the wake tone to OpenAI's `gpt-transcribe` model. On a network error, API error, empty result, or six-second timeout, it uses the local transcript of the same recording. Wake-word detection, **Define by voice**, and manual audio transcription stay local.
 
+On the XPlorer Raspberry Pi 4, Vosk remains the default after a local comparison using six five-second German clips. Two synthesized voices were played through a nearby laptop and recorded with the robot microphone. Every engine received the same 16 kHz mono recordings. Word errors count insertions, deletions, and substitutions while ignoring case and punctuation. Median times measure transcription of a complete clip. In normal use, Vosk processes audio during recording.
+
+| Model | Word errors across 31 reference words | Median per clip |
+|---|---:|---:|
+| Vosk small German 0.15 | 23 | 2.1 s |
+| Whisper Tiny Q5_1 | 30 | 5.4 s |
+| Whisper Base Q5_1 | 24 | 10.4 s |
+| Whisper Base Q5_1, short context and greedy decoding | 24 | 3.7 s |
+
+Both Whisper models reported music on a recording without speech. Vosk returned an empty transcript. On three directly supplied source clips, all models made at most three word errors across 15 reference words. These results reflect a small sample with this microphone and playback setup. Whisper ran in a separate benchmark and is not installed as a dashboard transcription mode.
+
 The Pi passed the Node and Python test suites on Raspberry Pi OS 64-bit. Authenticated MJPEG over the LAN delivered 61 frames in 6 seconds at 640 × 480, about 10 fps and 56 KiB/s. Run `python3 scripts/check-pi-media.py --seconds 10` on the Pi to repeat the MJPEG benchmark. The Pi SDK initialized an ARM64 session without submitting a model request. The USB lavalier recorded 64,000 bytes for a two-second mono 16 kHz sample. In this USB arrangement it is ALSA `plughw:CARD=Device,DEV=0`, and the Jieli playback device is `plughw:CARD=Device_1,DEV=0` at 30% PCM. ALSA accepted the acknowledgement tone on that output. Recheck names when the USB arrangement changes. The English Vosk model and virtual environment started on ARM64. Wake-word and transcription acceptance still needs an utterance at the microphone.
 
 The full ARM64 `xplorer-ros` image built on the Pi. A device-free bench run started the bridge, EKF and SLAM Toolbox together using synthetic calibration and verified the private socket. Nav2 Bringup and AMCL were present. MJPEG delivered 102 frames in 10.1 seconds and 101 frames in 10 seconds on repeat. Individual ROS processes showed roughly 157–200 MiB RSS, including shared pages, and the Pi reported 53.5 °C at the end. The benchmark exercised startup and concurrent streaming with no incoming scans or navigation workload. The benchmark container was stopped afterward. The dashboard remains enabled.
