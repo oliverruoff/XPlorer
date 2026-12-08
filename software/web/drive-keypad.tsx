@@ -104,10 +104,10 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping
           <span aria-hidden="true"/>
         </button>;
       })}
-      {speed&&changeSpeed&&<div className="drive-speed-selector" role="group" aria-label="Drive speed">
-        {driveSpeedOptions.map(option=><button key={option} type="button" aria-pressed={speed===option}
+      {speed&&changeSpeed&&<div className="drive-speed-selector" role="group" aria-label={mapping?'Fahrgeschwindigkeit':'Drive speed'}>
+        {(mapping?(['normal','slow'] as const):driveSpeedOptions).map(option=><button key={option} type="button" aria-pressed={speed===option}
           onClick={()=>{if(option!==speed){release();changeSpeed(option);}}}>
-          {option[0].toUpperCase()+option.slice(1)}
+          {mapping&&option==='slow'?'Langsam':option[0].toUpperCase()+option.slice(1)}
         </button>)}
       </div>}
     </div>

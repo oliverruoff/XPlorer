@@ -51,7 +51,9 @@ class Bridge(Node):
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
         self.power = self.create_publisher(Float32MultiArray, 'power', qos_profile_sensor_data)
         self.lidar = self.open_serial('XPLORER_LIDAR', 230400)
-        self.esp = self.open_serial('XPLORER_ESP', 115200)
+        self.esp = None
+        self.esp_retry_at = 0.
+        self.esp_received_at = -math.inf
         self.decoder = Decoder()
         self.scan_started = None
         self.last_angle = None
@@ -83,10 +85,20 @@ class Bridge(Node):
             except serial.SerialException:
                 self.lidar.close()
                 self.lidar = None
+        if self.esp is None and os.getenv('XPLORER_ESP') and now >= self.esp_retry_at:
+            self.esp_retry_at = now + 1.
+            self.esp = self.open_serial('XPLORER_ESP', 115200)
+            self.esp_received_at = now
+            if self.esp is not None:
+                self.get_logger().info('ESP32 serial port opened; waiting for telemetry')
         if self.esp:
             try:
+                if now - self.esp_received_at > 1.5:
+                    raise serial.SerialException('no valid ESP32 telemetry for 1.5 seconds')
+                if not self.drive_ready():
+                    self.drive_command = (0, 0, 0.)
                 left, right, expires = self.drive_command
-                active = (left or right) and now < expires and self.drive_ready()
+                active = (left or right) and now < expires
                 left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
                 self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
@@ -99,9 +111,23 @@ class Bridge(Node):
                         self.serial_line.append(byte)
                     else:
                         self.discard_line = True
-            except serial.SerialException:
-                self.esp.close()
+            except OSError as error:
+                self.get_logger().warning(f'ESP32 serial connection lost: {error}; retrying')
+                self.drive_command = (0, 0, 0.)
+                self.drive_telemetry_at = -math.inf
+                self.drive_balance = DriveBalance()
+                self.latest_wheels = None
+                self.serial_line.clear()
+                self.discard_line = False
+                # Keep the odometry pose for SLAM, but do not integrate ticks across the gap.
+                self.preview.last = self.controller_clock = None
+                self.wheel_segment = uuid4().hex
+                try:
+                    self.esp.close()
+                except OSError as close_error:
+                    self.get_logger().warning(f'Could not close ESP32 serial port cleanly: {close_error}')
                 self.esp = None
+                self.esp_retry_at = now + 1.
 
     def lidar_sample(self, angle, distance, intensity, now):
         if self.last_angle is not None and self.last_angle > 300 and angle < 60:
@@ -151,7 +177,8 @@ class Bridge(Node):
         except (ValueError, UnicodeError):
             return
         stamp = self.get_clock().now().to_msg()
-        self.drive_telemetry_at = time.monotonic() if protocol == '2' and len(motor_duty) == 2 else -math.inf
+        self.esp_received_at = time.monotonic()
+        self.drive_telemetry_at = self.esp_received_at if protocol == '2' and len(motor_duty) == 2 else -math.inf
         msg = JointState()
         msg.header.stamp = stamp
         msg.name = ['left_encoder_ticks', 'right_encoder_ticks']

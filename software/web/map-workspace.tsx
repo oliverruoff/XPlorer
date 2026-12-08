@@ -4,8 +4,17 @@ import {inside,route} from '../server/planning.ts';
 import type {Robot} from '../server/robot.ts';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
+import type {DriveSpeed} from '../drive-speed.ts';
 
-type State=ReturnType<Robot['state']>&{mappingReady?:boolean};
+type State=ReturnType<Robot['state']>&{mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean};
+const mappingComponents={
+  slam:{label:'SLAM',hint:'Prüfe, ob der ROS-Container mit dem Mapping-Launch und SLAM Toolbox läuft.'},
+  lidar:{label:'LiDAR',hint:'Prüfe Stromversorgung und USB-Kabel des LiDAR. Für die Aufnahme braucht SLAM gefilterte Scans.'},
+  encoders:{label:'Kalibrierte Radencoder',hint:'Prüfe die Encoderstecker am ESP32 und die Radkalibrierung in der ROS-Konfiguration (XPLORER_WHEEL_CALIBRATION).'},
+  motor:{label:'Motorcontroller',hint:'Prüfe die Stromversorgung des Motorcontrollers und die USB-Verbindung zum ESP32.'},
+} as const;
+type MappingCheck=keyof typeof mappingComponents;
+const mappingCheckNames=Object.keys(mappingComponents) as MappingCheck[];
 type LibraryEntry={active:string|null;map:Revision};
 type Editor={base:Revision;entries:Annotation[];step:number;creating:boolean};
 type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
@@ -22,10 +31,11 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
   return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null};
 }
 
-export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving}:{
+export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed}:{
   api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;
   theme:string|null;visible:boolean;onState:(state:State)=>void;driveAuthorized:boolean;
   startDriving:(linear:number,angular:number)=>void;stopDriving:()=>void;
+  speed:DriveSpeed;changeSpeed:(speed:DriveSpeed)=>void;
 }) {
   const [library,setLibrary]=useState<LibraryEntry[]>([]);
   const [loaded,setLoaded]=useState(false);
@@ -44,10 +54,11 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [error,setError]=useState('');
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
+  const [checkedComponent,setCheckedComponent]=useState<MappingCheck|null>(null);
   const lock=useRef(false);
   const captureFloor=state.setupFloor;
   const captureOpen=setup||Boolean(captureFloor);
-  const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized);
+  const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
   const step=editor?.step??0;
@@ -194,7 +205,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     <header className="map-header">
       <div><h1 id="maps-title">Karten</h1><p>Etagen erfassen, Räume einzeichnen und Wege prüfen.</p></div>
       <button className="map-primary" disabled={captureOpen||Boolean(editor)||busy||!loaded} onClick={()=>{
-        setSetup(true);setFloorName('');setTesting(false);setError('');setStatus('');
+        setSetup(true);setFloorName('');setTesting(false);setError('');setStatus('');setCheckedComponent(null);
       }}>+ Neue Karte</button>
     </header>
     <div className="map-layout">
@@ -232,14 +243,16 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
                 <div className="map-empty" role="status">{connected?'Warte auf die erste SLAM-Karte …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
             </section>
-            <section aria-label="Kamera und Fahrsteuerung">
+            <section className="map-capture-drive" aria-label="Kamera und Fahrsteuerung">
               <h3>Live-Kamera</h3>
               {state.simulated?<p>In der Simulation gibt es kein Kamerabild.</p>:
                 cameraFailed?<div className="sensor-placeholder"><p>Kamera nicht verfügbar.</p><button onClick={()=>setCameraFailed(false)}>Kamera erneut verbinden</button></div>:
                   visible&&connected&&<img className="video camera-panel" src="/api/camera" alt="Live-Kamerabild von XPlorer" onError={()=>setCameraFailed(true)}/>}
-              <DriveKeypad mapping simulated={state.simulated}
+              <DriveKeypad mapping simulated={state.simulated} speed={speed} changeSpeed={changeSpeed}
                 enabled={visible&&connected&&!busy&&mappingReady&&(state.simulated||Boolean(grid&&state.setupPose))}
-                status={!connected?'Verbindung unterbrochen':mappingReady?'Warte auf die SLAM-Position …':'Fahrsteuerung oder SLAM nicht verfügbar'}
+                status={!connected?'Verbindung unterbrochen':
+                  state.mappingChecks?.motor===false?'Warte auf den Motorcontroller …':
+                    mappingReady?'Warte auf die SLAM-Position …':'Fahrsteuerung oder SLAM nicht verfügbar'}
                 start={startDriving} stop={stopDriving}/>
             </section>
           </div>
@@ -251,9 +264,39 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               <button type="button" onClick={()=>{setSetup(false);setError('');}} disabled={busy}>Abbrechen</button>
               <button className="map-primary" disabled={busy||!floorName.trim()||!connected||!mappingReady}>LiDAR-Aufnahme starten</button>
             </form>
-            {!state.simulated&&!mappingReady&&<p role="status">{!connected?'Warte auf die Verbindung zum Roboter.':
-              !driveAuthorized?'Die Fahrsteuerung ist nur aus dem freigegebenen lokalen Netz verfügbar.':
-                'Für die Aufnahme müssen SLAM, der LiDAR, kalibrierte Radencoder und der Motorcontroller bereit sein.'}</p>}
+            {!state.simulated&&<>
+              {!connected&&<p role="status">Warte auf die Verbindung zum Roboter.</p>}
+              {connected&&!driveAuthorized&&<p role="status">Die Fahrsteuerung ist nur aus dem freigegebenen lokalen Netz verfügbar.</p>}
+              <ul className="map-checks" aria-label="Voraussetzungen für die Aufnahme">
+                {mappingCheckNames.map(key=>{
+                  const {label,hint}=mappingComponents[key];
+                  const ready=connected&&!state.rosRestarting?state.mappingChecks?.[key]:undefined;
+                  return <li key={key}>
+                    <strong>{label}</strong>
+                    <span className={ready===undefined?undefined:ready?'map-check-ready':'map-check-unready'}>
+                      {ready===undefined?'Unbekannt':ready?'● Bereit':'● Nicht bereit'}
+                    </span>
+                    <button type="button" aria-label={`${label} prüfen`} disabled={busy||!connected} onClick={()=>void run(async()=>{
+                      setCheckedComponent(null);
+                      onState(await api<State>('state'));
+                      setCheckedComponent(key);
+                    })}>Prüfen</button>
+                    {checkedComponent===key&&<small role="status">
+                      {ready===undefined?'Kein aktueller Status verfügbar.':ready?`${label}: Prüfung erfolgreich.`:hint}
+                    </small>}
+                  </li>;
+                })}
+              </ul>
+              <button type="button" className="map-restart" disabled={busy||!connected||state.rosRestarting} onClick={()=>{
+                if(!window.confirm('ROS neu starten? LiDAR, SLAM und Motorcontroller sind kurz nicht verfügbar.')) return;
+                void run(async()=>{
+                  setStatus('');
+                  setCheckedComponent(null);
+                  onState(await api<State>('ros/restart',{}));
+                  setStatus('ROS-Neustart angefordert. Die Bereitschaft wird automatisch aktualisiert.');
+                });
+              }}>{state.rosRestarting?'ROS wird neu gestartet …':'ROS neu starten'}</button>
+            </>}
           </>}
         </div>:map?<div className="map-content">
           <div className="map-title">

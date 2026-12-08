@@ -133,6 +133,8 @@ The hardware dashboard runs at http://xplorer.local:8080 through the repository'
 
 Anyone with access to the hardware dashboard can reboot or shut down the Pi from the power menu. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown.
 
+The map setup can also request a restart of the Docker container named `xplorer-ros`. With the same tmpfiles configuration installed, copy `deploy/xplorer-ros-restart.path` and `deploy/xplorer-ros-restart.service` into `/etc/systemd/system/`, run `sudo systemctl daemon-reload`, then `sudo systemctl enable --now xplorer-ros-restart.path`.
+
 Read the generated dashboard token on the Pi with `sed -n 's/^XPLORER_TOKEN=//p' ~/.config/xplorer/web.env`. The same private environment file controls camera, voice and provider configuration. For a fresh deployment with the same paths, prepare the application and its production dependencies under `/home/xplorer/xplorer-software` and install the ARM64 Node distribution at the path in the unit. Create `~/.config/xplorer/web.env` with mode 0600 and set `XPLORER_BACKEND=hardware`, `XPLORER_HOST=0.0.0.0`, `XPLORER_CAMERA=1` and `XPLORER_DATA=/home/xplorer/xplorer-software/data-hardware`, alongside a generated token. Then install and enable the unit.
 
 ```sh

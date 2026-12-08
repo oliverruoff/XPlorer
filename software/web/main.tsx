@@ -92,6 +92,8 @@ function App() {
   const [driveAuthorized,setDriveAuthorized]=useState(false);
   const [driveSpeed,setDriveSpeed]=useState<DriveSpeed>(defaultDriveSpeed);
   const currentDriveSpeed=useRef<DriveSpeed>(defaultDriveSpeed);
+  const [mappingSpeed,setMappingSpeed]=useState<DriveSpeed>('slow');
+  const currentMappingSpeed=useRef<DriveSpeed>('slow');
   const [systemPower,setSystemPower]=useState(false);
   const [powerPending,setPowerPending]=useState(false);
   const [notice,setNoticeState]=useState({text:'',error:false});
@@ -223,7 +225,7 @@ function App() {
   },[speakerDraft]);
   const send=useCallback((linear:number,angular:number,setupFloor?:string)=>{
     if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({
-      linear,angular,setupFloor,speed:currentDriveSpeed.current
+      linear,angular,setupFloor,speed:setupFloor?currentMappingSpeed.current:currentDriveSpeed.current
     }));
   },[]);
   const repeatFloor=useRef<string|undefined>(undefined);
@@ -430,7 +432,8 @@ function App() {
         </section>
       </div></div>}
       <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
-        driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release}/>}</div>
+         driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release}
+         speed={mappingSpeed} changeSpeed={speed=>{currentMappingSpeed.current=speed;setMappingSpeed(speed);}}/>}</div>
       {view==='Drive'&&<section><h2>Drive</h2>{state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>

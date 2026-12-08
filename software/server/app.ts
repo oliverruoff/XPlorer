@@ -26,7 +26,7 @@ type Options={directory:string;token:string;simulated:boolean;provider:string;ca
 const pair=z.object({floor:name,id:z.uuid()});
 const drive=z.object({
   linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),
-  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).default(defaultDriveSpeed)
+  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional()
 });
 const closeEnough=(a:string,b:string)=>{
   const left=Buffer.from(a),right=Buffer.from(b);
@@ -45,7 +45,15 @@ export async function createApp(options:Options) {
   let slamReady=false;
   let mappingSession:string|null=null;
   let mappingBusy=false;
-  const mappingReady=()=>Boolean(slamReady&&driveReady&&robot.liveScan&&wheels?.pose?.calibrated&&Date.now()-wheels.observedAt<1500);
+  const mappingChecks=()=>({
+    slam:slamReady,
+    lidar:Boolean(robot.liveScan),
+    encoders:Boolean(wheels?.pose?.calibrated&&Date.now()-wheels.observedAt<1500),
+    motor:driveReady,
+  });
+  const mappingReady=()=>Object.values(mappingChecks()).every(Boolean);
+  const rosRestartRequest='/run/xplorer-power/ros-restart';
+  const rosRestarting=()=>Boolean(!options.simulated&&options.rosSocket&&existsSync(rosRestartRequest));
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   let drivePending=false,wasDriving=false;
   let imuObservedAt=0;
@@ -289,10 +297,35 @@ export async function createApp(options:Options) {
     sessions.add(id);
     return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
-  const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,driveReady,mappingReady:mappingReady(),
-    imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
-    wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null});
+  const dashboardState=()=>{
+    const checks=mappingChecks();
+    return {...robot.state(),piTerminal:options.piTerminal===true,driveReady,
+      mappingChecks:checks,mappingReady:Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
+      imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
+      wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
+  };
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
+  app.post('/api/ros/restart',(req,reply)=>{
+    const {host,origin}=req.headers;
+    if(options.simulated||!options.rosSocket||!host||
+      (origin!==`http://${host}`&&origin!==`https://${host}`)) {
+      return reply.code(403).send({error:'ROS-Neustart ist für diese Anfrage nicht verfügbar.'});
+    }
+    if(mappingBusy||robot.setupFloor||(manualLease&&manualLease.until>performance.now())) {
+      return reply.code(409).send({error:'Beende zuerst die Aufnahme oder Fahrsteuerung.'});
+    }
+    try {
+      writeFileSync(rosRestartRequest,'',{flag:'wx'});
+    } catch(error) {
+      if((error as NodeJS.ErrnoException).code==='EEXIST') {
+        return reply.code(409).send({error:'Ein ROS-Neustart läuft bereits.'});
+      }
+      req.log.error(error);
+      return reply.code(503).send({error:'ROS-Neustart konnte auf dem Pi nicht angefordert werden.'});
+    }
+    manualLease=null;
+    return reply.code(202).send(dashboardState());
+  });
   app.post('/api/system-power',async(req,reply)=>{
     const origin=req.headers.origin;
     const host=req.headers.host;
@@ -337,6 +370,7 @@ export async function createApp(options:Options) {
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
   app.get('/api/maps',()=>robot.store.mapLibrary());
   async function startMapping(floor:string) {
+    if(rosRestarting()) throw new Error('Warte, bis der ROS-Neustart abgeschlossen ist.');
     if(mappingBusy||robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
     if(!options.simulated&&(!options.rosSocket||!mappingReady())) {
       throw new Error('SLAM benötigt kalibrierte Radencoder, Live-LiDAR und einen erreichbaren Motorcontroller.');
@@ -615,13 +649,14 @@ export async function createApp(options:Options) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
-          if(mappingBusy||(setupFloor??null)!==robot.setupFloor) return;
+          if(mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
           if(manualLease&&manualLease.until>now&&manualLease.id!==id) throw new Error('Another controller is driving');
           const speeds=[linear-angular*.0865,linear+angular*.0865];
-          const {maxDuty,pivotDuty}=driveSpeeds[setupFloor?'slow':speed];
+          const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
+          const {maxDuty,pivotDuty}=driveSpeeds[profile];
           const scale=maxDuty/Math.max(.12,...speeds.map(Math.abs));
           // A stationary pivot needs more PWM to overcome motor breakaway.
           const minimumDuty=linear===0?(setupFloor?driveSpeeds.fast.pivotDuty:pivotDuty):32;
