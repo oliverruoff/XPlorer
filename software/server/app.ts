@@ -19,7 +19,7 @@ import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Robot} from './robot.ts';
 import {driveRoute} from './navigation.ts';
-import {annotation,companionSettings,defaultCompanion,name,schemas,type ToolName} from './schema.ts';
+import {annotation,companionSettings,defaultCompanion,name,schemas,type Revision,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
@@ -418,7 +418,7 @@ export async function createApp(options:Options) {
   app.get('/api/revisions',req=>robot.store.revisions(z.object({floor:name}).parse(req.query).floor));
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
   app.get('/api/maps',()=>robot.store.mapLibrary());
-  async function startMapping(floor:string) {
+  async function startMapping(floor:string,base?:Revision) {
     if(rosRestarting()) throw new Error('Warte, bis der ROS-Neustart abgeschlossen ist.');
     if(mappingBusy||robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
     if(!options.simulated&&(!options.rosSocket||!mappingReady())) {
@@ -427,11 +427,13 @@ export async function createApp(options:Options) {
     mappingBusy=true;
     manualLease=null;
     try {
+      const extension=base?{base,start:await robot.locateForExtension(base)}:undefined;
+      if(rosRestarting()||(!options.simulated&&!mappingReady())) throw new Error('LiDAR, SLAM oder Fahrsteuerung sind nicht mehr bereit.');
       if(!options.simulated&&options.rosSocket) {
         mappingSession=randomUUID();
         await mappingRequest(options.rosSocket,'/mapping/start',mappingSession);
       }
-      robot.startSetup(floor);
+      robot.startSetup(floor,extension);
       return dashboardState();
     } finally {
       mappingBusy=false;
@@ -478,6 +480,11 @@ export async function createApp(options:Options) {
     if(robot.store.revisions(floor).length>0) throw new Error('Unter diesem Namen gibt es bereits eine Karte.');
     robot.store.createFloor(floor);
     return startMapping(floor);
+  });
+  app.post('/api/map/extend',req=>{
+    const {id}=z.object({id:z.uuid()}).parse(req.body);
+    const base=robot.store.revision(id);
+    return startMapping(base.floor,base);
   });
   app.post('/api/map/start',req=>startMapping(z.object({floor:name}).parse(req.body).floor));
   app.get('/api/lidar',()=>robot.liveScan);

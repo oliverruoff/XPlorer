@@ -42,6 +42,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [loaded,setLoaded]=useState(false);
   const [selected,setSelected]=useState<Revision|null>(null);
   const [setup,setSetup]=useState(false);
+  const [extend,setExtend]=useState(false);
+  const [locating,setLocating]=useState(false);
   const [floorName,setFloorName]=useState('');
   const [grid,setGrid]=useState<Grid|null>(null);
   const [cameraFailed,setCameraFailed]=useState(false);
@@ -65,6 +67,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const lock=useRef(false);
   const captureFloor=state.setupFloor;
   const captureOpen=setup||Boolean(captureFloor);
+  const extending=captureFloor?Boolean(state.setupBase):extend;
   const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
@@ -136,9 +139,11 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
       const result=await api<{map:Revision|null;state:State}>('map/capture/finish',{floor:captureFloor,save});
       onState(result.state);
       setSetup(false);
+      setExtend(false);
       if(result.map) {
         select(result.map);
-        beginEdit(result.map,true);
+        if(extending) setStatus('LiDAR-Messungen als neue Kartenversion gespeichert. Du kannst sie unter „Versionen und Roboter“ aktivieren.');
+        else beginEdit(result.map,true);
         await load();
       }
     });
@@ -222,7 +227,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     <header className="map-header">
       <div><h1 id="maps-title">Karten</h1><p>Etagen erfassen, Räume einzeichnen und Wege prüfen.</p></div>
       <button className="map-primary" disabled={captureOpen||Boolean(editor)||busy||!loaded} onClick={()=>{
-        setSetup(true);setFloorName('');setTesting(false);setError('');setStatus('');setCheckedComponent(null);
+        setSetup(true);setExtend(false);setFloorName('');setTesting(false);setError('');setStatus('');setCheckedComponent(null);
       }}>+ Neue Karte</button>
     </header>
     <div className="map-layout">
@@ -241,19 +246,21 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
       </aside>
 
       <div className="map-work">
-        {(captureOpen||editor?.creating)&&<ol className="map-steps" aria-label="Kartenassistent">
+        {((captureOpen&&!extending)||editor?.creating)&&<ol className="map-steps" aria-label="Kartenassistent">
           {steps.map((label,index)=><li key={label} aria-current={index===step?'step':undefined} className={index<step?'map-step-done':undefined}>
             <span>{index<step?'✓':index+1}</span><div>{label}{(index===2||index===3)&&<small>Optional</small>}</div>
           </li>)}
         </ol>}
         {captureOpen?<div className="map-content">
-          <h2>{captureFloor??'Neue Karte erstellen'}</h2>
-          <ul className="map-instructions">
+           <h2>{extending?`${captureFloor??selected?.floor} · LiDAR-Messungen hinzufügen`:captureFloor??'Neue Karte erstellen'}</h2>
+           {extending?<p className="map-instructions">{captureFloor?
+             'Fahre langsam in die noch unbekannten Bereiche. Vorhandene Rasterzellen und Markierungen bleiben erhalten.':
+             'Stelle den Roboter in einen bereits erfassten Bereich. Er bestimmt seine Position und Blickrichtung per LiDAR. Lass ihn stehen, bis die Live-Karte erscheint.'}</p>:<ul className="map-instructions">
             <li>Stelle XPlorer auf eine ebene Fläche, öffne die Türen der Etage und starte die Aufnahme.</li>
             <li>Fahre langsam mit WASD, den Pfeiltasten oder den eingeblendeten Tasten durch alle erreichbaren Räume und Flure. Beim Loslassen hält der Roboter an.</li>
             <li>Beobachte das Kamerabild und die Live-Karte. Fahre in noch nicht erfasste Bereiche und kehre möglichst zum Startpunkt zurück, damit SLAM die Runde abgleichen kann.</li>
             <li>Halte an und prüfe die Abdeckung. Wähle dann „Aufnahme übernehmen“, um Räume, No-Go-Zonen und interessante Orte zu planen.</li>
-          </ul>
+           </ul>}
           {captureFloor?<><div className="map-capture-live">
             <section aria-label="Live-Karte">
               <h3>Live-Karte</h3>
@@ -276,11 +283,20 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             <div className="map-actions"><button disabled={busy||!connected} onClick={()=>completeCapture(false)}>Aufnahme verwerfen</button>
               <button className="map-primary" disabled={busy||!grid||!connected} onClick={()=>completeCapture(true)}>Aufnahme übernehmen</button></div>
           </>:<>
-            <form onSubmit={event=>{event.preventDefault();void run(async()=>onState(await api<State>('map/capture',{floor:floorName})));}}>
-              <label>Etagenname<input placeholder="z. B. Erdgeschoss" value={floorName} onChange={event=>setFloorName(event.target.value)} maxLength={80} required autoFocus/></label>
-              <button type="button" onClick={()=>{setSetup(false);setError('');}} disabled={busy}>Abbrechen</button>
-              <button className="map-primary" disabled={busy||!floorName.trim()||!connected||!mappingReady}>LiDAR-Aufnahme starten</button>
-            </form>
+             <form onSubmit={event=>{event.preventDefault();void run(async()=>{
+               if(extending&&selected) {
+                 setLocating(true);
+                 try {onState(await api<State>('map/extend',{id:selected.id}));}
+                 finally {setLocating(false);}
+               } else if(!extending) onState(await api<State>('map/capture',{floor:floorName}));
+             });}}>
+               {!extending&&<label>Etagenname<input placeholder="z. B. Erdgeschoss" value={floorName} onChange={event=>setFloorName(event.target.value)} maxLength={80} required autoFocus/></label>}
+               <button type="button" onClick={()=>{setSetup(false);setExtend(false);setError('');}} disabled={busy}>Abbrechen</button>
+               <button className="map-primary" disabled={busy||!(extending?selected:floorName.trim())||!connected||!mappingReady}>
+                 {extending?'Automatisch lokalisieren und aufnehmen':'LiDAR-Aufnahme starten'}
+               </button>
+             </form>
+             {locating&&<p role="status">Der Roboter sucht seine Position auf der Karte …</p>}
             {!state.simulated&&<>
               {!connected&&<p role="status">Warte auf die Verbindung zum Roboter.</p>}
               {connected&&!driveAuthorized&&<p role="status">Die Fahrsteuerung ist nur aus dem freigegebenen lokalen Netz verfügbar.</p>}
@@ -318,7 +334,11 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
         </div>:map?<div className="map-content">
           <div className="map-title">
             <div><h2>{map.floor}</h2><p>{editor?(step===5?'Raster bearbeiten':editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===active?'Aktive Version':'Gespeicherte Karte'}</p></div>
-            {!editor&&<div className="map-actions">
+             {!editor&&<div className="map-actions">
+               <button disabled={busy} onClick={()=>{
+                 setSetup(true);setExtend(true);
+                 setTesting(false);resetRoute();setError('');setStatus('');setCheckedComponent(null);
+               }}>LiDAR-Messungen hinzufügen</button>
               <button aria-pressed={testing} onClick={()=>{setTesting(!testing);resetRoute();setError('');}}>Testnavigation</button>
               <button className="map-primary" disabled={busy} onClick={()=>beginEdit(map,false)}>Bearbeiten</button>
             </div>}

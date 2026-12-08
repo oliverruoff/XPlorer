@@ -4,6 +4,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
+import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
@@ -13,12 +14,14 @@ import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 type Job = {id:string;action:string;status:'running'|'paused'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number;
   route?:{revision:string;points:Pose[]}};
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
+const sameLocation=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y)<=.35&&Math.cos(a.heading-b.heading)>=.95;
 
 export class Robot extends EventEmitter {
   mode:Mode='remote';
   provider=false;
   floor:string|null=null;
   setupFloor:string|null=null;
+  private setupExtension:{base:Revision;start:Pose;reference:Pose|null}|null=null;
   revision:string|null=null;
   private mapUpdates=0;
   pose:Pose|null=null;
@@ -147,9 +150,7 @@ export class Robot extends EventEmitter {
     const expected=best&&(!matches[1]||best.score-matches[1].score>=.09)?best:null;
     const previous=this.previousMatch;
     this.previousMatch=expected;
-    if(!expected||!previous||expected.id!==previous.id||
-      Math.hypot(expected.pose.x-previous.pose.x,expected.pose.y-previous.pose.y)>.35||
-      Math.cos(expected.pose.heading-previous.pose.heading)<.95) {
+    if(!expected||!previous||expected.id!==previous.id||!sameLocation(expected.pose,previous.pose)) {
       this.pose=null;
       return false;
     }
@@ -160,10 +161,54 @@ export class Robot extends EventEmitter {
     return true;
   }
 
-  setupGrid() {
+  async locateForExtension(base:Revision):Promise<Pose> {
+    const error='Keine eindeutige Position auf dieser Karte gefunden. Stelle den Roboter in einen bereits erfassten Bereich und versuche es erneut.';
+    if(this.simulated) {
+      const start=(this.floor===base.floor&&this.pose)||{x:0,y:0,heading:0};
+      if(mapCell(base.grid,start)===0) return start;
+      throw new Error(error);
+    }
+    this.stop('LiDAR-Lokalisierung');
+    const match=scanMatcher(base.grid);
+    const deadline=performance.now()+8000;
+    let observedAt=Date.now();
+    let previous:Pose|null=null;
+    let lastMotion=this.lastMotion;
+    while(performance.now()<deadline) {
+      const scan=this.liveScan;
+      if(this.lastMotion!==lastMotion) {
+        previous=null;
+        lastMotion=this.lastMotion;
+      }
+      if(scan&&scan.observedAt>observedAt&&Date.now()-lastMotion>=1800&&!this.navigating) {
+        observedAt=scan.observedAt;
+        const current=match(scan)?.pose??null;
+        if(current&&previous&&sameLocation(previous,current)) return current;
+        previous=current;
+      }
+      await delay(150);
+    }
+    throw new Error(error);
+  }
+
+  private setupMeasurement() {
     if(this.mode!=='setup') return null;
     if(this.setupSimulation) return this.setupSimulation.grid;
     return this.setupSlam?.grid??null;
+  }
+  private setupAlignment() {
+    const extension=this.setupExtension;
+    const reference=extension?.reference??this.setupSlam?.pose;
+    if(!extension||!reference) return null;
+    extension.reference=reference;
+    return mapAlignment(extension.start,reference);
+  }
+
+  setupGrid() {
+    const measurement=this.setupMeasurement();
+    if(!measurement||!this.setupExtension) return measurement;
+    const alignment=this.setupAlignment();
+    return alignment?extendGrid(this.setupExtension.base.grid,measurement,alignment).grid:null;
   }
   readonly jobs=new Map<string,Job>();
   readonly moves:Segment[]=[];
@@ -194,7 +239,10 @@ export class Robot extends EventEmitter {
       : null;
     const map=this.simulated&&this.revision&&this.pose?this.store.revision(this.revision):this.locationMap;
     const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
-    return {setupPose:this.setupSimulation?.pose??this.setupSlam?.pose??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
+    let setupPose=this.setupSimulation?.pose??this.setupSlam?.pose??null;
+    const alignment=this.setupAlignment();
+    if(setupPose&&alignment) setupPose={...alignment.toMap(setupPose.x,setupPose.y),heading:wrap(setupPose.heading+alignment.angle)};
+    return {setupPose,setupBase:this.setupExtension?.base.id??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
@@ -226,6 +274,7 @@ export class Robot extends EventEmitter {
     this.batteryHelp=false;
     this.activityAfter=performance.now()+60_000;
     this.setupFloor=null;
+    this.setupExtension=null;
     this.setupSimulation=null;
     this.setupSlam=null;
     this.emit('change');
@@ -272,14 +321,15 @@ export class Robot extends EventEmitter {
     this.pose=null;
   }
 
-  startSetup(floor:string) {
+  startSetup(floor:string,extension?:{base:Revision;start:Pose}) {
     if(!this.simulated&&!this.liveScan) throw new Error('Map capture unavailable: a live LiDAR scan is required');
     if(!this.store.floors().some(row=>row.name===floor)) throw new Error('Unknown floor');
     this.setMode('setup');
     this.setupFloor=floor;
+    this.setupExtension=extension?{...extension,reference:this.simulated?extension.start:null}:null;
     if(this.simulated) {
       const world=demoGrid();
-      this.setupSimulation={world,grid:{...world,cells:world.cells.map(()=>-1)},pose:{x:0,y:0,heading:0},lastScan:0};
+      this.setupSimulation={world,grid:{...world,cells:world.cells.map(()=>-1)},pose:extension?{...extension.start}:{x:0,y:0,heading:0},lastScan:0};
       this.scanSimulation();
     }
     this.emit('change');
@@ -288,9 +338,19 @@ export class Robot extends EventEmitter {
   saveSetup() {
     if(this.mode!=='setup'||!this.setupFloor) throw new Error('No mapping session');
     this.scanSimulation();
-    const grid=this.setupGrid();
+    const grid=this.setupMeasurement();
     if(!grid) throw new Error('Warte, bis eine SLAM-Karte verfügbar ist.');
-    const draft=this.store.saveDraft(this.setupFloor,grid);
+    const extension=this.setupExtension;
+    let draft;
+    if(extension) {
+      const alignment=this.setupAlignment();
+      if(!alignment) throw new Error('Warte, bis die SLAM-Startposition verfügbar ist.');
+      const merged=extendGrid(extension.base.grid,grid,alignment);
+      if(!merged.added) throw new Error('Die Aufnahme enthält noch keine Messungen in unbekannten Bereichen.');
+      draft=this.store.saveDraft(this.setupFloor,merged.grid,extension.base.annotations);
+    } else {
+      draft=this.store.saveDraft(this.setupFloor,grid);
+    }
     this.setMode('remote');
     return draft;
   }
