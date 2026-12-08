@@ -8,6 +8,7 @@ import socket
 import stat
 from threading import Thread
 from uuid import UUID
+from drive_balance import MAX_DUTY
 
 
 def serve(path, snapshot, manual_drive=None, mapping=None):
@@ -51,7 +52,7 @@ def serve(path, snapshot, manual_drive=None, mapping=None):
                 if not 3 <= size <= 9:
                     raise ValueError()
                 left, right = map(int, self.rfile.read(size).split())
-                if max(abs(left), abs(right)) > 150:
+                if max(abs(left), abs(right)) > MAX_DUTY:
                     raise ValueError()
             except ValueError:
                 self.send_error(400)

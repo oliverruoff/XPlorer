@@ -130,6 +130,10 @@ export async function createApp(options:Options) {
           navigationDuty=[left,right];
         },
         pose:pose=>{robot.pose=pose;},
+        route:points=>{
+          if(robot.job) robot.job.route={revision:map.id,points};
+          robot.emit('change');
+        },
         waitForResume:()=>robot.waitForNavigation(signal)
       },alignAtGoal);
     } finally {
@@ -492,8 +496,15 @@ export async function createApp(options:Options) {
     return robot.state();
   });
   app.post('/api/map/edit',req=>{
-    const {id,annotations}=z.object({id:z.uuid(),annotations:z.array(annotation).max(500)}).parse(req.body);
-    return robot.store.annotate(id,annotations);
+    const {id,annotations,changes}=z.object({id:z.uuid(),annotations:z.array(annotation).max(500),
+      changes:z.array(z.tuple([z.number().int().nonnegative(),z.union([z.literal(-1),z.literal(0),z.literal(100)])])).max(50_000).optional()}).parse(req.body);
+    const base=robot.store.revision(id);
+    const cells=[...base.grid.cells];
+    for(const [index,value] of changes??[]) {
+      if(index>=cells.length) throw new Error('Rasterzelle liegt außerhalb der Karte');
+      cells[index]=value;
+    }
+    return robot.editMap(base,{...base.grid,cells},annotations);
   });
   app.post('/api/map/proposal',req=>{
     const {id,approve}=z.object({id:z.uuid(),approve:z.boolean()}).parse(req.body);

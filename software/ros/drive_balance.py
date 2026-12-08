@@ -1,11 +1,13 @@
 """Regulate both wheel speeds during straight manual drive."""
 from odometry import counter_delta
 
+MAX_DUTY = 180
+
 
 class DriveBalance:
     # Nominal drive command: average encoder ticks per second and initial PWM
     # estimated from the loaded forward trials on the installed motors.
-    PROFILES = {90: (1050, (110, 75)), 120: (1700, (136, 94)), 150: (1950, (147, 111))}
+    PROFILES = {108: (1260, (132, 90)), 144: (2040, (163, 113)), 180: (2340, (176, 133))}
 
     def __init__(self):
         self.command = None
@@ -68,7 +70,7 @@ class DriveBalance:
             error = setpoint - speed
             correction = max(-30., min(30., self.integral[index] + .10 * error * elapsed))
             duty = initial[index] + .025 * error + correction
-            bounded = max(45, min(150, duty))
+            bounded = max(54, min(MAX_DUTY, duty))
             if (duty - bounded) * error <= 0:
                 self.integral[index] = correction
             duties.append(round(bounded))

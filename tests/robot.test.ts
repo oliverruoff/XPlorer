@@ -11,11 +11,11 @@ import {driveRoute,scanObstruction} from '../software/server/navigation.ts';
 const token='local-testing-token';
 
 test('manual steering counter-rotates both wheels and keeps loaded duties during curves',()=>{
-  assert.deepEqual(manualWheelDuty(0,.55,'slow'),[-110,110]);
-  assert.deepEqual(manualWheelDuty(0,-.55,'slow'),[110,-110]);
-  assert.deepEqual(manualWheelDuty(.12,0,'slow'),[90,90]);
-  assert.deepEqual(manualWheelDuty(.12,.55,'slow'),[97,93]);
-  assert.deepEqual(manualWheelDuty(-.1,.55,'slow'),[-136,-66]);
+  assert.deepEqual(manualWheelDuty(0,.55,'slow'),[-132,132]);
+  assert.deepEqual(manualWheelDuty(0,-.55,'slow'),[132,-132]);
+  assert.deepEqual(manualWheelDuty(.12,0,'slow'),[108,108]);
+  assert.deepEqual(manualWheelDuty(.12,.55,'slow'),[116,112]);
+  assert.deepEqual(manualWheelDuty(-.1,.55,'slow'),[-164,-79]);
   assert.deepEqual(manualWheelDuty(0,0,'slow'),[0,0]);
 });
 
@@ -90,7 +90,7 @@ test('a forward stall tries every drive profile without reversing into an obstac
     },
     pose() {}
   },false),/maximaler Leistung; Rückweg nicht sicher frei/);
-  assert.deepEqual([...requested],[90,120,150]);
+  assert.deepEqual([...requested],[108,144,180]);
   assert.equal(finalDuty,0);
 });
 
@@ -116,7 +116,7 @@ test('a forward stall backs up once and retries with the fast profile',async()=>
     pose() {}
   },false);
   assert.ok(furthestBack<=-.15&&furthestBack>=-.20);
-  assert.equal(firstRetryDuty,150);
+  assert.equal(firstRetryDuty,180);
   assert.equal(duty,0);
 });
 

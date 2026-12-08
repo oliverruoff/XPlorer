@@ -5,6 +5,7 @@ import type {Robot} from '../server/robot.ts';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
+import {paintGrid} from './grid-brush.ts';
 
 type State=ReturnType<Robot['state']>&{mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean};
 const mappingComponents={
@@ -16,7 +17,7 @@ const mappingComponents={
 type MappingCheck=keyof typeof mappingComponents;
 const mappingCheckNames=Object.keys(mappingComponents) as MappingCheck[];
 type LibraryEntry={active:string|null;map:Revision};
-type Editor={base:Revision;entries:Annotation[];step:number;creating:boolean};
+type Editor={base:Revision;grid:Grid;entries:Annotation[];step:number;creating:boolean};
 type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
 const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen','Interessante Orte','Übersicht'];
 const kinds={room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
@@ -46,6 +47,12 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [cameraFailed,setCameraFailed]=useState(false);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
+  const [brush,setBrush]=useState<-1|0|100>(0);
+  const [brushSize,setBrushSize]=useState(1);
+  const [cellPixels,setCellPixels]=useState(4);
+  const [undo,setUndo]=useState<Grid[]>([]);
+  const [redo,setRedo]=useState<Grid[]>([]);
+  const previousPaint=useRef<MapPoint|null>(null);
   const [testing,setTesting]=useState(false);
   const [start,setStart]=useState<MapPoint|null>(null);
   const [goal,setGoal]=useState<MapPoint|null>(null);
@@ -117,7 +124,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   function beginEdit(base:Revision,creating:boolean) {
     setTesting(false);
     resetRoute();
-    setEditor({base,entries:base.annotations,step:1,creating});
+    setEditor({base,grid:base.grid,entries:base.annotations,step:1,creating});
+    setUndo([]);setRedo([]);
     setDrawing(null);
     setStatus('');
   }
@@ -187,11 +195,20 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   function save() {
     if(!editor) return;
     void run(async()=>{
-      const updated=editor.entries===editor.base.annotations?editor.base:
-        await api<Revision>('map/edit',{id:editor.base.id,annotations:editor.entries});
+      const changes:[number,number][]=[];
+      editor.grid.cells.forEach((value,index)=>{
+        if(value!==editor.base.grid.cells[index]) changes.push([index,value]);
+      });
+      if(changes.length>50_000) throw new Error('Bitte höchstens 50.000 Rasterzellen auf einmal ändern und zwischendurch speichern.');
+      const updated=editor.entries===editor.base.annotations&&!changes.length?editor.base:
+        await api<Revision>('map/edit',{id:editor.base.id,annotations:editor.entries,changes});
       select(updated);
       setEditor(null);
-      setStatus('Karte gespeichert.');
+      onState(await api<State>('state'));
+      const floors=await api<{name:string;active:string|null}[]>('floors');
+      setStatus(floors.find(row=>row.name===updated.floor)?.active===updated.id?
+        'Karte gespeichert und aktive Version aktualisiert. Overview und Navigation verwenden die Änderungen.':
+        'Karte als neue Version gespeichert. Zum Fahren unter „Versionen und Roboter“ aktivieren.');
       setLibrary(current=>current.map(entry=>entry.map.floor===updated.floor?{...entry,map:updated}:entry));
       await load();
     });
@@ -300,7 +317,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </>}
         </div>:map?<div className="map-content">
           <div className="map-title">
-            <div><h2>{map.floor}</h2><p>{editor?(editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===active?'Aktive Version':'Gespeicherte Karte'}</p></div>
+            <div><h2>{map.floor}</h2><p>{editor?(step===5?'Raster bearbeiten':editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===active?'Aktive Version':'Gespeicherte Karte'}</p></div>
             {!editor&&<div className="map-actions">
               <button aria-pressed={testing} onClick={()=>{setTesting(!testing);resetRoute();setError('');}}>Testnavigation</button>
               <button className="map-primary" disabled={busy} onClick={()=>beginEdit(map,false)}>Bearbeiten</button>
@@ -309,13 +326,36 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           {editor&&!editor.creating&&<nav className="map-edit-tabs" aria-label="Kartenbereiche">
             {steps.slice(1).map((label,index)=><button key={label} aria-pressed={step===index+1} disabled={Boolean(drawing)||busy}
               onClick={()=>setEditor({...editor,step:index+1})}>{label}</button>)}
+            <button aria-pressed={step===5} disabled={Boolean(drawing)||busy} onClick={()=>setEditor({...editor,step:5})}>Raster bearbeiten</button>
           </nav>}
           {testing&&<div className="map-instructions">
             <p role="status">{locator}</p><small>Die Route wird auf der gespeicherten Karte berechnet. Der Roboter bleibt stehen.</small>
             <div className="map-actions">{robot&&<button onClick={()=>{resetRoute();setStart(robot);}}>Roboterposition als Start</button>}
               {start&&<button onClick={resetRoute}>Start und Ziel zurücksetzen</button>}</div>
           </div>}
-          {editor&&!drawing&&<div className="map-instructions">
+          {editor&&step===5&&<div className="map-instructions">
+            <p>Male mit gedrückter Maustaste oder dem Finger direkt ins Raster. Eine Zelle entspricht {(editor.grid.resolution*100).toFixed(0)} cm.</p>
+            <p>Nur tatsächlich freie Stellen freigeben – keine Wände oder Treppen übermalen. No-Go-Zonen bleiben bestehen. Bearbeitest du die aktive Version, werden die Änderungen beim Speichern auch für Overview und Navigation übernommen.</p>
+            <div className="map-actions" aria-label="Rasterwerkzeuge">
+              {([['Frei',0],['Belegt',100],['Unbekannt',-1]] as const).map(([label,value])=>
+                <button key={label} disabled={busy} aria-pressed={brush===value} onClick={()=>setBrush(value)}>{label}</button>)}
+              <label>Pinselgröße <select value={brushSize} disabled={busy} onChange={event=>setBrushSize(Number(event.target.value))}>
+                {[1,3,5,9].map(size=><option key={size} value={size}>{size} × {size} Zellen</option>)}
+              </select></label>
+              <label>Zoom <select value={cellPixels} onChange={event=>setCellPixels(Number(event.target.value))}>
+                {[2,4,8,12,20].map(size=><option key={size} value={size}>{size} px / Zelle</option>)}
+              </select></label>
+              <button disabled={busy||!undo.length} onClick={()=>{
+                setRedo(current=>[...current,editor.grid]);
+                setEditor({...editor,grid:undo.at(-1)!});setUndo(undo.slice(0,-1));
+              }}>Rückgängig</button>
+              <button disabled={busy||!redo.length} onClick={()=>{
+                setUndo(current=>[...current,editor.grid]);
+                setEditor({...editor,grid:redo.at(-1)!});setRedo(redo.slice(0,-1));
+              }}>Wiederholen</button>
+            </div>
+          </div>}
+          {editor&&step!==5&&!drawing&&<div className="map-instructions">
             <p>{step===1?'Zeichne für jeden Raum den Umriss und vergib einen Namen. Wähle danach, wo der Roboter ankommen soll, wenn du ihn in diesen Raum schickst.':
               step===2?'Markiere Flächen, die der Pfadplaner meiden soll.':
               step===3?'Markiere wichtige Orte, etwa einen Schreibtisch oder den Eingang.':
@@ -343,20 +383,28 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                   drawing.kind==='keep-out'?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
             </div>
           </div>}
-          <div className="map-board"><MapCanvas grid={map.grid} theme={theme} annotations={entries.filter((_,index)=>index!==drawing?.index)}
+          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas grid={editor?.grid??map.grid} theme={theme} annotations={entries.filter((_,index)=>index!==drawing?.index)}
+            cellPixels={editor&&step===5?cellPixels:undefined}
             marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}
-            onPoint={drawing||testing?putPoint:undefined}/></div>
+            onPoint={drawing||testing?putPoint:undefined}
+            onPaint={editor&&step===5&&!busy?point=>{
+              const from=previousPaint.current??point;
+              previousPaint.current=point;
+              setEditor(current=>current?{...current,grid:paintGrid(current.grid,from,point,brushSize,brush)}:current);
+            }:undefined}
+            onPaintStart={()=>{if(editor) {setUndo(current=>[...current.slice(-29),editor.grid]);setRedo([]);previousPaint.current=null;}}}
+            onPaintEnd={()=>{previousPaint.current=null;}}/></div>
           <div className="map-legend" aria-label="Kartenlegende">
             <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
             <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>
-          {editor&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind)&&
+          {editor&&step!==5&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind)&&
             <li key={index}><span style={{color:`var(${mapColors[entry.kind]})`}}>●</span><strong>{entry.name}</strong><small>{kinds[entry.kind]}</small>
               <button disabled={busy} onClick={()=>setDrawing(editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
               <button disabled={busy} aria-label={entry.name+' entfernen'} onClick={()=>setEditor({...editor,entries:entries.filter((_,i)=>i!==index)})}>Entfernen</button></li>)}</ul>}
           {editor?<footer className="map-footer">
             <button disabled={busy||Boolean(drawing)} onClick={()=>{
-              if(editor.entries!==editor.base.annotations&&!window.confirm('Ungespeicherte Änderungen verwerfen?')) return;
+              if((editor.entries!==editor.base.annotations||editor.grid!==editor.base.grid)&&!window.confirm('Ungespeicherte Änderungen verwerfen?')) return;
               setEditor(null);setError('');
             }}>{editor.creating?'Später weiterbearbeiten':'Abbrechen'}</button>
             {editor.creating&&step>1&&<button disabled={Boolean(drawing)||busy} onClick={()=>setEditor({...editor,step:step-1})}>Zurück</button>}

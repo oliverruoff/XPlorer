@@ -6,14 +6,17 @@ export const mapColors={room:'--map-room','keep-out':'--map-keep-out',poi:'--map
 const noPoints:MapPoint[]=[];
 const noAnnotations:Annotation[]=[];
 
-export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,fit=false,marks=noPoints,drawing,path,drivingRoute=false,start,goal,arrival,robot,lastKnown=false,onPoint,view}:{
+export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,fit=false,marks=noPoints,drawing,path,drivingRoute=false,start,goal,arrival,robot,lastKnown=false,onPoint,onPaint,onPaintStart,onPaintEnd,cellPixels,view}:{
   grid:Grid;annotations?:Annotation[];theme:string|null;thumbnail?:boolean;fit?:boolean;
   view?:{zoom:number;x:number;y:number};
   marks?:MapPoint[];drawing?:Annotation['kind'];path?:MapPoint[]|null;drivingRoute?:boolean;
   start?:MapPoint|null;goal?:MapPoint|null;arrival?:MapPoint|null;robot?:Pose|null;lastKnown?:boolean;onPoint?:(point:MapPoint)=>void;
+  onPaint?:(point:MapPoint)=>void;onPaintStart?:()=>void;onPaintEnd?:()=>void;
+  cellPixels?:number;
 }) {
   const canvas=useRef<HTMLCanvasElement>(null);
   const background=useRef<HTMLCanvasElement|null>(null);
+  const painting=useRef<number|null>(null);
   const [displayWidth,setDisplayWidth]=useState(0);
   const scale=thumbnail?4:Math.max(4,Math.min(20,Math.floor(1080/Math.max(grid.width,grid.height))));
   const {width,height,resolution,origin,cells}=grid;
@@ -143,9 +146,31 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
     }
   },[grid,scale,theme,annotations,thumbnail,marks,drawing,path,drivingRoute,start,goal,arrival,robot,lastKnown,displayWidth,view?.zoom]);
 
-  return <canvas aria-hidden={thumbnail||undefined} aria-label={thumbnail?undefined:'Kartenfläche'} className={onPoint?'map-interactive':undefined}
+  const pointerPoint=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+    const rect=event.currentTarget.getBoundingClientRect();
+    return {x:origin.x+(event.clientX-rect.left)/rect.width*width*resolution,
+      y:origin.y+(1-(event.clientY-rect.top)/rect.height)*height*resolution};
+  };
+  const endPaint=(event:React.PointerEvent<HTMLCanvasElement>)=>{
+    if(painting.current!==event.pointerId) return;
+    painting.current=null;
+    onPaintEnd?.();
+  };
+  return <canvas aria-hidden={thumbnail||undefined} aria-label={thumbnail?undefined:'Kartenfläche'} className={onPoint||onPaint?'map-interactive':undefined}
     style={thumbnail?undefined:{width:`min(100%, ${width*scale}px, ${fit?`${100*width/height}cqh`:`${510*width/height}px`})`,
-      transform:view?`translate(${view.x}px, ${view.y}px) scale(${view.zoom})`:undefined}}
+      transform:view?`translate(${view.x}px, ${view.y}px) scale(${view.zoom})`:undefined,
+      ...(cellPixels?{width:width*cellPixels,height:height*cellPixels,maxWidth:'none',maxHeight:'none',flexShrink:0,imageRendering:'pixelated' as const}:{}),
+      touchAction:onPaint?'none':undefined,cursor:onPaint?'crosshair':undefined}}
+    onPointerDown={onPaint?(event)=>{
+      if(event.button!==0||painting.current!==null) return;
+      event.preventDefault();
+      painting.current=event.pointerId;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      onPaintStart?.();
+      onPaint(pointerPoint(event));
+    }:undefined}
+    onPointerMove={onPaint?(event)=>{if(painting.current===event.pointerId) onPaint(pointerPoint(event));}:undefined}
+    onPointerUp={endPaint} onPointerCancel={endPaint} onLostPointerCapture={endPaint}
     ref={canvas} width={width*scale} height={height*scale} onClick={onPoint&&((event)=>{
       const rect=event.currentTarget.getBoundingClientRect();
       onPoint({x:origin.x+(event.clientX-rect.left)/rect.width*width*resolution,

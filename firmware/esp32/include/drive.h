@@ -9,7 +9,7 @@ struct DriveLease {
   uint32_t refreshed = 0;
   bool active = false;
   static constexpr uint32_t timeoutMs = 220;
-  static constexpr int limit = 150;
+  static constexpr int limit = 180;
 
   void stop() { left = right = 0; active = false; }
 

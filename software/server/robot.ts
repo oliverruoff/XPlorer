@@ -3,6 +3,7 @@ import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {scanMatcher} from './scan-map.ts';
+import {liveMap} from './live-map.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
@@ -53,6 +54,8 @@ export class Robot extends EventEmitter {
   scan:ScanSample|null=null;
   private matchers=new Map<string,ReturnType<typeof scanMatcher>>();
   private locationMap:Revision|null=null;
+  private navigationLive:ReturnType<typeof liveMap>|null=null;
+  private navigationLivePose:Pose|null=null;
   private lastMatch=0;
   private lastMotion=0;
   private setupSimulation:{world:Grid;grid:Grid;pose:Pose;lastScan:number}|null=null;
@@ -103,6 +106,23 @@ export class Robot extends EventEmitter {
       return;
     }
     if(now-this.lastMatch>=1800) this.matchLocation();
+    if(this.pose&&this.revision) this.navigationMap(this.store.revision(this.revision));
+  }
+
+  private navigationMap(base:Revision) {
+    if(this.simulated) return base;
+    const pose=this.pose,previous=this.navigationLivePose;
+    // Discard evidence after a floor/revision change or a localization jump.
+    if(this.navigationLive?.map.id!==base.id||pose&&previous&&
+      (Math.hypot(pose.x-previous.x,pose.y-previous.y)>.25||Math.abs(wrap(pose.heading-previous.heading))>.25)) {
+      this.navigationLive=null;
+    }
+    this.navigationLive??=liveMap(base);
+    if(pose&&this.liveScan) {
+      this.navigationLive.update(this.liveScan,pose);
+      this.navigationLivePose={...pose};
+    }
+    return this.navigationLive.map;
   }
 
   private matchLocation(floor?:string) {
@@ -241,6 +261,8 @@ export class Robot extends EventEmitter {
     const row=this.store.floors().find(row=>row.name===floor);
     if(!row) throw new Error('Unknown floor');
     this.stop('Floor changed');
+    this.navigationLive=null;
+    this.navigationLivePose=null;
     this.floor=floor;
     this.revision=row.active;
     this.mapUpdates++;
@@ -416,7 +438,7 @@ export class Robot extends EventEmitter {
   previewNavigation(body:unknown) {
     const {revision,x,y}=schemas['navigate-point'].parse(body);
     if(!this.pose||this.revision!==revision) throw new Error('Auf dieser Karte ist der Roboter nicht lokalisiert');
-    const map=this.store.revision(revision);
+    const map=this.navigationMap(this.store.revision(revision));
     if(this.store.floors().find(row=>row.name===map.floor)?.active!==map.id) throw new Error('Die aktive Karte wurde geändert');
     return {revision,points:[this.pose,...this.navigationPath(map,this.pose,{x,y,heading:this.pose.heading},null)]};
   }
@@ -440,6 +462,29 @@ export class Robot extends EventEmitter {
     for(const [id,pending] of this.poiDeletions) if(pending.revision===map.id) this.poiDeletions.delete(id);
     this.emit('change');
     return updated.id;
+  }
+
+  editMap(base:Revision,grid:Grid,annotations:Annotation[]) {
+    const active=this.store.floors().find(row=>row.name===base.floor)?.active===base.id;
+    if(active&&(this.work||this.lease||this.mode==='setup')) {
+      throw new Error('Vor dem Bearbeiten der aktiven Karte die Fahrt oder Kartenaufnahme beenden');
+    }
+    const updated=this.store.saveDraft(base.floor,grid,annotations);
+    if(active) {
+      this.store.activate(base.floor,updated.id);
+      this.matchers.delete(base.id);
+      this.previousMatch=null;
+      this.navigationLive=null;
+      this.navigationLivePose=null;
+      if(this.revision===base.id) {
+        this.revision=updated.id;
+        this.locationMap=updated;
+      }
+      for(const [id,pending] of this.poiDeletions) if(pending.revision===base.id) this.poiDeletions.delete(id);
+      this.mapUpdates++;
+      this.emit('change');
+    }
+    return updated;
   }
 
   confirmPoiDeletion(id:string,approve:boolean) {
@@ -588,13 +633,14 @@ export class Robot extends EventEmitter {
       const target=matches[0];
       if(target.kind==='keep-out') throw new Error('Keep-out zone');
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
-      const path=this.navigationPath(current,origin,exact,target.kind==='poi'?target:null);
+      const navigationMap=navigation?this.navigationMap(current):current;
+      const path=this.navigationPath(navigationMap,origin,exact,target.kind==='poi'?target:null);
       if(navigation&&this.job) {
         this.job.route={revision:current.id,points:[origin,...path]};
         this.emit('change');
       }
       if(hardware) {
-        return {displacement:await hardware(current,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
+        return {displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
       }
       const displacement=await this.follow(current,path,signal);
       if(tool==='dock'&&!signal.aborted) { this.charging=true; return {detail:'Simulated charging confirmed',displacement}; }

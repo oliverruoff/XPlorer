@@ -1,7 +1,7 @@
 export const driveSpeeds={
-  slow:{maxDuty:90,pivotDuty:75},
-  normal:{maxDuty:120,pivotDuty:90},
-  fast:{maxDuty:150,pivotDuty:110}
+  slow:{maxDuty:108,pivotDuty:90},
+  normal:{maxDuty:144,pivotDuty:108},
+  fast:{maxDuty:180,pivotDuty:132}
 } as const;
 
 export type DriveSpeed=keyof typeof driveSpeeds;
@@ -9,7 +9,7 @@ export const driveSpeedOptions=['fast','normal','slow'] as const satisfies reado
 export const defaultDriveSpeed:DriveSpeed='normal';
 
 // Initial wheel duties measured for the bridge's balanced straight-drive profiles.
-const wheelDuty={slow:[110,75],normal:[136,94],fast:[147,111]} as const;
+const wheelDuty={slow:[132,90],normal:[163,113],fast:[176,133]} as const;
 
 export function manualWheelDuty(linear:number,angular:number,profile:DriveSpeed):[number,number] {
   const {maxDuty,pivotDuty}=driveSpeeds[profile];

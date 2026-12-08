@@ -5,6 +5,7 @@ import {route} from './planning.ts';
 import {driveSpeeds} from '../drive-speed.ts';
 import {scanMatcher} from './scan-map.ts';
 import {clearance,inChassis,lidarBehindAxle} from './chassis.ts';
+import {liveMap} from './live-map.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const distance=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -72,14 +73,25 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
+  route?:(points:Pose[])=>void;
   waitForResume?:()=>Promise<number>;
 },alignAtGoal=true) {
   const match=scanMatcher(map.grid);
+  const live=liveMap(map);
+  map=live.map;
+  const goal=path.at(-1);
+  const segmentFree=(from:Pose,to:Pose)=>{
+    const steps=Math.max(1,Math.ceil(distance(from,to)/(map.grid.resolution/2)));
+    for(let i=0;i<=steps;i++) {
+      if(!route(map,{x:from.x+(to.x-from.x)*i/steps,y:from.y+(to.y-from.y)*i/steps,heading:from.heading},()=>true)) return false;
+    }
+    return true;
+  };
   const {wheels}=await io.read();
   let origin=wheels.pose!,anchor=start;
   const segment=origin.segment;
   // Keep corners, but avoid stopping at each occupancy-grid cell.
-  const targets=path.filter((point,index)=>{
+  let targets=path.filter((point,index)=>{
     const next=path[index+1],previous=path[index-1]??start;
     if(!next) return true;
     const a=Math.atan2(point.y-previous.y,point.x-previous.x);
@@ -97,6 +109,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   let backedUp=false;
   let reversing:{from:Pose;until:number}|null=null;
   let retry:{until:number;distance:number}|null=null;
+  let replanSince:number|null=null;
   try {
     for(let index=0;index<targets.length;) {
       signal.throwIfAborted();
@@ -123,10 +136,30 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
         y:anchor.y+dx*sine+dy*cosine+lidarBehindAxle*(Math.sin(anchor.heading)-Math.sin(headingNow)),
         heading:headingNow
       };
-      if(!route(map,next,()=>true)) throw new Error('Estimated pose is too close to unavailable space');
+      live.update(scan,next);
       displacement+=distance(pose,next);
       pose=next;
       io.pose(pose);
+      if(!route(map,pose,()=>true)||!segmentFree(pose,targets[index])) {
+        io.drive(0,0);
+        motion=null;
+        assist=null;
+        rescanTurn=null;
+        reversing=null;
+        const planned=goal&&route(map,pose,p=>Math.hypot(p.x-goal.x,p.y-goal.y)<=map.grid.resolution*Math.SQRT1_2);
+        if(planned&&segmentFree(planned.at(-1)??pose,goal!)) {
+          targets=[...planned,goal!];
+          index=0;
+          replanSince=null;
+          blockedSince=null;
+          io.route?.([pose,...targets]);
+        } else {
+          replanSince??=performance.now();
+          if(performance.now()-replanSince>=15_000) throw new Error('Live-Karte: kein sicherer Weg zum Ziel; Hindernis bleibt bestehen');
+          await delay(50,undefined,{signal});
+          continue;
+        }
+      } else replanSince=null;
       if(reversing) {
         const now=performance.now();
         const {from}=reversing;

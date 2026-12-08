@@ -16,7 +16,7 @@ from ld19 import Decoder
 from lidar_mask import PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
-from drive_balance import DriveBalance
+from drive_balance import DriveBalance, MAX_DUTY
 
 
 class Bridge(Node):
@@ -211,7 +211,7 @@ class Bridge(Node):
         wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose)
         if diagnostics:
             wheels['channels'] = diagnostics[3:5] + diagnostics[1:3]
-        if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= 150:
+        if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= MAX_DUTY:
             wheels['motorDuty'] = motor_duty
         self.latest_wheels = wheels
         self.drive_balance.observe(counts, time.monotonic(), motor_duty, self.preview.scale)

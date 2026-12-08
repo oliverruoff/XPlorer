@@ -23,8 +23,8 @@ class RoboticsTests(unittest.TestCase):
         scales = (1., -1.)
         for direction in (1, -1):
             balance = DriveBalance()
-            duty = 90 * direction
-            initial = (110 * direction, 75 * direction)
+            duty = 108 * direction
+            initial = (132 * direction, 90 * direction)
             self.assertEqual(balance.output(duty, duty, 0), initial)
             balance.observe((0, 0), .1, initial, scales)
             balance.observe((70 * direction, (-140 * direction) % 2**32), .2, initial, scales)
