@@ -8,9 +8,10 @@ import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {pollHardware,writeLeftBench,type ImuSample,type WheelSample} from './hardware.ts';
+import {pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
+import {defaultDriveSpeed,driveSpeedOptions,driveSpeeds} from '../drive-speed.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
@@ -23,7 +24,10 @@ import {VoiceLog,type VoiceTool} from './voice-log.ts';
 
 type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string};
 const pair=z.object({floor:name,id:z.uuid()});
-const drive=z.object({linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),setupFloor:name.optional()});
+const drive=z.object({
+  linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),
+  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).default(defaultDriveSpeed)
+});
 const closeEnough=(a:string,b:string)=>{
   const left=Buffer.from(a),right=Buffer.from(b);
   return left.length===right.length&&timingSafeEqual(left,right);
@@ -37,17 +41,17 @@ export async function createApp(options:Options) {
   if(options.simulated&&!robot.store.floors().length) robot.store.createFloor('Ground Floor');
   let imu:ImuSample|null=null;
   let wheels:WheelSample|null=null;
-  let leftBench=false;
-  let benchLease:{id:string;duty:number;until:number}|null=null;
-  let benchPending=false,benchDriving=false;
+  let driveReady=false;
+  let manualLease:{id:string;left:number;right:number;until:number}|null=null;
+  let drivePending=false,wasDriving=false;
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
-  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,benchReady)=>{
+  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready)=>{
     robot.updatePower(power);
     imu=sample;
     wheels=encoders;
-    leftBench=benchReady===true;
+    driveReady=ready===true;
     let moving=false;
     if(sample&&Date.now()-sample.observedAt<1500) {
       const magnitude=Math.hypot(sample.ax,sample.ay,sample.az);
@@ -68,12 +72,12 @@ export async function createApp(options:Options) {
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
   const voiceSockets=new Set<string>();
-  const benchLan=new BlockList();
-  for(const subnet of (process.env.XPLORER_LEFT_BENCH_LAN??'').split(',').map(value=>value.trim()).filter(Boolean)) {
+  const driveLan=new BlockList();
+  for(const subnet of (process.env.XPLORER_DRIVE_LAN??'').split(',').map(value=>value.trim()).filter(Boolean)) {
     const [address,prefix]=subnet.split('/');
     const family=isIP(address);
-    if(!family||!/^\d+$/.test(prefix??'')) throw new Error('Invalid XPLORER_LEFT_BENCH_LAN subnet');
-    benchLan.addSubnet(address,Number(prefix),family===4?'ipv4':'ipv6');
+    if(!family||!/^\d+$/.test(prefix??'')) throw new Error('Invalid XPLORER_DRIVE_LAN subnet');
+    driveLan.addSubnet(address,Number(prefix),family===4?'ipv4':'ipv6');
   }
   const privatePeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);
   const canReadVoice=(req:import('fastify').FastifyRequest)=>{
@@ -280,7 +284,7 @@ export async function createApp(options:Options) {
     sessions.add(id);
     return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
-  const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,leftBench,
+  const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,driveReady,
     imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
     wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null});
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
@@ -546,17 +550,26 @@ export async function createApp(options:Options) {
     if(canReadVoice(req)) voiceSockets.add(id);
     const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'').split('%')[0]??'';
     const family=isIP(peer);
-    const benchAuthorized=Boolean(family&&benchLan.check(peer,family===4?'ipv4':'ipv6'));
+    const driveAuthorized=Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
     socket.on('message',(message:Buffer)=>{
       try {
-        const {linear,angular,setupFloor}=drive.parse(JSON.parse(String(message)));
-        if(!options.simulated&&leftBench) {
-          if(!benchAuthorized||setupFloor!==undefined) throw new Error('The motor test is only available on the configured LAN');
+        const {linear,angular,setupFloor,speed}=drive.parse(JSON.parse(String(message)));
+        if(!options.simulated) {
+          if(!driveAuthorized||setupFloor!==undefined) throw new Error('Manual drive is only available on the configured LAN');
+          if(!linear&&!angular) {
+            if(manualLease?.id===id) manualLease=null;
+            return;
+          }
+          if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
-          if(benchLease&&benchLease.until>now&&benchLease.id!==id) throw new Error('Another controller holds the bench test');
-          const wheelSpeed=linear-angular*.0865;
-          const duty=Math.sign(wheelSpeed)*Math.min(80,Math.max(45,Math.round(Math.abs(wheelSpeed)*80/.12)));
-          benchLease=duty?{id,duty,until:now+200}:null;
+          if(manualLease&&manualLease.until>now&&manualLease.id!==id) throw new Error('Another controller is driving');
+          const speeds=[linear-angular*.0865,linear+angular*.0865];
+          const {maxDuty,pivotDuty}=driveSpeeds[speed];
+          const scale=maxDuty/Math.max(.12,...speeds.map(Math.abs));
+          // A stationary pivot needs more PWM to overcome motor breakaway.
+          const minimumDuty=linear===0?pivotDuty:32;
+          const [left,right]=speeds.map(speed=>Math.sign(speed)*Math.max(minimumDuty,Math.round(Math.abs(speed)*scale)));
+          manualLease={id,left,right,until:now+200};
           return;
         }
         if((setupFloor??null)!==robot.setupFloor) return;
@@ -564,25 +577,25 @@ export async function createApp(options:Options) {
       } catch(error) { send(JSON.stringify({type:'drive-error',data:error instanceof Error?error.message:String(error)})); }
     });
     const disconnect=()=>{
-      if(benchLease?.id===id) benchLease=null;
+      if(manualLease?.id===id) manualLease=null;
       robot.release(id);sockets.delete(id);voiceSockets.delete(id);
     };
     socket.on('close',disconnect);
     socket.on('error',disconnect);
     send(JSON.stringify({type:'state',data:dashboardState()}));
     send(chatThinking(id));
-    send(JSON.stringify({type:'bench-auth',data:benchAuthorized}));
+    send(JSON.stringify({type:'drive-authorized',data:driveAuthorized}));
   });
   robot.on('change',()=>broadcast('state',dashboardState()));
   const timer=setInterval(()=>{
     robot.tick();
-    if(!options.rosSocket||options.simulated||benchPending) return;
-    if(!leftBench||closing||(benchLease&&benchLease.until<=performance.now())) benchLease=null;
-    const duty=benchLease?.duty??0;
-    if(!duty&&!benchDriving) return;
-    benchDriving=duty!==0;
-    benchPending=true;
-    writeLeftBench(options.rosSocket,duty,()=>{benchPending=false;});
+    if(!options.rosSocket||options.simulated||drivePending) return;
+    if(!driveReady||closing||(manualLease&&manualLease.until<=performance.now())) manualLease=null;
+    const left=manualLease?.left??0,right=manualLease?.right??0;
+    if(!left&&!right&&!wasDriving) return;
+    wasDriving=Boolean(left||right);
+    drivePending=true;
+    writeManualDrive(options.rosSocket,left,right,()=>{drivePending=false;});
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);

@@ -20,7 +20,8 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 
 | Variable | Purpose |
 | --- | --- |
-| `XPLORER_BACKEND` | Select `simulator` or read-only `hardware`. |
+| `XPLORER_BACKEND` | Select `simulator` or `hardware`. |
+| `XPLORER_DRIVE_LAN` | Comma-separated LAN subnets in CIDR notation allowed to manually drive real hardware. Leave unset to disable hardware driving. |
 | `XPLORER_DATA` | SQLite and immutable map grids. Defaults to `data`. Use a separate directory for each backend. |
 | `XPLORER_HOST`, `XPLORER_PORT` | Defaults to `127.0.0.1:8080`. Set `0.0.0.0` for direct LAN access. |
 | `XPLORER_TOKEN` | Standalone dashboard credential kept outside Git. |
@@ -83,7 +84,9 @@ docker run --rm --network none \
   -e ROS_LOG_DIR=/tmp/xplorer-logs -e XPLORER_ROS_SOCKET=/run/xplorer/ros.sock xplorer-ros
 ```
 
-For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch. The bridge sends zeros only and the dashboard hardware backend is read-only.
+For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch.
+
+The `esp32dev` firmware supports hold-to-drive control from Overview and Drive when `XPLORER_DRIVE_LAN` permits the client's address. Browser release or disconnect ends the command; the ROS bridge and ESP32 have independent command timeouts. Manual control requires an operator and does not provide automatic obstacle or drop-off avoidance.
 
 For stationary LiDAR commissioning before measuring the mounting transform, set `XPLORER_LIDAR_RAW_ONLY=1`. The bridge publishes `/scan_raw` and suppresses `/scan` in this mode. Remove this setting and supply the measured `XPLORER_LASER_TF` to enable filtered scans.
 
@@ -116,7 +119,7 @@ For the voice worker, install `vosk` in a Pi virtual environment, point to a com
 
 ## Installed Pi dashboard
 
-The read-only hardware dashboard runs at http://xplorer.local:8080 through the repository's `deploy/xplorer-web.service` unit and starts at boot. Its application lives at `/home/xplorer/xplorer-software` and uses Node 24.13.0 under `/home/xplorer/xplorer-runtime`. After updating the built dashboard and production dependencies, restart the service with `sudo systemctl restart xplorer-web`.
+The hardware dashboard runs at http://xplorer.local:8080 through the repository's `deploy/xplorer-web.service` unit and starts at boot. Its application lives at `/home/xplorer/xplorer-software` and uses Node 24.13.0 under `/home/xplorer/xplorer-runtime`. After updating the built dashboard and production dependencies, restart the service with `sudo systemctl restart xplorer-web`.
 
 Anyone with access to the hardware dashboard can reboot or shut down the Pi from the power menu. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown.
 

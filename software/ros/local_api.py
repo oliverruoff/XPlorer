@@ -9,7 +9,7 @@ import stat
 from threading import Thread
 
 
-def serve(path, snapshot, left_bench=None):
+def serve(path, snapshot, manual_drive=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path != '/state':
@@ -26,20 +26,20 @@ def serve(path, snapshot, left_bench=None):
             pass
 
         def do_POST(self):
-            if self.path != '/left-bench' or left_bench is None:
+            if self.path != '/manual-drive' or manual_drive is None:
                 self.send_error(404)
                 return
             try:
                 size = int(self.headers.get('Content-Length', 0))
-                if not 1 <= size <= 4:
+                if not 3 <= size <= 9:
                     raise ValueError()
-                duty = int(self.rfile.read(size))
-                if not -80 <= duty <= 80:
+                left, right = map(int, self.rfile.read(size).split())
+                if max(abs(left), abs(right)) > 150:
                     raise ValueError()
             except ValueError:
                 self.send_error(400)
                 return
-            self.send_response(204 if left_bench(duty) else 409)
+            self.send_response(204 if manual_drive(left, right) else 409)
             self.end_headers()
 
     lock = open(path + '.lock', 'a', encoding='utf-8')

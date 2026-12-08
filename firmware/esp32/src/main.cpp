@@ -6,17 +6,13 @@
 namespace {
 // Physical left/right order, consistent with the dashboard encoder labels.
 constexpr int motorPins[] = {4, 26, 18, 14};
-// At the bench duty limit, a 16 kHz pulse is shorter than the DRV8871
+// At low duty, a 16 kHz pulse is shorter than the DRV8871
 // wake-up time. Use 1 kHz so the first pulse can drive the bridge.
 constexpr int motorPwmHz = 1000;
 constexpr int leftA = 39, leftB = 35, rightA = 17, rightB = 33;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
 DRAM_ATTR const int8_t direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-#ifdef XPLORER_LEFT_MOTOR_TEST
-constexpr bool leftOutputEnabled = true;
-#else
-constexpr bool leftOutputEnabled = false;
-#endif
+constexpr int driveProtocol = 2;
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t leftTicks = 0, rightTicks = 0;
 volatile uint32_t leftTravel = 0, rightTravel = 0;
@@ -53,7 +49,7 @@ void motor(int channel, int duty) {
   const int inactive = channel + (duty >= 0 ? 1 : 0);
   const int active = channel + (duty >= 0 ? 0 : 1);
   ledcWrite(inactive, 0);
-  ledcWrite(active, leftOutputEnabled && channel == 0 ? abs(duty) : 0);
+  ledcWrite(active, abs(duty));
 }
 
 bool readRegisters(int address, int reg, uint8_t* data, uint8_t size) {
@@ -80,14 +76,14 @@ void telemetry(uint32_t now) {
   uint8_t imu[14], bus[2], shunt[2];
   const bool imuOk = readRegisters(imuAddress, 0x3b, imu, sizeof imu);
   const bool powerOk = readRegisters(powerAddress, 2, bus, 2) && readRegisters(powerAddress, 1, shunt, 2);
-  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d\n",
+  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d %d\n",
     left, right, imuOk, powerOk,
     imuOk ? signedWord(imu) : 0, imuOk ? signedWord(imu + 2) : 0,
     imuOk ? signedWord(imu + 4) : 0, imuOk ? signedWord(imu + 12) : 0,
     powerOk ? uint16_t(signedWord(bus)) * .00125 : 0.0,
-    powerOk ? signedWord(shunt) * .00125 : 0.0, !leftOutputEnabled,
+    powerOk ? signedWord(shunt) * .00125 : 0.0, driveProtocol,
     static_cast<unsigned long>(now), la, lb, ra, rb, leftMoved, rightMoved,
-    int(ledcRead(0)) - int(ledcRead(1)));
+    int(ledcRead(0)) - int(ledcRead(1)), int(ledcRead(3)) - int(ledcRead(2)));
 }
 
 void consume(char c) {
@@ -102,7 +98,9 @@ void consume(char c) {
   }
   line[length] = 0;
   int left, right;
-  if (leftOutputEnabled && !discard && parseDuty(line, left, right) && right == 0) lease.update(left, 0, millis());
+  if (!discard && parseDuty(line, left, right)) {
+    lease.update(left, right, millis());
+  }
   else lease.stop();
   length = 0;
   discard = false;
@@ -141,7 +139,8 @@ void loop() {
   const uint32_t now = millis();
   lease.tick(now);
   motor(0, lease.left);
-  motor(2, lease.right);
+  // The right motor is mounted opposite to the left motor.
+  motor(2, -lease.right);
   if (now - lastTelemetry >= 100 && Serial.availableForWrite() >= 96) {
     lastTelemetry = now;
     telemetry(now);

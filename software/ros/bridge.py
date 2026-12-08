@@ -2,7 +2,6 @@
 import math
 import os
 import time
-from pathlib import Path
 from uuid import uuid4
 
 import rclpy
@@ -41,9 +40,8 @@ class Bridge(Node):
         self.preview = self.wheels or WheelOdometry(nominal_step, -nominal_step, .173, max_speed=2.)
         self.wheel_segment = uuid4().hex
         self.controller_clock = None
-        self.bench_file = Path(os.environ.get('XPLORER_ROS_SOCKET', '/run/xplorer/ros.sock')).with_name('left-bench-until')
-        self.bench_command = (0, 0.)
-        self.unlocked_at = -math.inf
+        self.drive_command = (0, 0, 0.)
+        self.drive_telemetry_at = -math.inf
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
         self.power = self.create_publisher(Float32MultiArray, 'power', qos_profile_sensor_data)
         self.lidar = self.open_serial('XPLORER_LIDAR', 230400)
@@ -81,8 +79,9 @@ class Bridge(Node):
                 self.lidar = None
         if self.esp:
             try:
-                duty, expires = self.bench_command
-                self.esp.write(f'D {duty} 0\n'.encode('ascii') if duty and now < expires and self.bench_ready() else b'S\n')
+                left, right, expires = self.drive_command
+                active = (left or right) and now < expires and self.drive_ready()
+                self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:
                         if not self.discard_line:
@@ -127,11 +126,11 @@ class Bridge(Node):
 
     def controller_sample(self, line):
         try:
-            tag, left, right, imu, power, ax, ay, az, gz, volts, amps, locked, *extra = line.decode('ascii').split()
-            if tag != 'T' or len(extra) not in (0, 7, 8):
+            tag, left, right, imu, power, ax, ay, az, gz, volts, amps, protocol, *extra = line.decode('ascii').split()
+            if tag != 'T' or len(extra) not in (0, 7, 8, 9):
                 return
             diagnostics = list(map(int, extra[:7]))
-            bench_duty = int(extra[7]) if len(extra) == 8 else None
+            motor_duty = list(map(int, extra[7:]))
             # Controller labels are reversed on the installed robot. Map first,
             # then apply the forward polarity of each physical wheel in odometry.
             counts = [int(right), int(left)]
@@ -143,7 +142,7 @@ class Bridge(Node):
         except (ValueError, UnicodeError):
             return
         stamp = self.get_clock().now().to_msg()
-        self.unlocked_at = time.monotonic() if locked == '0' else -math.inf
+        self.drive_telemetry_at = time.monotonic() if protocol == '2' and len(motor_duty) == 2 else -math.inf
         msg = JointState()
         msg.header.stamp = stamp
         msg.name = ['left_encoder_ticks', 'right_encoder_ticks']
@@ -176,8 +175,8 @@ class Bridge(Node):
         wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose)
         if diagnostics:
             wheels['channels'] = diagnostics[3:5] + diagnostics[1:3]
-        if bench_duty is not None and -80 <= bench_duty <= 80:
-            wheels['benchDuty'] = bench_duty
+        if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= 150:
+            wheels['motorDuty'] = motor_duty
         self.latest_wheels = wheels
         if self.wheels and reading:
             x, y, yaw_angle, linear, angular = reading
@@ -211,18 +210,15 @@ class Bridge(Node):
             self.power.publish(reading)
             self.latest_power = dict(voltage=values[0], current=values[1], observedAt=int(time.time()*1000))
 
-    def bench_ready(self):
-        if self.esp is None or time.monotonic() - self.unlocked_at > .35:
-            return False
-        try:
-            return time.time() < float(self.bench_file.read_text())
-        except (OSError, ValueError):
-            return False
+    def drive_ready(self):
+        return self.esp is not None and time.monotonic() - self.drive_telemetry_at <= .35
 
-    def left_bench(self, duty):
-        ready = self.bench_ready()
-        self.bench_command = (duty if ready else 0, time.monotonic() + .18)
-        return ready
+    def manual_drive(self, left, right):
+        if not self.drive_ready():
+            self.drive_command = (0, 0, 0.)
+            return False
+        self.drive_command = (left, right, time.monotonic() + .18)
+        return True
 
 
 def main():
@@ -230,8 +226,8 @@ def main():
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
-                                   'wheels': node.latest_wheels, 'leftBench': node.bench_ready()},
-                   node.left_bench) if path else None
+                                    'wheels': node.latest_wheels, 'driveReady': node.drive_ready()},
+                    node.manual_drive) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

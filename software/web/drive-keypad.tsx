@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
+import {driveSpeedOptions,type DriveSpeed} from '../drive-speed.ts';
 
 const directions={
   up:{label:'Forward',shortcut:'W',linear:.12,angular:0},
@@ -12,13 +13,13 @@ const keyboard:Record<string,Direction|undefined>={
   w:'up',a:'left',s:'down',d:'right'
 };
 
-export function DriveKeypad({enabled,locked,bench,start,stop}:{
-  enabled:boolean;locked:boolean;bench?:boolean;start:(linear:number,angular:number)=>void;stop:()=>void;
+export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop}:{
+  enabled:boolean;status:string;speed?:DriveSpeed;changeSpeed?:(speed:DriveSpeed)=>void;
+  start:(linear:number,angular:number)=>void;stop:()=>void;
 }) {
   const panel=useRef<HTMLDivElement>(null);
   const held=useRef(new Map<string,Direction>());
   const [pressed,setPressed]=useState<ReadonlySet<Direction>>(new Set());
-  const interactive=enabled||locked;
 
   const update=useCallback(()=>{
     const active=new Set(held.current.values());
@@ -39,13 +40,13 @@ export function DriveKeypad({enabled,locked,bench,start,stop}:{
   },[update]);
 
   const press=useCallback((direction:Direction,input:string)=>{
-    if(!interactive||held.current.has(input)) return;
+    if(!enabled||held.current.has(input)) return;
     held.current.set(input,direction);
     update();
-  },[interactive,update]);
+  },[enabled,update]);
 
   useEffect(()=>{
-    if(!interactive) return;
+    if(!enabled) return;
     const visible=()=>Boolean(panel.current?.getClientRects().length);
     const down=(event:KeyboardEvent)=>{
       const key=event.key.length===1?event.key.toLowerCase():event.key;
@@ -70,7 +71,7 @@ export function DriveKeypad({enabled,locked,bench,start,stop}:{
       window.removeEventListener('blur',blur);
       document.removeEventListener('visibilitychange',hidden);
     };
-  },[interactive,press,release]);
+  },[enabled,press,release]);
 
   return <div ref={panel} className="camera-keypad">
     <div className="drive-key-grid" role="group" aria-label="Drive controls" aria-describedby="camera-drive-status">
@@ -78,7 +79,7 @@ export function DriveKeypad({enabled,locked,bench,start,stop}:{
         const {label,shortcut}=directions[direction];
         return <button key={direction} type="button" className={'drive-key drive-key-'+direction}
           aria-label={label} aria-keyshortcuts={shortcut+' Arrow'+direction[0].toUpperCase()+direction.slice(1)}
-          data-pressed={pressed.has(direction)} disabled={!interactive}
+          data-pressed={pressed.has(direction)} disabled={!enabled}
           onPointerDown={event=>{
             if(event.button!==0) return;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -100,8 +101,13 @@ export function DriveKeypad({enabled,locked,bench,start,stop}:{
           <span aria-hidden="true"/>
         </button>;
       })}
+      {speed&&changeSpeed&&<div className="drive-speed-selector" role="group" aria-label="Drive speed">
+        {driveSpeedOptions.map(option=><button key={option} type="button" aria-pressed={speed===option}
+          onClick={()=>{if(option!==speed){release();changeSpeed(option);}}}>
+          {option[0].toUpperCase()+option.slice(1)}
+        </button>)}
+      </div>}
     </div>
-    <p id="camera-drive-status">{bench?(enabled?'Left motor test · WASD / arrows':'Left motor test unavailable'):
-      locked?'Preview only · motors locked':enabled?'WASD / arrows':'Drive controls unavailable'}</p>
+    <p id="camera-drive-status">{enabled?'WASD / arrows':status}</p>
   </div>;
 }

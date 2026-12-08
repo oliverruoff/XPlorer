@@ -13,6 +13,10 @@
 .telemetry-plot:first-child .telemetry-line{color:#d84653}
 .telemetry-plot:last-child .telemetry-line{color:#288969}
 .wheel-path svg{display:block;width:100%;height:150px}
+.wheel-path-body:has(>.camera-keypad){display:grid;grid-template-columns:minmax(124px,43%) minmax(0,1fr);gap:10px;align-items:center}
+.wheel-path-body>.camera-keypad{height:150px;min-width:0}
+.wheel-path-body .drive-key-grid{column-gap:5px}
+.wheel-path-body .camera-keypad p{width:26%;font-size:clamp(.53rem,7cqw,.72rem)}
 .wheel-path p{margin-block:.35rem;font-size:.85rem}
 .wheel-path-legend{display:flex;align-items:center;gap:.45rem 1rem;flex-wrap:wrap;font-size:.85rem}
 .wheel-path-legend button{margin-inline-start:auto}

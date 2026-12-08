@@ -1,5 +1,6 @@
 import {get,request as sendRequest} from 'node:http';
 import {z} from 'zod';
+import {driveSpeeds} from '../drive-speed.ts';
 
 const sample=z.object({voltage:z.number(),current:z.number(),observedAt:z.number()});
 const imuSample=z.object({ax:z.number(),ay:z.number(),az:z.number(),yawRate:z.number(),observedAt:z.number()});
@@ -10,9 +11,10 @@ const scanSample=z.object({
 export type ScanSample=z.infer<typeof scanSample>;
 export type PowerSample=z.infer<typeof sample>;
 export type ImuSample=z.infer<typeof imuSample>;
+const motorDuty=z.int().min(-driveSpeeds.fast.maxDuty).max(driveSpeeds.fast.maxDuty);
 const wheelSample=z.object({
   left:z.int(),right:z.int(),observedAt:z.number(),
-  benchDuty:z.int().min(-80).max(80).optional(),
+  motorDuty:z.tuple([motorDuty,motorDuty]).optional(),
   channels:z.tuple([z.int(),z.int(),z.int(),z.int()]).optional(),
   pose:z.object({
     x:z.number(),y:z.number(),yaw:z.number(),track:z.number().positive(),
@@ -23,10 +25,10 @@ const wheelSample=z.object({
 });
 export type WheelSample=z.infer<typeof wheelSample>;
 
-export function writeLeftBench(socketPath:string,duty:number,done:()=>void) {
-  const body=String(duty);
+export function writeManualDrive(socketPath:string,left:number,right:number,done:()=>void) {
+  const body=`${left} ${right}`;
   const request=sendRequest({
-    socketPath,path:'/left-bench',method:'POST',timeout:90,headers:{'Content-Length':body.length}
+    socketPath,path:'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
   },response=>response.resume());
   request.on('timeout',()=>request.destroy());
   request.on('error',()=>{});
@@ -34,7 +36,7 @@ export function writeLeftBench(socketPath:string,duty:number,done:()=>void) {
   request.end(body);
 }
 
-export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,leftBench?:boolean)=>void) {
+export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean)=>void) {
   let pending=false;
   const timer=setInterval(()=>{
     if(pending) return;
@@ -51,7 +53,8 @@ export function pollHardware(socketPath:string,update:(power:PowerSample|null,im
           if(response.statusCode!==200) {update(null,null,null,null);return;}
           const value=JSON.parse(text);
           update(sample.safeParse(value).data??null,imuSample.safeParse(value?.imu).data??null,
-            scanSample.safeParse(value?.scan).data??null,wheelSample.safeParse(value?.wheels).data??null,value?.leftBench===true);
+            scanSample.safeParse(value?.scan).data??null,wheelSample.safeParse(value?.wheels).data??null,
+            value?.driveReady===true);
         } catch {update(null,null,null,null);}
       });
     });

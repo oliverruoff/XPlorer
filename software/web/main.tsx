@@ -16,6 +16,7 @@ import {VoltageChart} from './voltage-chart.tsx';
 import {WheelTelemetry} from './wheel-telemetry.tsx';
 import {WheelPath} from './wheel-path.tsx';
 import {dashboardView,dashboardViews,type View} from '../dashboard-views.ts';
+import {defaultDriveSpeed,type DriveSpeed} from '../drive-speed.ts';
 import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
@@ -24,7 +25,7 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;leftBench?:boolean};
+type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
@@ -88,7 +89,9 @@ function App() {
   const [token,setToken]=useState('');
   const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
   const [connected,setConnected]=useState(false);
-  const [benchAuthorized,setBenchAuthorized]=useState(false);
+  const [driveAuthorized,setDriveAuthorized]=useState(false);
+  const [driveSpeed,setDriveSpeed]=useState<DriveSpeed>(defaultDriveSpeed);
+  const currentDriveSpeed=useRef<DriveSpeed>(defaultDriveSpeed);
   const [systemPower,setSystemPower]=useState(false);
   const [powerPending,setPowerPending]=useState(false);
   const [notice,setNoticeState]=useState({text:'',error:false});
@@ -219,7 +222,9 @@ function App() {
     return ()=>{active=false;clearTimeout(timer);};
   },[speakerDraft]);
   const send=useCallback((linear:number,angular:number,setupFloor?:string)=>{
-    if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({linear,angular,setupFloor}));
+    if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({
+      linear,angular,setupFloor,speed:currentDriveSpeed.current
+    }));
   },[]);
   const repeatFloor=useRef<string|undefined>(undefined);
   const release=useCallback(()=>{
@@ -280,12 +285,12 @@ function App() {
         setPowerPending(false);
         void api<State>('state').then(value=>setSystemPower(value.systemPower===true),()=>setSystemPower(false));
       };
-       socket.onclose=()=>{setConnected(false);setBenchAuthorized(false);setChatThinking(false);release();if(!closed) retry=setTimeout(open,1500);};
+       socket.onclose=()=>{setConnected(false);setDriveAuthorized(false);setChatThinking(false);release();if(!closed) retry=setTimeout(open,1500);};
       socket.onmessage=event=>{
         const {type,data}=JSON.parse(event.data);
          if(type==='state') setState(data);
          if(type==='chat-thinking') setChatThinking(data===true);
-         if(type==='bench-auth') setBenchAuthorized(data===true);
+         if(type==='drive-authorized') setDriveAuthorized(data===true);
         if(type==='chat-delta') {
           const id=streamingReply.current??++replyId.current;
           streamingReply.current=id;
@@ -342,12 +347,21 @@ function App() {
   });}}><label>LAN access token<input type="password" autoComplete="current-password" value={token} onChange={event=>setToken(event.target.value)} required/></label><button>Connect</button></form>{notice.text&&<p role="alert">{notice.text}</p>}</main>;
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
+  const hardwareDrive=state?.simulated===false&&driveAuthorized;
+  const canDrive=connected&&(state?.simulated===true?state.mode==='remote':hardwareDrive&&state?.driveReady===true);
+  const driveStatus=!connected?'Connecting…':state?.simulated?'Drive controls unavailable':
+    !driveAuthorized?'Drive requires local network':'Motor controller offline';
+  const keypadProps={
+    status:driveStatus,speed:hardwareDrive?driveSpeed:undefined,
+    changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
+    start:hold,stop:release
+  };
   return <>
     <header className="top-bar">
       <div className="identity">
         <details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
-          <nav aria-label="Dashboard views">{(['Overview','Map',...(state?.simulated?['Drive']:[]),'Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
+          <nav aria-label="Dashboard views">{(['Overview','Map','Drive','Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
             <div className="theme-picker" role="group" aria-label="Color theme">
               {themes.map(option=><button type="button" key={option} aria-pressed={theme===option}
                 onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}
@@ -398,7 +412,9 @@ function App() {
         <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
       </div>}
         {view==='Overview'&&<div className="overview-shell">
-         {state?.leftBench&&benchAuthorized&&<p className="overview-job">Left motor PWM: {state.wheels?.benchDuty??'—'} / 255</p>}
+         {hardwareDrive&&<p className="motor-pwm">
+           Left PWM: {state?.wheels?.motorDuty?.[0]??'—'} · Right PWM: {state?.wheels?.motorDuty?.[1]??'—'} / 255
+         </p>}
         <nav className="mobile-overview" aria-label="Overview panels">
           <button aria-pressed={!mobileChat} onClick={()=>setMobileChat(false)}>Live</button>
           <button aria-pressed={mobileChat} onClick={()=>setMobileChat(true)}>Chat</button>
@@ -412,9 +428,7 @@ function App() {
             {camera?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
               <div className="sensor-placeholder"><p>Camera unavailable</p><button onClick={()=>setCamera(true)}>Reconnect camera</button></div>}
           </div>
-           <DriveKeypad enabled={connected&&(state?.simulated===true&&state.mode==='remote'||state?.leftBench===true&&benchAuthorized)&&!(overviewIsCompact&&mobileChat)}
-             locked={state?.simulated===false&&(!state.leftBench||!benchAuthorized)} bench={state?.leftBench}
-             start={hold} stop={release}/>
+           <DriveKeypad {...keypadProps} enabled={canDrive&&!(overviewIsCompact&&mobileChat)}/>
         </div>
         <div className="sensor-pane"><div className="card-title"><h2>LiDAR</h2><button onClick={()=>navigate('Map')}>Open map</button></div><LidarView scan={scan}/></div>
       </div>
@@ -448,14 +462,13 @@ function App() {
             onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular,setupDriveFloor??undefined);}}}
             onKeyUp={event=>{if(event.key===' '||event.key==='Enter') release();}} onBlur={release}>{arrow}</button>)}
         </div>:null}/>}</div>
-      {view==='Drive'&&!state?.simulated&&<p>Driving controls are unavailable on this dashboard.</p>}
-      {view==='Drive'&&state?.simulated&&<section><h2>Drive</h2><nav aria-label="Driving mode">
+      {view==='Drive'&&<section><h2>Drive</h2>{state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>
           <button onClick={()=>navigate('Map')}>Map setup</button>
-        </nav>
+        </nav>}
         <div className="drive-page-keypad">
-          <DriveKeypad enabled={connected&&state.mode==='remote'} locked={false} start={hold} stop={release}/>
+          <DriveKeypad {...keypadProps} enabled={canDrive}/>
         </div>
         {state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
         {state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
@@ -471,7 +484,8 @@ function App() {
         </dl>
       </>}
       <div className="encoder-row" hidden={view!=='Sensors'}>
-        <WheelPath wheels={connected?state?.wheels??null:null}/>
+        <WheelPath wheels={connected?state?.wheels??null:null}
+          controls={view==='Sensors'&&<DriveKeypad {...keypadProps} enabled={canDrive}/>}/>
         {view==='Sensors'&&<WheelTelemetry wheels={connected?state?.wheels??null:null}/>}
       </div>
       {view==='Sensors'&&<>

@@ -155,6 +155,7 @@ dt { color: var(--muted); }
 .overview-content>.card-title,.chat-panel .chat-title { flex: 0 0 auto; margin: 0 0 16px; }
 .overview-content .overview-title h1,.chat-panel .chat-title h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.25; }
 .overview-job { flex-shrink: 0; margin: 8px 0 0; font-size: .82rem; color: var(--muted); }
+.motor-pwm { margin: 0 0 8px; font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .header-status { display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding-right: 4px; }
 .header-listening { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--muted); font-size: .73rem; }
 .header-listening::before { content: ""; flex: 0 0 4px; height: 4px; border-radius: 50%; background: currentColor; }
@@ -426,6 +427,19 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .drive-key-left { grid-area: 2 / 1; --arrow-rotation: -90deg; }
 .drive-key-down { grid-area: 2 / 2; --arrow-rotation: 180deg; }
 .drive-key-right { grid-area: 2 / 3; --arrow-rotation: 90deg; }
+.drive-speed-selector {
+  grid-area: 1 / 3; display: grid; grid-template-rows: repeat(3,minmax(0,1fr));
+  gap: 2px; min-height: 0;
+}
+.drive-speed-selector button {
+  padding: 0 2px; min-height: 0; border-radius: 5px;
+  border-color: var(--line); background: var(--card); color: var(--muted);
+  font-size: clamp(.6rem, 8cqh, .8rem); line-height: 1;
+}
+.drive-speed-selector button[aria-pressed=true] {
+  color: var(--ink); border-color: var(--map-route); font-weight: 700;
+  background: color-mix(in srgb, var(--map-route) 25%, var(--card));
+}
 .drive-key-grid .drive-key {
   --key-travel: clamp(3px, 3.5cqh, 7px);
   display: grid; place-items: stretch; min-height: 0;
@@ -483,6 +497,7 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
   }
   .overview-camera .drive-key-grid .drive-key span { border-radius: 5px; }
   .overview-camera .drive-key-grid .drive-key span::before { width: 15px; }
+  .overview-camera .drive-speed-selector button { font-size: .6rem; }
   .overview-camera .camera-keypad p { position: static; width: auto; height: auto; font-size: .68rem; }
 }
 @media (max-width: 650px) {

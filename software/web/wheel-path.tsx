@@ -14,7 +14,7 @@ function wheel(pose:Pose,side:-1|0|1) {
   return [pose.x+forward*cos-lateral*sin,-(pose.y+forward*sin+lateral*cos)];
 }
 
-export function WheelPath({wheels}:{wheels:WheelSample|null}) {
+export function WheelPath({wheels,controls}:{wheels:WheelSample|null;controls?:React.ReactNode}) {
   const pose=wheels?.pose;
   const grid=useId();
   const [history,setHistory]=useState<Pose[]>([]);
@@ -60,24 +60,27 @@ export function WheelPath({wheels}:{wheels:WheelSample|null}) {
       <span className="wheel-caster">● Caster</span>
       <button disabled={!robot} onClick={()=>setHistory(robot?[robot]:[])}>Clear path</button>
     </div>
-    <svg viewBox={viewBox} role="img" aria-label="Top-down robot with left, right and caster wheel trails">
-      <defs><pattern id={grid} width=".1" height=".1" patternUnits="userSpaceOnUse">
-        <path d="M.1 0H0V.1" className="wheel-grid" vectorEffect="non-scaling-stroke"/>
-      </pattern></defs>
-      <rect {...plot} fill={`url(#${grid})`}/>
-      <g transform={`translate(${robot?.x??0} ${-(robot?.y??0)}) rotate(${-(robot?.yaw??0)*180/Math.PI})`}>
-        <path d="M.046 -.1125 H-.0665 A.1125 .1125 0 0 0 -.0665 .1125 H.046 Z"
-          className="wheel-body" vectorEffect="non-scaling-stroke"/>
-      </g>
-      <path d={trail(1)} className="wheel-left wheel-trail" vectorEffect="non-scaling-stroke"/>
-      <path d={trail(-1)} className="wheel-right wheel-trail" vectorEffect="non-scaling-stroke"/>
-      <path d={trail(0)} className="wheel-caster wheel-trail" vectorEffect="non-scaling-stroke"/>
-      <g transform={`translate(${robot?.x??0} ${-(robot?.y??0)}) rotate(${-(robot?.yaw??0)*180/Math.PI})`}>
-        <circle cx="0" cy={-track/2} r=".009" className="wheel-left"/>
-        <circle cx="0" cy={track/2} r=".009" className="wheel-right"/>
-        <circle cx={casterX} cy="0" r=".009" className="wheel-caster"/>
-      </g>
-    </svg>
+    <div className="wheel-path-body">
+      {controls}
+      <svg viewBox={viewBox} role="img" aria-label="Top-down robot with left, right and caster wheel trails">
+        <defs><pattern id={grid} width=".1" height=".1" patternUnits="userSpaceOnUse">
+          <path d="M.1 0H0V.1" className="wheel-grid" vectorEffect="non-scaling-stroke"/>
+        </pattern></defs>
+        <rect {...plot} fill={`url(#${grid})`}/>
+        <g transform={`translate(${robot?.x??0} ${-(robot?.y??0)}) rotate(${-(robot?.yaw??0)*180/Math.PI})`}>
+          <path d="M.046 -.1125 H-.0665 A.1125 .1125 0 0 0 -.0665 .1125 H.046 Z"
+            className="wheel-body" vectorEffect="non-scaling-stroke"/>
+        </g>
+        <path d={trail(1)} className="wheel-left wheel-trail" vectorEffect="non-scaling-stroke"/>
+        <path d={trail(-1)} className="wheel-right wheel-trail" vectorEffect="non-scaling-stroke"/>
+        <path d={trail(0)} className="wheel-caster wheel-trail" vectorEffect="non-scaling-stroke"/>
+        <g transform={`translate(${robot?.x??0} ${-(robot?.y??0)}) rotate(${-(robot?.yaw??0)*180/Math.PI})`}>
+          <circle cx="0" cy={-track/2} r=".009" className="wheel-left"/>
+          <circle cx="0" cy={track/2} r=".009" className="wheel-right"/>
+          <circle cx={casterX} cy="0" r=".009" className="wheel-caster"/>
+        </g>
+      </svg>
+    </div>
     <p>{!pose?'Waiting for live encoder pose. ':''}{robot&&(robot.calibrated?
       `10 cm grid · ${(robot.distance??0).toFixed(3)} m travelled`:
       `10 cm grid · ${(robot.distance??0).toFixed(3)} m nominal · assumed 1,000 ticks/rev and wheel polarity`)}</p>
