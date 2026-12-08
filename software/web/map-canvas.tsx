@@ -101,7 +101,7 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
       line(path,paper,false,8);
       line(path,routeColor,false,5);
     }
-    if(arrival) { const color=colorToken(mapColors.room);dot(arrival,color,7,paper);label(arrival,'Ankunft',color); }
+    if(arrival) { const color=colorToken(mapColors.room);dot(arrival,color,7,paper);label(arrival,'Navigationsziel',color); }
     if(start) { dot(start,routeColor,7,paper);label(start,'Start',routeColor); }
     if(goal) { dot(goal,routeColor,7);label(goal,'Ziel',routeColor); }
   },[grid,scale,theme,annotations,thumbnail,marks,drawing,path,start,goal,arrival,robot]);

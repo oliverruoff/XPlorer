@@ -135,7 +135,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
       return;
     }
     if(kind==='room'&&(!arrival||!inside(arrival,points))) {
-      setError('Setze den Ankunftspunkt innerhalb des Raums.');
+      setError('Wähle ein Navigationsziel innerhalb des Raums: Dort soll der Roboter ankommen.');
       return;
     }
     const next=[...editor.entries];
@@ -150,7 +150,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
     setError('');
     if(drawing) {
       if(drawing.boundary) {
-        if(!inside(point,drawing.points)) { setError('Setze den Ankunftspunkt innerhalb des Raums.');return; }
+        if(!inside(point,drawing.points)) { setError('Wähle ein Navigationsziel innerhalb des Raums: Dort soll der Roboter ankommen.');return; }
         setDrawing({...drawing,arrival:point});
       } else {
         const points=isPolygon(drawing.kind)?[...drawing.points,...(drawing.points.length<100?[point]:[])]:
@@ -248,7 +248,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
               {start&&<button onClick={resetRoute}>Start und Ziel zurücksetzen</button>}</div>
           </div>}
           {editor&&!drawing&&<div className="map-instructions">
-            <p>{step===1?'Zeichne die Räume einzeln ein. Jeder Raum erhält einen Namen und einen Ankunftspunkt.':
+            <p>{step===1?'Zeichne für jeden Raum den Umriss und vergib einen Namen. Wähle danach, wo der Roboter ankommen soll, wenn du ihn in diesen Raum schickst.':
               step===2?'Markiere Flächen, die der Pfadplaner meiden soll.':
               step===3?'Markiere wichtige Orte, etwa einen Schreibtisch oder den Eingang.':
               'Prüfe die Karte und speichere deine Änderungen. Sie erscheint links in der Kartenliste.'}</p>
@@ -256,17 +256,21 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
           </div>}
           {drawing&&<div className="map-instructions map-drawing" style={{borderInlineStartColor:`var(${mapColors[drawing.kind]})`}}>
             <label>Name für {kinds[drawing.kind]}<input maxLength={80} value={drawing.name} onChange={event=>setDrawing({...drawing,name:event.target.value})} autoFocus/></label>
-            <p role="status">{drawing.boundary?'Klicke innerhalb des Raums auf den Ankunftspunkt.':
+            <p role="status">{drawing.boundary?(drawing.arrival?'Navigationsziel gesetzt. Klicke an eine andere Stelle im Raum, um es zu verschieben.':
+              'Wähle das Navigationsziel: Klicke im Raum auf die Stelle, an der der Roboter ankommen soll.'):
               isPolygon(drawing.kind)?`Klicke die Eckpunkte der Reihe nach an. Ab drei Punkten schließt sich die Fläche. (${drawing.points.length} gesetzt)`:
               drawing.kind==='poi'?(drawing.points.length===1?'Klicke auf den Rand des gewünschten Bereichs.':'Setze den Mittelpunkt oder klicke erneut, um den Kreis neu zu zeichnen.'):
-              'Klicke auf die gewünschte Position.'}</p>
+               'Klicke auf die gewünschte Position.'}</p>
+            {drawing.kind==='room'&&<small>{drawing.boundary?
+              `Wenn du den Roboter ${drawing.name.trim()?`in „${drawing.name.trim()}“`:'in diesen Raum'} schickst, fährt er zu diesem Punkt. Wähle eine freie, gut erreichbare Stelle mit Abstand zu Wänden und Möbeln.`:
+              'Schritt 1 von 2: Raumumriss zeichnen. Danach legst du das Navigationsziel im Raum fest.'}</small>}
             <div className="map-actions">
               <button onClick={()=>{setDrawing(null);setError('');}}>Abbrechen</button>
               <button disabled={!drawing.points.length} onClick={()=>{
                 setDrawing(drawing.boundary?{...drawing,boundary:false,arrival:null}:{...drawing,points:drawing.points.slice(0,-1),arrival:null});setError('');
               }}>{drawing.boundary?'Ecken weiter bearbeiten':'Letzten Punkt entfernen'}</button>
               {drawing.points.length>0&&<button onClick={()=>setDrawing({...drawing,points:[],arrival:null,boundary:false})}>Neu zeichnen</button>}
-              {drawing.kind==='room'&&!drawing.boundary?<button className="map-primary" disabled={drawing.points.length<3} onClick={()=>setDrawing({...drawing,boundary:true})}>Umriss übernehmen</button>:
+              {drawing.kind==='room'&&!drawing.boundary?<button className="map-primary" disabled={drawing.points.length<3} onClick={()=>setDrawing({...drawing,boundary:true})}>Weiter: Navigationsziel wählen</button>:
                 <button className="map-primary" disabled={!drawing.name.trim()||(drawing.kind==='room'?!drawing.arrival:
                   drawing.kind==='keep-out'?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
             </div>
