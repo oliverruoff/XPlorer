@@ -90,7 +90,17 @@ The `esp32dev` firmware supports hold-to-drive control from Overview and Drive w
 
 For stationary LiDAR commissioning before measuring the mounting transform, set `XPLORER_LIDAR_RAW_ONLY=1`. The bridge publishes `/scan_raw` and suppresses `/scan` in this mode. Remove this setting and supply the measured `XPLORER_LASER_TF` to enable filtered scans.
 
-For a separate calibrated SLAM bench session, run the container with `ros2 launch /opt/xplorer/bringup.launch.py`. Supply `XPLORER_WHEEL_CALIBRATION` as signed left and right metres per encoder tick and positive track width in metres. Supply `XPLORER_LASER_TF` and `XPLORER_IMU_TF` as measured comma-separated x, y, z, yaw, pitch and roll offsets relative to `base_link`, in metres and radians. This launches the bridge, wheel/IMU EKF and SLAM Toolbox. The web map capture workflow currently uses the simulator.
+To enable hardware map capture, run the ROS container with `ros2 launch /opt/xplorer/bringup.launch.py` and omit `XPLORER_LIDAR_RAW_ONLY`. Supply `XPLORER_WHEEL_CALIBRATION` as signed left and right metres per encoder tick and positive track width in metres. Supply `XPLORER_LASER_TF` and `XPLORER_IMU_TF` as measured comma-separated x, y, z, yaw, pitch and roll offsets relative to `base_link`, in metres and radians. This launches the bridge, wheel/IMU EKF and SLAM Toolbox. Keep the same private socket mounted for the web dashboard. Enable `XPLORER_CAMERA=1` for the live driving view.
+
+The installed robot currently uses these provisional values:
+
+```sh
+XPLORER_WHEEL_CALIBRATION=0.0000864,-0.0000840,0.180
+XPLORER_LASER_TF=-0.0665,0,0.15775,-1.53589,0,0
+XPLORER_IMU_TF=0,0,0,0,0,0
+```
+
+The wheel values come from a measured floor run and an overhead photo of a turn. The laser position is from the axle and scan-plane geometry in STEP v102; the yaw comes from a scan of a target placed across the robot's forward direction. The planar EKF uses only the IMU's vertical gyro axis. Real sensors produced a live grid and pose while stationary; loop closure and accuracy while driving still need a floor trial.
 
 ### LD19 tray support mask
 
@@ -157,7 +167,7 @@ The full ARM64 `xplorer-ros` image built on the Pi. A device-free bench run star
 | Area | Present in this checkout | Required for physical acceptance |
 | --- | --- | --- |
 | Browser and manual controls | Authenticated API, WebSocket, hold-to-drive, exclusive lease, Stop, job state, simulator and host MJPEG | Disconnect behavior with measured wheel response |
-| Map revisions and editing | Immutable occupancy grids and annotations, draft editor, activation, floor revisions and simulator planning | Connect calibrated SLAM to browser capture, save pose graphs, integrate Nav2 and AMCL, build keep-out masks |
+| Map revisions and editing | Live SLAM grid capture, immutable occupancy grids and annotations, draft editor, activation, floor revisions and simulator planning | Validate capture with calibrated hardware, save pose graphs, integrate Nav2 and AMCL, build keep-out masks |
 | Localization | Simulator floor hints and a standalone stationary scan scorer with ambiguity tests | Generate and score real floor/pose hypotheses at runtime, detect carrying, verify against AMCL and independently measure pose and endpoint errors |
 | Hardware | ESP32 serial PWM/telemetry and watchdog, LD19 decoder and CAD mask, ROS topics and private power polling | Closed-loop wheel control, commissioned safety sensors, supervised control wiring and firmware watchdog measurement |
 | Voice and charging | Local robot sounds, photos and recording tools, local voice worker, simulated docking and tested final-approach policy | Validate utterances on ARM64 and add physical marker alignment and charge confirmation |
@@ -165,11 +175,11 @@ The full ARM64 `xplorer-ros` image built on the Pi. A device-free bench run star
 
 Record each hardware trial with software revision, configuration, floor and map revision. For designated targets record independent localization and endpoint errors separately, including misses, ambiguous attempts, maximum and fraction within 5 cm. The 5 cm requirement has no physical measurements yet. Use a separate record for angular error, recovery time and confirmed charging.
 
-### Stationary room mapping
+### Driving an entire floor for mapping
 
-Open **Map**, select or add a floor, and place the robot level where its LiDAR can see the room. Keep it still during capture. Save a draft, outline the room and its arrival point, add any keep-out polygons, then activate the finished revision. The preview leaves unseen cells unknown. Each capture makes a new map for the selected floor, so save independent room captures on separate map entries if you want to keep them available for matching.
+Open **Map → Neue Karte**, name the floor, and start capture. Once the live map and robot pose appear, hold WASD, an arrow key, or an on-screen direction to drive slowly through the rooms and hallways. Use the camera to see where you are driving and the SLAM grid to check coverage. Return to the starting area when possible so SLAM can close the loop, stop, and select **Aufnahme übernehmen**. This saves the current grid as a draft and opens the room editor. Unseen cells stay unknown.
 
-The dashboard reads scans through the private ROS socket. Update both the dashboard and the ROS bridge image to enable the live LiDAR view. In ROS raw-only mode the dashboard uses laser-relative coordinates and the nominal CAD support mask. The heading is relative to the captured map. Docking, navigation and motor output remain disabled on hardware. Automatic relocalization requires repeated, distinct matches in an active map and can leave the location unknown in symmetric or changed rooms.
+The dashboard reads scans and maps through the private ROS socket. Raw-only LiDAR remains available for sensor commissioning. Automatic relocalization requires repeated, distinct matches in an active map and can leave the location unknown in symmetric or changed rooms.
 
 Open **Settings → Voice** to control wake-word listening. Add one or more words or short phrases in **Settings → Voice**. The Pi checks them against its installed English model. Say any configured wake word, wait for the acknowledgement, then speak. Removing the last word pauses detection until another is added. The dashboard forwards the recognized text to Pi chat and persists the transcript, reply, and tool activity in **Logs**. The voice history follows the dashboard access policy, including token-free access when the dashboard is configured as open. It contains recognized text and does not store a microphone recording.
 

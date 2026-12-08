@@ -8,7 +8,7 @@ import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {mappingRequest,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,driveSpeeds} from '../drive-speed.ts';
@@ -42,16 +42,21 @@ export async function createApp(options:Options) {
   let imu:ImuSample|null=null;
   let wheels:WheelSample|null=null;
   let driveReady=false;
+  let slamReady=false;
+  let mappingSession:string|null=null;
+  let mappingBusy=false;
+  const mappingReady=()=>Boolean(slamReady&&driveReady&&robot.liveScan&&wheels?.pose?.calibrated&&Date.now()-wheels.observedAt<1500);
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   let drivePending=false,wasDriving=false;
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
-  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready)=>{
+  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready,slam)=>{
     robot.updatePower(power);
     imu=sample;
     wheels=encoders;
     driveReady=ready===true;
+    slamReady=slam===true;
     let moving=false;
     if(sample&&Date.now()-sample.observedAt<1500) {
       const magnitude=Math.hypot(sample.ax,sample.ay,sample.az);
@@ -284,7 +289,7 @@ export async function createApp(options:Options) {
     sessions.add(id);
     return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
-  const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,driveReady,
+  const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,driveReady,mappingReady:mappingReady(),
     imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
     wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null});
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
@@ -331,26 +336,76 @@ export async function createApp(options:Options) {
   app.get('/api/revisions',req=>robot.store.revisions(z.object({floor:name}).parse(req.query).floor));
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
   app.get('/api/maps',()=>robot.store.mapLibrary());
+  async function startMapping(floor:string) {
+    if(mappingBusy||robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
+    if(!options.simulated&&(!options.rosSocket||!mappingReady())) {
+      throw new Error('SLAM benötigt kalibrierte Radencoder, Live-LiDAR und einen erreichbaren Motorcontroller.');
+    }
+    mappingBusy=true;
+    manualLease=null;
+    try {
+      if(!options.simulated&&options.rosSocket) {
+        mappingSession=randomUUID();
+        await mappingRequest(options.rosSocket,'/mapping/start',mappingSession);
+      }
+      robot.startSetup(floor);
+      return dashboardState();
+    } finally {
+      mappingBusy=false;
+      if(!robot.setupFloor) stopMapping();
+    }
+  }
+  function stopMapping() {
+    if(mappingSession&&options.rosSocket) {
+      void mappingRequest(options.rosSocket,'/mapping/stop',mappingSession).catch(()=>{});
+      mappingSession=null;
+    }
+  }
+  async function liveMap() {
+    const session=mappingSession;
+    if(!session||!options.rosSocket||!robot.setupFloor) return robot.setupGrid();
+    const result=await mappingRequest(options.rosSocket,'/mapping');
+    if(mappingSession!==session) return null;
+    robot.setupSlam=result?.session===session?result:null;
+    return robot.setupGrid();
+  }
+  async function finishMapping(save:boolean) {
+    if(mappingBusy||!robot.setupFloor) throw new Error('Diese Aufnahme läuft nicht mehr.');
+    mappingBusy=true;
+    manualLease=null;
+    robot.stop();
+    const floor=robot.setupFloor;
+    try {
+      if(save) {
+        if(!options.simulated&&(!await liveMap()||robot.setupFloor!==floor)) {
+          throw new Error('Warte, bis eine SLAM-Karte verfügbar ist.');
+        }
+        return robot.saveSetup();
+      }
+      robot.setMode('remote');
+      return null;
+    } finally {
+      mappingBusy=false;
+      if(!robot.setupFloor) stopMapping();
+    }
+  }
   app.post('/api/map/capture',req=>{
     const {floor}=z.object({floor:name}).parse(req.body);
     if(robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
     if(robot.store.revisions(floor).length>0) throw new Error('Unter diesem Namen gibt es bereits eine Karte.');
-    if(!robot.simulated&&!robot.liveScan) throw new Error('Es liegt noch kein LiDAR-Scan vor.');
     robot.store.createFloor(floor);
-    robot.startSetup(floor);
-    return robot.state();
+    return startMapping(floor);
   });
-  app.post('/api/map/start',req=>{robot.startSetup(z.object({floor:name}).parse(req.body).floor);return robot.state();});
+  app.post('/api/map/start',req=>startMapping(z.object({floor:name}).parse(req.body).floor));
   app.get('/api/lidar',()=>robot.liveScan);
-  app.get('/api/map/live',(_,reply)=>robot.setupGrid()??reply.code(404).send({error:'No live map'}));
-  app.post('/api/map/capture/finish',req=>{
+  app.get('/api/map/live',async(_,reply)=>await liveMap()??reply.code(404).send({error:'No live map'}));
+  app.post('/api/map/capture/finish',async req=>{
     const {floor,save}=z.object({floor:name,save:z.boolean()}).parse(req.body);
     if(robot.setupFloor!==floor) throw new Error('Diese Aufnahme läuft nicht mehr.');
-    const map=save?robot.saveSetup():null;
-    if(!save) robot.setMode('remote');
-    return {map,state:robot.state()};
+    const map=await finishMapping(save);
+    return {map,state:dashboardState()};
   });
-  app.post('/api/map/save',()=>robot.saveSetup());
+  app.post('/api/map/save',()=>finishMapping(true));
   app.post('/api/map/activate',req=>{
     const {floor,id}=pair.parse(req.body);
     robot.setMode('remote');
@@ -555,24 +610,26 @@ export async function createApp(options:Options) {
       try {
         const {linear,angular,setupFloor,speed}=drive.parse(JSON.parse(String(message)));
         if(!options.simulated) {
-          if(!driveAuthorized||setupFloor!==undefined) throw new Error('Manual drive is only available on the configured LAN');
+          if(!driveAuthorized) throw new Error('Manual drive is only available on the configured LAN');
           if(!linear&&!angular) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
+          if(mappingBusy||(setupFloor??null)!==robot.setupFloor) return;
+          if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
           if(manualLease&&manualLease.until>now&&manualLease.id!==id) throw new Error('Another controller is driving');
           const speeds=[linear-angular*.0865,linear+angular*.0865];
-          const {maxDuty,pivotDuty}=driveSpeeds[speed];
+          const {maxDuty,pivotDuty}=driveSpeeds[setupFloor?'slow':speed];
           const scale=maxDuty/Math.max(.12,...speeds.map(Math.abs));
           // A stationary pivot needs more PWM to overcome motor breakaway.
-          const minimumDuty=linear===0?pivotDuty:32;
+          const minimumDuty=linear===0?(setupFloor?driveSpeeds.fast.pivotDuty:pivotDuty):32;
           const [left,right]=speeds.map(speed=>Math.sign(speed)*Math.max(minimumDuty,Math.round(Math.abs(speed)*scale)));
           manualLease={id,left,right,until:now+200};
           return;
         }
-        if((setupFloor??null)!==robot.setupFloor) return;
+        if(mappingBusy||(setupFloor??null)!==robot.setupFloor) return;
         robot.drive(id,linear,angular);
       } catch(error) { send(JSON.stringify({type:'drive-error',data:error instanceof Error?error.message:String(error)})); }
     });
@@ -586,11 +643,18 @@ export async function createApp(options:Options) {
     send(chatThinking(id));
     send(JSON.stringify({type:'drive-authorized',data:driveAuthorized}));
   });
-  robot.on('change',()=>broadcast('state',dashboardState()));
+  robot.on('change',()=>{
+    if(!robot.setupFloor&&mappingSession&&!mappingBusy) {
+      manualLease=null;
+      stopMapping();
+    }
+    broadcast('state',dashboardState());
+  });
   const timer=setInterval(()=>{
     robot.tick();
     if(!options.rosSocket||options.simulated||drivePending) return;
-    if(!driveReady||closing||(manualLease&&manualLease.until<=performance.now())) manualLease=null;
+    if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
+      (manualLease&&manualLease.until<=performance.now())) manualLease=null;
     const left=manualLease?.left??0,right=manualLease?.right??0;
     if(!left&&!right&&!wasDriving) return;
     wasDriving=Boolean(left||right);
@@ -600,7 +664,7 @@ export async function createApp(options:Options) {
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
-  app.addHook('preClose',async()=>{closing=true;cloudRequest?.abort();media.stop();camera.close();});
+  app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');

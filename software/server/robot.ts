@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
-import {scanMatcher,stationaryGrid} from './scan-map.ts';
+import {scanMatcher} from './scan-map.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,batteryCharge,voltageSampleInterval} from './battery.ts';
@@ -49,6 +49,7 @@ export class Robot extends EventEmitter {
   private lastMatch=0;
   private lastMotion=0;
   private setupSimulation:{world:Grid;grid:Grid;pose:Pose;lastScan:number}|null=null;
+  setupSlam:{grid:Grid;pose:Pose|null}|null=null;
   private previousMatch:{id:string;pose:Pose}|null=null;
 
   get liveScan() {
@@ -104,8 +105,7 @@ export class Robot extends EventEmitter {
   setupGrid() {
     if(this.mode!=='setup') return null;
     if(this.setupSimulation) return this.setupSimulation.grid;
-    const scan=this.liveScan;
-    return scan&&Date.now()-this.lastMotion>=1800?stationaryGrid(scan):null;
+    return this.setupSlam?.grid??null;
   }
   readonly jobs=new Map<string,Job>();
   readonly moves:Segment[]=[];
@@ -132,7 +132,7 @@ export class Robot extends EventEmitter {
       : null;
     const map=this.simulated&&this.revision&&this.pose?this.store.revision(this.revision):this.locationMap;
     const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
-    return {setupPose:this.setupSimulation?.pose??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
+    return {setupPose:this.setupSimulation?.pose??this.setupSlam?.pose??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:estimate?.remainingMinutes??null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging:this.simulated?this.charging:null,observedAt:this.simulated?Date.now():power?.observedAt??null},
@@ -163,6 +163,7 @@ export class Robot extends EventEmitter {
     this.activityAfter=performance.now()+60_000;
     this.setupFloor=null;
     this.setupSimulation=null;
+    this.setupSlam=null;
     this.emit('change');
   }
 
@@ -218,7 +219,7 @@ export class Robot extends EventEmitter {
     if(this.mode!=='setup'||!this.setupFloor) throw new Error('No mapping session');
     this.scanSimulation();
     const grid=this.setupGrid();
-    if(!grid) throw new Error('Hold the robot still and wait for a usable LiDAR scan');
+    if(!grid) throw new Error('Warte, bis eine SLAM-Karte verfügbar ist.');
     const draft=this.store.saveDraft(this.setupFloor,grid);
     this.setMode('remote');
     return draft;

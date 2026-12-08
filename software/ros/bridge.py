@@ -16,6 +16,7 @@ from ld19 import Decoder
 from lidar_mask import PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
+from drive_balance import DriveBalance
 
 
 class Bridge(Node):
@@ -27,6 +28,7 @@ class Bridge(Node):
         if os.getenv('XPLORER_LIDAR') and not transform and not raw_only:
             raise ValueError('Set XPLORER_LASER_TF before connecting the LD19')
         self.scan = None if raw_only else self.create_publisher(LaserScan, 'scan', qos_profile_sensor_data)
+        self.mapping = None
         cad_offset = os.getenv('XPLORER_LASER_CAD_OFFSET', '0,0')
         mask = PoleMask.from_transform(transform, cad_offset) if transform else PoleMask()
         self.samples = ScanBins(mask)
@@ -34,13 +36,17 @@ class Bridge(Node):
         self.encoders = self.create_publisher(JointState, 'encoder_counts', qos_profile_sensor_data)
         calibration = os.getenv('XPLORER_WHEEL_CALIBRATION')
         self.wheels = WheelOdometry(*map(float, calibration.split(','))) if calibration else None
-        # CAD geometry is known; encoder resolution and forward polarity still
-        # need commissioning on the installed wheels.
-        nominal_step = math.pi * .0685 / 1000
-        self.preview = self.wheels or WheelOdometry(nominal_step, -nominal_step, .173, max_speed=2.)
+        if os.getenv('XPLORER_SLAM') == '1' and transform and self.wheels and self.scan is not None:
+            from mapping import Mapping
+            self.mapping = Mapping(self)
+        # Encoder counts per turn were measured with the wheels unloaded.
+        # CAD tire diameter and track are still nominal until the floor trial.
+        circumference = math.pi * .0685
+        self.preview = self.wheels or WheelOdometry(circumference / 2497, -circumference / 2494, .173, max_speed=2.)
         self.wheel_segment = uuid4().hex
         self.controller_clock = None
         self.drive_command = (0, 0, 0.)
+        self.drive_balance = DriveBalance()
         self.drive_telemetry_at = -math.inf
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
         self.power = self.create_publisher(Float32MultiArray, 'power', qos_profile_sensor_data)
@@ -81,6 +87,7 @@ class Bridge(Node):
             try:
                 left, right, expires = self.drive_command
                 active = (left or right) and now < expires and self.drive_ready()
+                left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
                 self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:
@@ -113,6 +120,8 @@ class Bridge(Node):
                 if self.scan is not None:
                     scan.ranges, scan.intensities = filtered_ranges, filtered_intensities
                     self.scan.publish(scan)
+                    if self.mapping:
+                        self.mapping.scan(scan)
                 # The read-only dashboard can use a laser-relative frame even in ROS raw-only mode.
                 self.latest_scan = dict(
                     ranges=[round(value, 3) if math.isfinite(value) else None for value in filtered_ranges],
@@ -178,6 +187,7 @@ class Bridge(Node):
         if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= 150:
             wheels['motorDuty'] = motor_duty
         self.latest_wheels = wheels
+        self.drive_balance.observe(counts, time.monotonic(), motor_duty, self.preview.scale)
         if self.wheels and reading:
             x, y, yaw_angle, linear, angular = reading
             odom = Odometry()
@@ -226,8 +236,9 @@ def main():
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
-                                    'wheels': node.latest_wheels, 'driveReady': node.drive_ready()},
-                    node.manual_drive) if path else None
+                                    'wheels': node.latest_wheels, 'driveReady': node.drive_ready(),
+                                    'mappingReady': bool(node.mapping and node.mapping.ready())},
+                    node.manual_drive, node.mapping) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

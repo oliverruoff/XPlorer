@@ -25,7 +25,7 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean};
+type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
@@ -240,34 +240,10 @@ function App() {
     send(linear,angular,setupFloor);
     repeat.current=setInterval(()=>send(linear,angular,setupFloor),75);
   },[release,send]);
-  const setupDriveFloor=view==='Map'&&state?.simulated&&connected?state.setupFloor:null;
-  useEffect(()=>{
-    if(!setupDriveFloor) return;
-    const moves={ArrowUp:[.12,0],ArrowLeft:[0,.55],ArrowDown:[-.1,0],ArrowRight:[0,-.55]} as const;
-    let activeKey:string|null=null;
-    const down=(event:KeyboardEvent)=>{
-      if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
-        (event.target instanceof HTMLElement&&event.target.closest('input,textarea,select,[contenteditable]'))) return;
-      if(!Object.hasOwn(moves,event.key)) return;
-      event.preventDefault();
-      if(event.repeat) return;
-      activeKey=event.key;
-      const [linear,angular]=moves[event.key as keyof typeof moves];
-      hold(linear,angular,setupDriveFloor);
-    };
-    const up=(event:KeyboardEvent)=>{
-      if(event.key!==activeKey) return;
-      activeKey=null;
-      release();
-    };
-    window.addEventListener('keydown',down);
-    window.addEventListener('keyup',up);
-    return ()=>{
-      release();
-      window.removeEventListener('keydown',down);
-      window.removeEventListener('keyup',up);
-    };
-  },[setupDriveFloor]);
+  const setupFloor=state?.setupFloor;
+  const driveMapping=useCallback((linear:number,angular:number)=>{
+    if(setupFloor) hold(linear,angular,setupFloor);
+  },[hold,setupFloor]);
 
   useEffect(()=>{void api<State>('state').then(value=>{setState(value);setSystemPower(value.systemPower===true);setLoggedIn(true);},()=>setLoggedIn(false));},[]);
   useEffect(()=>{
@@ -348,7 +324,7 @@ function App() {
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
   const hardwareDrive=state?.simulated===false&&driveAuthorized;
-  const canDrive=connected&&(state?.simulated===true?state.mode==='remote':hardwareDrive&&state?.driveReady===true);
+   const canDrive=connected&&state?.mode==='remote'&&(state.simulated||hardwareDrive&&state.driveReady===true);
   const driveStatus=!connected?'Connecting…':state?.simulated?'Drive controls unavailable':
     !driveAuthorized?'Drive requires local network':'Motor controller offline';
   const keypadProps={
@@ -453,15 +429,8 @@ function App() {
           </form>
         </section>
       </div></div>}
-      <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} lidarReady={Boolean(scan)} theme={resolvedTheme} visible={view==='Map'} onState={setState}
-        stopDriving={release} driveControls={state.simulated&&state.setupFloor?<div className="directions" role="group" aria-label="Fahrsteuerung der Simulation">
-          {([['↑','Vorwärts',.12,0],['←','Links',0,.55],['↓','Rückwärts',-.1,0],['→','Rechts',0,-.55]] as const).map(([arrow,label,linear,angular])=><button
-            key={label} aria-label={label} disabled={!setupDriveFloor}
-            onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);hold(linear,angular,setupDriveFloor??undefined);}}
-            onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
-            onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular,setupDriveFloor??undefined);}}}
-            onKeyUp={event=>{if(event.key===' '||event.key==='Enter') release();}} onBlur={release}>{arrow}</button>)}
-        </div>:null}/>}</div>
+      <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
+        driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release}/>}</div>
       {view==='Drive'&&<section><h2>Drive</h2>{state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>

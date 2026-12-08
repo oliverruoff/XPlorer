@@ -4,8 +4,10 @@ import math
 import os
 
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess
+from launch.actions import ExecuteProcess, IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
+from ament_index_python.packages import get_package_share_directory
 
 
 ROOT = Path(__file__).parent
@@ -28,12 +30,16 @@ def static_transform(child, values):
 
 def generate_launch_description():
     required_numbers('XPLORER_WHEEL_CALIBRATION', 3)
+    slam_launch = Path(get_package_share_directory('slam_toolbox'))/'launch'/'online_async_launch.py'
     return LaunchDescription([
-        ExecuteProcess(cmd=['python3', str(ROOT/'bridge.py')], output='screen'),
+        ExecuteProcess(cmd=['python3', str(ROOT/'bridge.py')], output='screen',
+                       additional_env={'XPLORER_SLAM': '1'}),
         static_transform('laser', required_numbers('XPLORER_LASER_TF', 6)),
         static_transform('imu_link', required_numbers('XPLORER_IMU_TF', 6)),
         Node(package='robot_localization', executable='ekf_node', name='ekf_filter_node',
              parameters=[str(ROOT/'config'/'ekf.yaml')]),
-        Node(package='slam_toolbox', executable='async_slam_toolbox_node', name='slam_toolbox',
-             parameters=[str(ROOT/'config'/'slam.yaml')]),
+        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(slam_launch)), launch_arguments={
+            'slam_params_file': str(ROOT/'config'/'slam.yaml'),
+            'use_sim_time': 'false',
+        }.items()),
     ])

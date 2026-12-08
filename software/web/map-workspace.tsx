@@ -1,10 +1,11 @@
-import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
 import {inside,route} from '../server/planning.ts';
 import type {Robot} from '../server/robot.ts';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
+import {DriveKeypad} from './drive-keypad.tsx';
 
-type State=ReturnType<Robot['state']>;
+type State=ReturnType<Robot['state']>&{mappingReady?:boolean};
 type LibraryEntry={active:string|null;map:Revision};
 type Editor={base:Revision;entries:Annotation[];step:number;creating:boolean};
 type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
@@ -21,9 +22,10 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
   return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null};
 }
 
-export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onState,driveControls,stopDriving}:{
-  api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;lidarReady:boolean;
-  theme:string|null;visible:boolean;onState:(state:State)=>void;driveControls:ReactNode;stopDriving:()=>void;
+export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving}:{
+  api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;
+  theme:string|null;visible:boolean;onState:(state:State)=>void;driveAuthorized:boolean;
+  startDriving:(linear:number,angular:number)=>void;stopDriving:()=>void;
 }) {
   const [library,setLibrary]=useState<LibraryEntry[]>([]);
   const [loaded,setLoaded]=useState(false);
@@ -31,6 +33,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
   const [setup,setSetup]=useState(false);
   const [floorName,setFloorName]=useState('');
   const [grid,setGrid]=useState<Grid|null>(null);
+  const [cameraFailed,setCameraFailed]=useState(false);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
   const [testing,setTesting]=useState(false);
@@ -44,6 +47,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
   const lock=useRef(false);
   const captureFloor=state.setupFloor;
   const captureOpen=setup||Boolean(captureFloor);
+  const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
   const step=editor?.step??0;
@@ -74,6 +78,7 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
 
   useEffect(()=>{
     setGrid(null);
+    setCameraFailed(false);
     if(!captureFloor||!visible||!connected) return;
     let current=true;
     let timer:ReturnType<typeof setTimeout>;
@@ -215,20 +220,40 @@ export function MapWorkspace({api,state,connected,lidarReady,theme,visible,onSta
         </ol>}
         {captureOpen?<div className="map-content">
           <h2>{captureFloor??'Neue Karte erstellen'}</h2>
-          {captureFloor?<><p>{state.simulated?'Fahre mit den Pfeiltasten durch die Simulation, um weitere Bereiche der Karte aufzudecken.':'Halte XPlorer ruhig. Speichere die Aufnahme, sobald du die Flächen erkennen kannst, die du einzeichnen möchtest.'}</p>
-            {!state.simulated&&<p role="status">Der Fahrantrieb ist gesperrt. Die LiDAR-Aufnahme am Roboter läuft im Stillstand.</p>}
-            {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
-              <div className="map-empty" role="status">{connected?'Warte auf einen brauchbaren LiDAR-Scan …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
-            {driveControls}
+          <ul className="map-instructions">
+            <li>Stelle XPlorer auf eine ebene Fläche, öffne die Türen der Etage und starte die Aufnahme.</li>
+            <li>Fahre langsam mit WASD, den Pfeiltasten oder den eingeblendeten Tasten durch alle erreichbaren Räume und Flure. Beim Loslassen hält der Roboter an.</li>
+            <li>Beobachte das Kamerabild und die Live-Karte. Fahre in noch nicht erfasste Bereiche und kehre möglichst zum Startpunkt zurück, damit SLAM die Runde abgleichen kann.</li>
+            <li>Halte an und prüfe die Abdeckung. Wähle dann „Aufnahme übernehmen“, um Räume, No-Go-Zonen und interessante Orte zu planen.</li>
+          </ul>
+          {captureFloor?<><div className="map-capture-live">
+            <section aria-label="Live-Karte">
+              <h3>Live-Karte</h3>
+              {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
+                <div className="map-empty" role="status">{connected?'Warte auf die erste SLAM-Karte …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
+            </section>
+            <section aria-label="Kamera und Fahrsteuerung">
+              <h3>Live-Kamera</h3>
+              {state.simulated?<p>In der Simulation gibt es kein Kamerabild.</p>:
+                cameraFailed?<div className="sensor-placeholder"><p>Kamera nicht verfügbar.</p><button onClick={()=>setCameraFailed(false)}>Kamera erneut verbinden</button></div>:
+                  visible&&connected&&<img className="video camera-panel" src="/api/camera" alt="Live-Kamerabild von XPlorer" onError={()=>setCameraFailed(true)}/>}
+              <DriveKeypad mapping simulated={state.simulated}
+                enabled={visible&&connected&&!busy&&mappingReady&&(state.simulated||Boolean(grid&&state.setupPose))}
+                status={!connected?'Verbindung unterbrochen':mappingReady?'Warte auf die SLAM-Position …':'Fahrsteuerung oder SLAM nicht verfügbar'}
+                start={startDriving} stop={stopDriving}/>
+            </section>
+          </div>
             <div className="map-actions"><button disabled={busy||!connected} onClick={()=>completeCapture(false)}>Aufnahme verwerfen</button>
               <button className="map-primary" disabled={busy||!grid||!connected} onClick={()=>completeCapture(true)}>Aufnahme übernehmen</button></div>
-          </>:<><p>{state.simulated?'Gib der Etage einen Namen und starte die simulierte LiDAR-Aufnahme.':'Gib der Etage einen Namen und stelle XPlorer waagerecht mit freier Sicht auf. Die Aufnahme erfasst den Bereich, den der LiDAR von diesem Standort aus sieht.'}</p>
+          </>:<>
             <form onSubmit={event=>{event.preventDefault();void run(async()=>onState(await api<State>('map/capture',{floor:floorName})));}}>
               <label>Etagenname<input placeholder="z. B. Erdgeschoss" value={floorName} onChange={event=>setFloorName(event.target.value)} maxLength={80} required autoFocus/></label>
               <button type="button" onClick={()=>{setSetup(false);setError('');}} disabled={busy}>Abbrechen</button>
-              <button className="map-primary" disabled={busy||!floorName.trim()||!connected||(!state.simulated&&!lidarReady)}>LiDAR-Aufnahme starten</button>
+              <button className="map-primary" disabled={busy||!floorName.trim()||!connected||!mappingReady}>LiDAR-Aufnahme starten</button>
             </form>
-            {!state.simulated&&!lidarReady&&<p role="status">Warte auf LiDAR-Daten.</p>}
+            {!state.simulated&&!mappingReady&&<p role="status">{!connected?'Warte auf die Verbindung zum Roboter.':
+              !driveAuthorized?'Die Fahrsteuerung ist nur aus dem freigegebenen lokalen Netz verfügbar.':
+                'Für die Aufnahme müssen SLAM, der LiDAR, kalibrierte Radencoder und der Motorcontroller bereit sein.'}</p>}
           </>}
         </div>:map?<div className="map-content">
           <div className="map-title">

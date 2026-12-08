@@ -7,15 +7,20 @@ from socketserver import UnixStreamServer
 import socket
 import stat
 from threading import Thread
+from uuid import UUID
 
 
-def serve(path, snapshot, manual_drive=None):
+def serve(path, snapshot, manual_drive=None, mapping=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != '/state':
+            if self.path == '/state':
+                value = snapshot()
+            elif self.path == '/mapping' and mapping is not None:
+                value = mapping.snapshot()
+            else:
                 self.send_error(404)
                 return
-            body = json.dumps(snapshot(), allow_nan=False).encode()
+            body = json.dumps(value, allow_nan=False, separators=(',', ':')).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -26,6 +31,18 @@ def serve(path, snapshot, manual_drive=None):
             pass
 
         def do_POST(self):
+            if self.path in ('/mapping/start', '/mapping/stop') and mapping is not None:
+                try:
+                    if int(self.headers.get('Content-Length', 0)) != 36:
+                        raise ValueError()
+                    session = str(UUID(self.rfile.read(36).decode('ascii')))
+                except ValueError:
+                    self.send_error(400)
+                    return
+                action = mapping.start if self.path.endswith('/start') else mapping.stop
+                self.send_response(204 if action(session) else 409)
+                self.end_headers()
+                return
             if self.path != '/manual-drive' or manual_drive is None:
                 self.send_error(404)
                 return

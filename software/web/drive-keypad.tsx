@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useId,useRef,useState} from 'react';
 import {driveSpeedOptions,type DriveSpeed} from '../drive-speed.ts';
 
 const directions={
@@ -13,10 +13,12 @@ const keyboard:Record<string,Direction|undefined>={
   w:'up',a:'left',s:'down',d:'right'
 };
 
-export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop}:{
+export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping,simulated}:{
   enabled:boolean;status:string;speed?:DriveSpeed;changeSpeed?:(speed:DriveSpeed)=>void;
   start:(linear:number,angular:number)=>void;stop:()=>void;
+  mapping?:boolean;simulated?:boolean;
 }) {
+  const statusId=useId();
   const panel=useRef<HTMLDivElement>(null);
   const held=useRef(new Map<string,Direction>());
   const [pressed,setPressed]=useState<ReadonlySet<Direction>>(new Set());
@@ -74,11 +76,12 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop}:{
   },[enabled,press,release]);
 
   return <div ref={panel} className="camera-keypad">
-    <div className="drive-key-grid" role="group" aria-label="Drive controls" aria-describedby="camera-drive-status">
+    <div className="drive-key-grid" role="group" aria-label={mapping?(simulated?'Fahrsteuerung der Simulation':'Fahrsteuerung für die Kartenaufnahme'):'Drive controls'} aria-describedby={statusId}>
       {(Object.keys(directions) as Direction[]).map(direction=>{
         const {label,shortcut}=directions[direction];
         return <button key={direction} type="button" className={'drive-key drive-key-'+direction}
-          aria-label={label} aria-keyshortcuts={shortcut+' Arrow'+direction[0].toUpperCase()+direction.slice(1)}
+          aria-label={mapping?{up:'Vorwärts',left:'Links',down:'Rückwärts',right:'Rechts'}[direction]:label}
+          aria-keyshortcuts={shortcut+' Arrow'+direction[0].toUpperCase()+direction.slice(1)}
           data-pressed={pressed.has(direction)} disabled={!enabled}
           onPointerDown={event=>{
             if(event.button!==0) return;
@@ -108,6 +111,6 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop}:{
         </button>)}
       </div>}
     </div>
-    <p id="camera-drive-status">{enabled?'WASD / arrows':status}</p>
+    <p id={statusId} className="drive-key-status">{enabled?(mapping?'WASD / Pfeiltasten':'WASD / arrows'):status}</p>
   </div>;
 }

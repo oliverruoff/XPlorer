@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'software' / 'ros'))
 from docking import DockApproach, Observation
+from drive_balance import DriveBalance
 from ld19 import Decoder, crc8
 from lidar_mask import POLE_CENTERS, POLE_RADIUS, PoleMask, ScanBins
 from odometry import WheelOdometry, counter_delta
@@ -18,6 +19,23 @@ from supervisor import Supervisor
 
 
 class RoboticsTests(unittest.TestCase):
+    def test_drive_balance_trims_faster_wheel_and_resets_on_stop_or_turn(self):
+        scales = (1., -1.)
+        for direction in (1, -1):
+            balance = DriveBalance()
+            duty = 90 * direction
+            initial = (110 * direction, 75 * direction)
+            self.assertEqual(balance.output(duty, duty, 0), initial)
+            balance.observe((0, 0), .1, initial, scales)
+            balance.observe((70 * direction, (-140 * direction) % 2**32), .2, initial, scales)
+            left, right = balance.output(duty, duty, .21)
+            self.assertGreater(abs(left), abs(initial[0]))
+            self.assertLess(abs(right), abs(initial[1]))
+            self.assertEqual(balance.output(duty, duty, .5), initial)
+            self.assertEqual(balance.output(0, 0, .51), (0, 0))
+            self.assertEqual(balance.output(duty, -duty, .6), (duty, -duty))
+            self.assertEqual(balance.output(duty, duty, .7), initial)
+
     @unittest.skipUnless(os.name == 'posix', 'Unix socket permissions require Linux')
     def test_local_api_recovers_stale_socket_and_preserves_live_server(self):
         from local_api import serve

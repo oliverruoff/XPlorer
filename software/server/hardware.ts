@@ -25,6 +25,41 @@ const wheelSample=z.object({
 });
 export type WheelSample=z.infer<typeof wheelSample>;
 
+const slamMap=z.object({
+  session:z.uuid(),
+  grid:z.object({
+    width:z.int().positive(),height:z.int().positive(),resolution:z.number().positive(),
+    origin:z.object({x:z.number(),y:z.number()}),
+    cells:z.array(z.int().min(-1).max(100)).max(1_000_000)
+  }).refine(grid=>grid.cells.length===grid.width*grid.height),
+  pose:z.object({x:z.number(),y:z.number(),heading:z.number()}).nullable()
+});
+
+export async function mappingRequest(socketPath:string,path:'/mapping'|'/mapping/start'|'/mapping/stop',session?:string) {
+  return new Promise<z.infer<typeof slamMap>|null>((resolve,reject)=>{
+    const request=sendRequest({
+      socketPath,path,method:session?'POST':'GET',signal:AbortSignal.timeout(1500),
+      headers:session?{'Content-Length':session.length}:undefined
+    },response=>{
+      let text='';
+      response.setEncoding('utf8');
+      response.on('data',chunk=>{
+        text+=chunk;
+        if(text.length>4_100_000) request.destroy(new Error('SLAM-Karte ist zu groß.'));
+      });
+      response.on('error',reject);
+      response.on('end',()=>{
+        if(response.statusCode===204) return resolve(null);
+        if(response.statusCode!==200) return reject(new Error('SLAM ist derzeit nicht bereit.'));
+        try {resolve(slamMap.nullable().parse(JSON.parse(text)));}
+        catch(error) {reject(error);}
+      });
+    });
+    request.on('error',reject);
+    request.end(session);
+  });
+}
+
 export function writeManualDrive(socketPath:string,left:number,right:number,done:()=>void) {
   const body=`${left} ${right}`;
   const request=sendRequest({
@@ -36,7 +71,7 @@ export function writeManualDrive(socketPath:string,left:number,right:number,done
   request.end(body);
 }
 
-export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean)=>void) {
+export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean,mappingReady?:boolean)=>void) {
   let pending=false;
   const timer=setInterval(()=>{
     if(pending) return;
@@ -54,7 +89,7 @@ export function pollHardware(socketPath:string,update:(power:PowerSample|null,im
           const value=JSON.parse(text);
           update(sample.safeParse(value).data??null,imuSample.safeParse(value?.imu).data??null,
             scanSample.safeParse(value?.scan).data??null,wheelSample.safeParse(value?.wheels).data??null,
-            value?.driveReady===true);
+            value?.driveReady===true,value?.mappingReady===true);
         } catch {update(null,null,null,null);}
       });
     });

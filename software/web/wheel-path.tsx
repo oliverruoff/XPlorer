@@ -83,7 +83,7 @@ export function WheelPath({wheels,controls}:{wheels:WheelSample|null;controls?:R
     </div>
     <p>{!pose?'Waiting for live encoder pose. ':''}{robot&&(robot.calibrated?
       `10 cm grid · ${(robot.distance??0).toFixed(3)} m travelled`:
-      `10 cm grid · ${(robot.distance??0).toFixed(3)} m nominal · assumed 1,000 ticks/rev and wheel polarity`)}</p>
+      `10 cm grid · ${(robot.distance??0).toFixed(3)} m nominal · wheel size and track not yet calibrated`)}</p>
     {wheels?.channels&&<p className="muted">Signal edges A / B · Left {wheels.channels.slice(0,2).join(' / ')}
       {' · '}Right {wheels.channels.slice(2).join(' / ')}</p>}
     {missingChannels.length>0&&<p role="status">No signal on {missingChannels.join(', ')}. The affected wheel has no reliable direction or distance.</p>}

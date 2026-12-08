@@ -351,6 +351,13 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .map-instructions p:last-child { margin:0; }
 .map-instructions small { color:var(--muted); }
 .map-instructions .map-actions { margin-top:8px; }
+.map-content ul.map-instructions { padding-inline-start:32px; }
+.map-content ul.map-instructions li + li { margin-top:5px; }
+.map-capture-live { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:16px; }
+.map-capture-live > section { min-width:0; }
+.map-capture-live h3 { margin:10px 0 6px; }
+.map-capture-live .camera-panel { width:100%; display:block; }
+.map-capture-live .camera-keypad { height:145px; margin-top:8px; }
 .map-drawing { border-inline-start:4px solid; }
 .map-drawing label { max-width:330px; margin-bottom:8px; }
 .map-board { display:flex; justify-content:center; background:var(--well); border-radius:13px; padding:8px; margin:10px 0 6px; }

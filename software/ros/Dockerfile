@@ -4,6 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 WORKDIR /opt/xplorer
-COPY bridge.py ld19.py lidar_mask.py supervisor.py local_api.py relocalization.py odometry.py docking.py bringup.launch.py ./
+COPY bridge.py ld19.py lidar_mask.py supervisor.py local_api.py relocalization.py odometry.py drive_balance.py docking.py mapping.py bringup.launch.py ./
 COPY config ./config
 CMD ["python3", "bridge.py"]
