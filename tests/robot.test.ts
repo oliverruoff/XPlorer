@@ -5,8 +5,120 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp} from '../software/server/app.ts';
 import {demoGrid,route} from '../software/server/planning.ts';
+import {manualWheelDuty} from '../software/drive-speed.ts';
+import {driveRoute,scanObstruction} from '../software/server/navigation.ts';
 
 const token='local-testing-token';
+
+test('manual steering counter-rotates both wheels and keeps loaded duties during curves',()=>{
+  assert.deepEqual(manualWheelDuty(0,.55,'slow'),[-110,110]);
+  assert.deepEqual(manualWheelDuty(0,-.55,'slow'),[110,-110]);
+  assert.deepEqual(manualWheelDuty(.12,0,'slow'),[90,90]);
+  assert.deepEqual(manualWheelDuty(.12,.55,'slow'),[97,93]);
+  assert.deepEqual(manualWheelDuty(-.1,.55,'slow'),[-136,-66]);
+  assert.deepEqual(manualWheelDuty(0,0,'slow'),[0,0]);
+});
+
+test('LiDAR distinguishes nearby side clearance, obstacles and absent coverage',()=>{
+  const clear=Array.from({length:360},()=>2 as number|null);
+  const scan=(ranges:(number|null)[])=>({ranges,yaw:0,observedAt:100});
+  const side=[...clear];
+  side[220]=.26;
+  assert.equal(scanObstruction(scan(side),null),null);
+  const ahead=[...clear];
+  ahead[180]=.17;
+  assert.match(scanObstruction(scan(ahead),null)??'',/Hindernis/);
+  assert.match(scanObstruction(scan(clear.map(()=>null)),null)??'',/sichtbar/);
+});
+
+test('body-fixed LiDAR echo mask still detects an obstacle along the same ray',()=>{
+  const ranges=Array.from({length:360},()=>2);
+  const scan={yaw:-1.53589,ranges,observedAt:100};
+  ranges[296]=.09;
+  assert.equal(scanObstruction(scan,null),null);
+  assert.equal(scanObstruction(scan,.6),null);
+  ranges[296]=.17;
+  assert.match(scanObstruction(scan,null)??'',/17 cm/);
+  ranges[296]=2;
+  ranges[306]=.09;
+  assert.equal(scanObstruction(scan,null),null);
+});
+
+test('navigation waits through a transient obstruction and resumes after two new clear scans',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let reading=0,movedAt=0;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      reading++;
+      const observedAt=Math.min(reading,3)+(reading>=5?1:0);
+      const ranges=Array.from({length:360},()=>2);
+      if(reading<=2) ranges[180]=.17;
+      return {scan:{ranges,yaw:0,observedAt},wheels:{left:0,right:0,observedAt,
+        pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      if(left||right) {
+        movedAt=reading;
+        controller.abort();
+      }
+    },
+    pose() {}
+  },false),{name:'AbortError'});
+  assert.equal(movedAt,5);
+});
+
+test('a forward stall tries every drive profile without reversing into an obstacle',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const requested=new Set<number>();
+  let finalDuty=-1;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],AbortSignal.timeout(4500),{
+    async read() {
+      const observedAt=Date.now();
+      const ranges=Array.from({length:360},()=>2);
+      ranges[0]=.19;
+      return {scan:{ranges,yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      assert.equal(left,right);
+      assert.ok(left>=0);
+      if(left>0) requested.add(left);
+      finalDuty=left;
+    },
+    pose() {}
+  },false),/maximaler Leistung; Rückweg nicht sicher frei/);
+  assert.deepEqual([...requested],[90,120,150]);
+  assert.equal(finalDuty,0);
+});
+
+test('a forward stall backs up once and retries with the fast profile',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  let x=0,duty=0,reversing=false,firstRetryDuty=0,furthestBack=0;
+  await driveRoute(map,start,[{...start,x:.25}],AbortSignal.timeout(8000),{
+    async read() {
+      if(duty<0) x-=.012;
+      if(duty>0&&reversing) x+=.012;
+      furthestBack=Math.min(furthestBack,x);
+      const observedAt=Date.now();
+      return {scan:{ranges:Array.from({length:360},()=>2),yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,x,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      assert.equal(left,right);
+      if(left<0) reversing=true;
+      if(left>0&&reversing&&!firstRetryDuty) firstRetryDuty=left;
+      duty=left;
+    },
+    pose() {}
+  },false);
+  assert.ok(furthestBack<=-.15&&furthestBack>=-.20);
+  assert.equal(firstRetryDuty,150);
+  assert.equal(duty,0);
+});
 
 test('LAN flow covers map revisions, motion ownership and provider failure',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'xplorer-test-'));
@@ -81,6 +193,51 @@ test('LAN flow covers map revisions, motion ownership and provider failure',asyn
   } finally {await app.close();rmSync(directory,{recursive:true,force:true});}
 });
 
+test('click navigation uses the active revision and Pi deletion requires dashboard approval',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'xplorer-navigation-'));
+  const {app,robot}=await createApp({directory,token,openDashboard:true,simulated:true,provider:'simulator'});
+  const post=async(path:string,payload:object)=>{
+    const result=await app.inject({method:'POST',url:'/api/'+path,payload});
+    assert.equal(result.statusCode,200,result.body);
+    return result.json();
+  };
+  try {
+    const map=robot.store.saveDraft('Ground Floor',demoGrid());
+    await post('map/activate',{floor:map.floor,id:map.id});
+    await post('command/relocalize',{floor:map.floor});
+    await post('mode',{mode:'autonomous'});
+    const created=await post('command/create-poi',{name:'Entrance',center:{x:.2,y:.2}});
+    const preview=await post('map/navigation-preview',{revision:created.revision,x:.2,y:.2});
+    assert.deepEqual(preview.points.at(-1),{x:.2,y:.2,heading:0});
+    assert.notEqual(robot.job?.action,'navigate-point');
+    const stale=await app.inject({method:'POST',url:'/api/command/navigate-point',payload:{revision:map.id,x:.2,y:.2}});
+    assert.equal(stale.statusCode,409);
+    const job=await post('command/navigate-point',{revision:created.revision,x:.2,y:.2});
+    assert.equal((await post('navigation/control',{id:job.id,action:'pause'})).status,'paused');
+    const pausedAt=robot.pose;
+    await new Promise(resolve=>setTimeout(resolve,150));
+    assert.deepEqual(robot.pose,pausedAt);
+    assert.equal((await post('navigation/control',{id:job.id,action:'resume'})).status,'running');
+    await testJob(job.id);
+    assert.deepEqual(robot.pose,{x:.2,y:.2,heading:0});
+    const cancelled=await post('command/navigate-point',{revision:created.revision,x:.6,y:.2});
+    await post('navigation/control',{id:cancelled.id,action:'pause'});
+    assert.equal((await post('navigation/control',{id:cancelled.id,action:'cancel'})).status,'cancelled');
+    const pending=await post('command/delete-poi',{name:'entrance'});
+    assert.equal(pending.status,'confirmation required');
+    const before=await post('command/get-map',{at:{x:.2,y:.2}});
+    assert.equal(before.query.occupancy,'free');
+    assert.equal(before.annotations[0].name,'Entrance');
+    await post('map/poi-deletion',{id:pending.id,approve:true});
+    assert.deepEqual((await post('command/get-map',{})).annotations,[]);
+  } finally {await app.close();rmSync(directory,{recursive:true,force:true});}
+
+  async function testJob(id:string) {
+    for(let i=0;i<60&&robot.jobs.get(id)?.status==='running';i++) await new Promise(resolve=>setTimeout(resolve,35));
+    assert.equal(robot.jobs.get(id)?.status,'completed');
+  }
+});
+
 test('planner rejects unreachable points and inflated keep-out footprint',()=>{
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
   const start={x:0,y:0,heading:0};
@@ -105,7 +262,7 @@ test('hardware configuration cannot move or claim simulation telemetry',async()=
     assert.match(JSON.stringify(robot.command('get-lidar-scan',{})),/unavailable/);
     assert.equal(robot.state().telemetry.observedAt,null);
     assert.equal(robot.state().telemetry.battery,null);
-    for (const [voltage,battery] of [[9,0],[11.25,50],[12.6,100],[13,100]]) {
+    for (const [voltage,battery] of [[9,0],[11.25,35],[12.6,100],[13,100]]) {
       robot.power={voltage,current:0,observedAt:Date.now()};
       assert.equal(robot.state().telemetry.battery,battery);
     }

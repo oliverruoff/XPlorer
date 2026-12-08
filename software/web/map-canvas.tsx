@@ -1,4 +1,4 @@
-import {useEffect,useRef} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {Annotation,Grid,Pose} from '../server/schema.ts';
 
 export type MapPoint=Pick<Pose,'x'|'y'>;
@@ -6,17 +6,26 @@ export const mapColors={room:'--map-room','keep-out':'--map-keep-out',poi:'--map
 const noPoints:MapPoint[]=[];
 const noAnnotations:Annotation[]=[];
 
-export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,marks=noPoints,drawing,path,start,goal,arrival,robot,onPoint}:{
-  grid:Grid;annotations?:Annotation[];theme:string|null;thumbnail?:boolean;
-  marks?:MapPoint[];drawing?:Annotation['kind'];path?:MapPoint[]|null;
-  start?:MapPoint|null;goal?:MapPoint|null;arrival?:MapPoint|null;robot?:Pose|null;onPoint?:(point:MapPoint)=>void;
+export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,fit=false,marks=noPoints,drawing,path,drivingRoute=false,start,goal,arrival,robot,lastKnown=false,onPoint,view}:{
+  grid:Grid;annotations?:Annotation[];theme:string|null;thumbnail?:boolean;fit?:boolean;
+  view?:{zoom:number;x:number;y:number};
+  marks?:MapPoint[];drawing?:Annotation['kind'];path?:MapPoint[]|null;drivingRoute?:boolean;
+  start?:MapPoint|null;goal?:MapPoint|null;arrival?:MapPoint|null;robot?:Pose|null;lastKnown?:boolean;onPoint?:(point:MapPoint)=>void;
 }) {
   const canvas=useRef<HTMLCanvasElement>(null);
   const background=useRef<HTMLCanvasElement|null>(null);
+  const [displayWidth,setDisplayWidth]=useState(0);
   const scale=thumbnail?4:Math.max(4,Math.min(20,Math.floor(1080/Math.max(grid.width,grid.height))));
   const {width,height,resolution,origin,cells}=grid;
   const x=(value:number)=>(value-origin.x)/resolution*scale;
   const y=(value:number)=>(height-(value-origin.y)/resolution)*scale;
+
+  useEffect(()=>{
+    if(thumbnail) return;
+    const observer=new ResizeObserver(([entry])=>setDisplayWidth(entry.contentRect.width));
+    observer.observe(canvas.current!);
+    return ()=>observer.disconnect();
+  },[thumbnail]);
 
   useEffect(()=>{
     const node=canvas.current!;
@@ -37,9 +46,8 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
     const context=canvas.current!.getContext('2d')!;
     const palette=getComputedStyle(canvas.current!);
     const colorToken=(name:string)=>palette.getPropertyValue(name).trim();
-    const routeColor=colorToken('--map-route');
+    const routeColor=drivingRoute?'#e33545':colorToken('--map-route');
     const paper=colorToken('--map-free');
-    const robotColor=colorToken('--map-robot');
     context.drawImage(background.current!,0,0);
     context.lineJoin='round';
     context.lineCap='round';
@@ -93,21 +101,51 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
       if(drawing==='poi'&&marks.length===2) dot(marks[0],color,Math.hypot(marks[1].x-marks[0].x,marks[1].y-marks[0].y)/resolution*scale,color+'36');
       marks.forEach(point=>dot(point,color,5,paper));
     }
-    if(robot) {
-      dot(robot,robotColor,7,paper);
-      line([robot,{x:robot.x+.23*Math.cos(robot.heading),y:robot.y+.23*Math.sin(robot.heading)}],robotColor);
-    }
+    const renderedWidth=displayWidth*(view?.zoom??1);
     if(path?.length) {
-      line(path,paper,false,8);
-      line(path,routeColor,false,5);
+      const factor=drivingRoute&&renderedWidth>0?width*scale/renderedWidth:1;
+      line(path,paper,false,drivingRoute?5*factor:8);
+      line(path,routeColor,false,drivingRoute?3*factor:5);
     }
     if(arrival) { const color=colorToken(mapColors.room);dot(arrival,color,7,paper);label(arrival,'Navigationsziel',color); }
     if(start) { dot(start,routeColor,7,paper);label(start,'Start',routeColor); }
     if(goal) { dot(goal,routeColor,7);label(goal,'Ziel',routeColor); }
-  },[grid,scale,theme,annotations,thumbnail,marks,drawing,path,start,goal,arrival,robot]);
+    if(robot) {
+      context.save();
+      context.translate(x(robot.x),y(robot.y));
+      context.rotate(-robot.heading);
+      const size=renderedWidth>0?14*width*scale/renderedWidth:14;
+      context.scale(size/11,size/11);
+      context.globalAlpha=lastKnown?.55:1;
+      const gradient=context.createLinearGradient(-10,-8,9,8);
+      gradient.addColorStop(0,colorToken('--map-robot'));
+      gradient.addColorStop(1,colorToken('--map-robot-end'));
+      // The flat side of the chassis and the arrow both face forward.
+      context.beginPath();
+      context.arc(0,0,10,Math.PI/2,Math.PI*1.5);
+      context.lineTo(9,-10);
+      context.lineTo(9,10);
+      context.closePath();
+      context.fillStyle=gradient;
+      context.fill();
+      context.strokeStyle='#fff';
+      context.lineWidth=2.8;
+      context.stroke();
+      context.lineWidth=1.6;
+      context.beginPath();
+      context.moveTo(-5,0);
+      context.lineTo(5,0);
+      context.moveTo(1,-4);
+      context.lineTo(5,0);
+      context.lineTo(1,4);
+      context.stroke();
+      context.restore();
+    }
+  },[grid,scale,theme,annotations,thumbnail,marks,drawing,path,drivingRoute,start,goal,arrival,robot,lastKnown,displayWidth,view?.zoom]);
 
   return <canvas aria-hidden={thumbnail||undefined} aria-label={thumbnail?undefined:'Kartenfläche'} className={onPoint?'map-interactive':undefined}
-    style={thumbnail?undefined:{width:`min(100%, ${width*scale}px, ${510*width/height}px)`}}
+    style={thumbnail?undefined:{width:`min(100%, ${width*scale}px, ${fit?`${100*width/height}cqh`:`${510*width/height}px`})`,
+      transform:view?`translate(${view.x}px, ${view.y}px) scale(${view.zoom})`:undefined}}
     ref={canvas} width={width*scale} height={height*scale} onClick={onPoint&&((event)=>{
       const rect=event.currentTarget.getBoundingClientRect();
       onPoint({x:origin.x+(event.clientX-rect.left)/rect.width*width*resolution,

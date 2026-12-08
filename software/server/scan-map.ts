@@ -32,7 +32,16 @@ export function stationaryGrid(scan:ScanSample):Grid|null {
 
 export function scanMatcher(grid:Grid) {
   const {width,height,cells,resolution:step,origin}=grid;
-  if(width*height>32_000) return ()=>null;
+  if(width*height>200_000) {
+    const factor=Math.ceil(Math.sqrt(width*height/200_000));
+    const cols=Math.ceil(width/factor),rows=Math.ceil(height/factor);
+    const coarse=new Array<number>(cols*rows).fill(-1);
+    for(let i=0;i<cells.length;i++) {
+      const index=Math.floor(Math.floor(i/width)/factor)*cols+Math.floor((i%width)/factor);
+      coarse[index]=Math.max(coarse[index],cells[i]);
+    }
+    return scanMatcher({width:cols,height:rows,origin,resolution:step*factor,cells:coarse});
+  }
   const weights=new Float32Array(cells.length);
   for(let i=0;i<cells.length;i++) {
     if(cells[i]!==100) continue;

@@ -15,11 +15,12 @@ export function robotTool(name:ToolName,description:string) {
         result=robot.command(name,args);
         if(result && typeof result==='object' && 'id' in result && 'status' in result && result.status==='running') {
           const job=robot.jobs.get(String(result.id))!;
-          const cancel=()=>{ if(robot.job?.id===job.id&&job.status==='running') robot.stop('Chat cancelled'); };
+          const pending=()=>job.status==='running'||job.status==='paused';
+          const cancel=()=>{ if(robot.job?.id===job.id&&pending()) robot.stop('Chat cancelled'); };
           signal?.addEventListener('abort',cancel,{once:true});
           try {
             if(signal?.aborted) cancel();
-            while(job.status==='running') await delay(50);
+            while(pending()) await delay(50);
             result=job;
           } finally { signal?.removeEventListener('abort',cancel); }
         }

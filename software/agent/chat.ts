@@ -28,6 +28,9 @@ import recordAudio from './tools/record-audio.ts';
 import playAudio from './tools/play-audio.ts';
 import listMedia from './tools/list-media.ts';
 import deleteMedia from './tools/delete-media.ts';
+import getMap from './tools/get-map.ts';
+import createPoi from './tools/create-poi.ts';
+import deletePoi from './tools/delete-poi.ts';
 
 const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'utf8').trim();
 
@@ -35,7 +38,7 @@ export const robotIdentity='You are XPlorer, a small indoor companion controllin
 
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean) {
   const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
-    replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob];
+    replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob,getMap,createPoi,deletePoi];
   const mediaTools=[getMediaCapabilities,expressMood,takePhoto,analyzePhoto,recordAudio,playAudio,
     listMedia,deleteMedia,transcribeAudio];
   return [...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,supportsVision))];

@@ -1,5 +1,10 @@
 import type {Pose, Revision} from './schema.ts';
+import {chassisRadius,clearance} from './chassis.ts';
 type Point = Pick<Pose,'x'|'y'>;
+export function mapCell({origin,resolution,width,height,cells}:Revision['grid'],point:Point) {
+  const col=Math.floor((point.x-origin.x)/resolution),row=Math.floor((point.y-origin.y)/resolution);
+  return col>=0&&col<width&&row>=0&&row<height?cells[row*width+col]:null;
+}
 export function inside(p:Point,vertices:Point[]) {
   let matches=false;
   for(let i=0,j=vertices.length-1;i<vertices.length;j=i++) {
@@ -15,10 +20,13 @@ export function route(map:Revision,start:Pose,goal:(p:Point)=>boolean):Pose[]|un
   if(x<0||y<0||x>=width||y>=height) return;
   const center=(id:number)=>({x:origin.x+(id%width+.5)*resolution,y:origin.y+(Math.floor(id/width)+.5)*resolution});
   const keepOut=map.annotations.filter(a=>a.kind==='keep-out');
-  const radius=Math.ceil(.16/resolution);
+  const clearanceRadius=chassisRadius+clearance;
+  const radius=Math.ceil(clearanceRadius/resolution);
   const free=(id:number)=>{
     const col=id%width, row=Math.floor(id/width);
     for(let dy=-radius;dy<=radius;dy++) for(let dx=-radius;dx<=radius;dx++) {
+      const gap=Math.hypot(Math.max(0,Math.abs(dx)-.5),Math.max(0,Math.abs(dy)-.5))*resolution;
+      if(gap>clearanceRadius) continue;
       if(col+dx<0||col+dx>=width||row+dy<0||row+dy>=height) return false;
       const check=id+dy*width+dx;
       if(cells[check]!==0||keepOut.some(zone=>inside(center(check),zone.vertices))) return false;

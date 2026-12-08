@@ -1,14 +1,16 @@
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {scanMatcher} from './scan-map.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
-import {BatteryEstimate,batteryCharge,voltageSampleInterval} from './battery.ts';
-import {demoGrid,inside,route} from './planning.ts';
+import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
+import {demoGrid,inside,mapCell,route} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
-type Job = {id:string;action:string;status:'running'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number};
+type Job = {id:string;action:string;status:'running'|'paused'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number;
+  route?:{revision:string;points:Pose[]}};
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 
 export class Robot extends EventEmitter {
@@ -17,6 +19,7 @@ export class Robot extends EventEmitter {
   floor:string|null=null;
   setupFloor:string|null=null;
   revision:string|null=null;
+  private mapUpdates=0;
   pose:Pose|null=null;
   job:Job|null=null;
   charging=false;
@@ -27,15 +30,19 @@ export class Robot extends EventEmitter {
   power:PowerSample|null=null;
   batteryCapacityAh:number|null;
   private batteryEstimate=new BatteryEstimate();
+  private chargingEstimate=new VoltageChargingEstimate();
   private lastVoltageSample=0;
+  private voltageRuntime:number|null=null;
 
-  updatePower(sample:PowerSample|null) {
+  updatePower(sample:PowerSample|null,moving=false) {
     this.power=sample;
+    this.chargingEstimate.update(sample,moving);
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
       this.store.recordBatteryVoltage(sample);
       this.lastVoltageSample=sample.observedAt;
+      this.voltageRuntime=estimateVoltageRuntime(this.store.batteryVoltageHistory(sample.observedAt),sample.observedAt);
     }
   }
 
@@ -51,6 +58,31 @@ export class Robot extends EventEmitter {
   private setupSimulation:{world:Grid;grid:Grid;pose:Pose;lastScan:number}|null=null;
   setupSlam:{grid:Grid;pose:Pose|null}|null=null;
   private previousMatch:{id:string;pose:Pose}|null=null;
+  private localizationFloor:string|null=null;
+  readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
+  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean)=>Promise<number>)|null=null;
+  get navigating() {
+    return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point'].includes(this.job.action);
+  }
+
+  controlNavigation(id:string,action:'pause'|'resume'|'cancel') {
+    const job=this.job;
+    if(!this.navigating||!job||job.id!==id) throw new Error('Diese Navigation ist nicht mehr aktiv');
+    if(action==='cancel') this.stop('Navigation abgebrochen');
+    else {
+      job.status=action==='pause'?'paused':'running';
+      if(action==='pause') this.emit('navigation-pause');
+      this.emit('change');
+    }
+    return job;
+  }
+
+  async waitForNavigation(signal:AbortSignal) {
+    if(this.job?.status!=='paused') return 0;
+    const started=performance.now();
+    while(this.job?.status==='paused') await delay(50,undefined,{signal});
+    return performance.now()-started;
+  }
 
   get liveScan() {
     return this.scan&&Date.now()-this.scan.observedAt<1500?this.scan:null;
@@ -60,6 +92,11 @@ export class Robot extends EventEmitter {
     this.scan=scan;
     const now=Date.now();
     if(moving) this.lastMotion=now;
+    if(!this.simulated&&this.navigating) {
+      this.lastMotion=now;
+      this.previousMatch=null;
+      return;
+    }
     if(!this.liveScan||now-this.lastMotion<1800||this.mode==='setup') {
       this.pose=null;
       this.previousMatch=null;
@@ -72,7 +109,8 @@ export class Robot extends EventEmitter {
     this.lastMatch=Date.now();
     const scan=this.liveScan;
     if(!scan||Date.now()-this.lastMotion<1800) return false;
-    const floors=this.store.floors().filter(row=>row.active&&(!floor||row.name===floor));
+    const selected=floor??this.localizationFloor;
+    const floors=this.store.floors().filter(row=>row.active&&(!selected||row.name===selected));
     const active=new Set(floors.map(row=>row.active));
     for(const id of this.matchers.keys()) if(!active.has(id)) this.matchers.delete(id);
     const matches=floors.flatMap(row=>{
@@ -122,10 +160,14 @@ export class Robot extends EventEmitter {
     this.store=store;
     this.simulated=simulated;
     this.batteryCapacityAh=store.setting('batteryCapacityAh',null);
+    this.floor=store.setting('selectedFloor',null);
+    this.localizationFloor=this.floor;
+    this.revision=store.floors().find(row=>row.name===this.floor)?.active??null;
   }
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
+    const charging=this.simulated?this.charging:power&&this.chargingEstimate.detected()?true:null;
     const estimate=power?this.batteryEstimate.reading(this.batteryCapacityAh):null;
     const packCharge=power&&power.voltage>0
       ? estimate?.percent??Math.round(100*batteryCharge(power.voltage))
@@ -134,9 +176,10 @@ export class Robot extends EventEmitter {
     const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
     return {setupPose:this.setupSimulation?.pose??this.setupSlam?.pose??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
-      remainingMinutes:estimate?.remainingMinutes??null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
-      current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging:this.simulated?this.charging:null,observedAt:this.simulated?Date.now():power?.observedAt??null},
-      proposals:[...this.proposals].map(([id,value])=>({id,...value}))};
+      remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
+      current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
+      proposals:[...this.proposals].map(([id,value])=>({id,...value})),
+      mapUpdates:this.mapUpdates,poiDeletions:[...this.poiDeletions].map(([id,value])=>({id,...value}))};
   }
 
   stop(reason='Stopped by operator') {
@@ -144,7 +187,8 @@ export class Robot extends EventEmitter {
     this.activityAllowed=false;
     this.work?.abort();
     this.work=null;
-    if(this.job?.status==='running') Object.assign(this.job,{status:'cancelled',detail:reason});
+    if(this.job?.status==='running'||this.job?.status==='paused') Object.assign(this.job,{status:'cancelled',detail:reason});
+    this.emit('stop');
     this.emit('change');
   }
 
@@ -199,6 +243,10 @@ export class Robot extends EventEmitter {
     this.stop('Floor changed');
     this.floor=floor;
     this.revision=row.active;
+    this.mapUpdates++;
+    this.localizationFloor=floor;
+    this.previousMatch=null;
+    this.store.set('selectedFloor',floor);
     this.pose=null;
   }
 
@@ -316,8 +364,10 @@ export class Robot extends EventEmitter {
     },error=>{
       if(!controller.signal.aborted) Object.assign(job,{status:'blocked',detail:String(error.message ?? error)});
     }).finally(()=>{
-      if(this.work===controller) this.work=null;
-      this.emit('change');
+      if(this.work===controller) {
+        this.work=null;
+        this.emit('change');
+      }
     });
     return job;
   }
@@ -333,12 +383,76 @@ export class Robot extends EventEmitter {
       const steps=Math.max(1,Math.ceil(length/.04),Math.ceil(Math.abs(turn)/.15));
       for(let i=1;i<=steps;i++) {
         await new Promise(resolve=>setTimeout(resolve,35));
+        if(this.job?.status==='paused') await this.waitForNavigation(signal);
         if(signal.aborted) return displacement;
         this.pose={x:initial.x+(target.x-initial.x)*i/steps,y:initial.y+(target.y-initial.y)*i/steps,heading:wrap(initial.heading+turn*i/steps)};
         displacement+=length/steps;
       }
     }
     return displacement;
+  }
+
+  private navigationPath(map:Revision,origin:Pose,exact:Pose|null,poi:Extract<Annotation,{kind:'poi'}>|null) {
+    const path=route(map,origin,p=>poi?Math.hypot(p.x-poi.center.x,p.y-poi.center.y)<=poi.radius:
+      Math.hypot(p.x-exact!.x,p.y-exact!.y)<=map.grid.resolution*Math.SQRT1_2);
+    if(!path) throw new Error('Kein erreichbarer Weg zum Ziel');
+    if(exact) {
+      if(!this.safeSegment(map,path.at(-1)??origin,exact)) throw new Error('Ziel liegt außerhalb der befahrbaren Fläche');
+      path.push(exact);
+    }
+    if(this.simulated) return path;
+    const waypoints:Pose[]=[];
+    let from=origin;
+    for(let index=0;index<path.length;) {
+      let next=Math.min(path.length-1,index+20);
+      while(next>index&&!this.safeSegment(map,from,path[next])) next--;
+      from=path[next];
+      waypoints.push(from);
+      index=next+1;
+    }
+    return waypoints;
+  }
+
+  previewNavigation(body:unknown) {
+    const {revision,x,y}=schemas['navigate-point'].parse(body);
+    if(!this.pose||this.revision!==revision) throw new Error('Auf dieser Karte ist der Roboter nicht lokalisiert');
+    const map=this.store.revision(revision);
+    if(this.store.floors().find(row=>row.name===map.floor)?.active!==map.id) throw new Error('Die aktive Karte wurde geändert');
+    return {revision,points:[this.pose,...this.navigationPath(map,this.pose,{x,y,heading:this.pose.heading},null)]};
+  }
+
+  private activeMap(floor:string|null) {
+    const floors=this.store.floors().filter(row=>row.active);
+    const row=floor?floors.find(row=>row.name.toLowerCase()===floor.toLowerCase()):floors.length===1?floors[0]:null;
+    if(!row?.active) throw new Error('Specify a floor with an active map');
+    return this.store.revision(row.active);
+  }
+
+  private updatePlaces(map:Revision,annotations:Annotation[]) {
+    if(this.navigating) throw new Error('Stop navigation before changing places');
+    const updated=this.store.annotate(map.id,annotations);
+    this.store.activate(map.floor,updated.id);
+    this.mapUpdates++;
+    if(this.revision===map.id) {
+      this.revision=updated.id;
+      this.locationMap=updated;
+    }
+    for(const [id,pending] of this.poiDeletions) if(pending.revision===map.id) this.poiDeletions.delete(id);
+    this.emit('change');
+    return updated.id;
+  }
+
+  confirmPoiDeletion(id:string,approve:boolean) {
+    const pending=this.poiDeletions.get(id);
+    if(!pending) throw new Error('Unknown deletion request');
+    if(approve) {
+      const map=this.activeMap(pending.floor);
+      if(map.id!==pending.revision) throw new Error('The active map changed; request deletion again');
+      this.updatePlaces(map,map.annotations.filter(a=>a.kind!=='poi'||a.name!==pending.name));
+    }
+    this.poiDeletions.delete(id);
+    this.emit('change');
+    return {status:approve?'deleted':'dismissed'};
   }
 
   command(tool:ToolName,body:unknown):unknown {
@@ -357,6 +471,38 @@ export class Robot extends EventEmitter {
         }));
       }
       case 'get-robot-status': return this.state();
+      case 'get-map': {
+        const map=this.activeMap((args.floor as string|undefined)??this.floor);
+        const {cells,...geometry}=map.grid;
+        const at=args.at as Pick<Pose,'x'|'y'>|undefined;
+        const occupancy=at&&mapCell(map.grid,at);
+        return {revision:map.id,floor:map.floor,frame:'map',units:'metres; heading in radians counterclockwise from +x',
+          geometry,annotations:map.annotations,pose:this.revision===map.id?this.pose:null,
+          query:at&&{at,occupancy:occupancy===null?'outside':occupancy===0?'free':occupancy===-1?'unknown':'occupied',
+            zones:map.annotations.filter(a=>(a.kind==='room'||a.kind==='keep-out')&&inside(at,a.vertices)).map(a=>a.name)}};
+      }
+      case 'create-poi':
+      case 'delete-poi': {
+        const map=this.activeMap((args.floor as string|undefined)??this.floor);
+        const matches=map.annotations.filter(a=>a.name.toLowerCase()===label.toLowerCase());
+        if(tool==='create-poi') {
+          if(matches.length) throw new Error('A place with this name already exists');
+          const center=args.center as Pick<Pose,'x'|'y'>|undefined??(this.revision===map.id?this.pose:null);
+          if(!center||mapCell(map.grid,center)!==0||map.annotations.some(a=>a.kind==='keep-out'&&inside(center,a.vertices))) {
+            throw new Error('A known free position on the active map is required');
+          }
+          const poi={kind:'poi' as const,name:label,center:{x:center.x,y:center.y},radius:Number(args.radius)};
+          return {status:'created',revision:this.updatePlaces(map,[...map.annotations,poi]),poi};
+        }
+        const pois=matches.filter(a=>a.kind==='poi');
+        if(pois.length!==1) throw new Error('Expected exactly one matching point of interest');
+        const existing=[...this.poiDeletions].find(([,pending])=>pending.revision===map.id&&pending.name===pois[0].name);
+        const id=existing?.[0]??randomUUID();
+        if(this.poiDeletions.size>=20&&!existing) throw new Error('Resolve pending deletion requests first');
+        this.poiDeletions.set(id,{revision:map.id,floor:map.floor,name:pois[0].name});
+        this.emit('change');
+        return {status:'confirmation required',id,detail:'The user must confirm deletion in the Overview dashboard'};
+      }
       case 'get-lidar-scan': {
         const scan=this.liveScan;
         if(!scan) return {status:'unavailable',detail:'No fresh LiDAR scan is available'};
@@ -385,10 +531,16 @@ export class Robot extends EventEmitter {
         this.store.saveMovement(label,this.moves.slice());
         return {status:'completed',segments:this.moves.length};
       case 'relocalize':
+        if(!this.simulated&&this.mode!=='setup'&&args.floor&&args.floor!==this.localizationFloor) {
+          if(this.navigating) throw new Error('Stop navigation before changing floors');
+          this.select(this.activeMap(String(args.floor)).floor);
+        }
         return this.startJob(tool,async signal=>{
           if(this.mode==='setup') return {status:'blocked',detail:'Finish mapping first'};
-          if(!this.simulated) return this.matchLocation(args.floor as string|undefined)
-            ?{detail:'Position estimated from LiDAR'}:{status:'localization required',detail:'Hold still within a mapped area while LiDAR searches for a unique match'};
+          if(!this.simulated) {
+            return this.matchLocation()
+              ?{detail:'Position estimated from LiDAR'}:{status:'localization required',detail:'Hold still within a mapped area while LiDAR searches for a unique match'};
+          }
           const candidates=this.store.floors().filter(f=>f.active&&(!args.floor||f.name===args.floor));
           if(candidates.length!==1) {
             this.pose=null;
@@ -401,9 +553,15 @@ export class Robot extends EventEmitter {
           return {detail:'Simulator pose verified'};
         });
     }
-    if(this.mode!=='autonomous'||!this.simulated) throw new Error('Autonomous driving unavailable');
+    const navigation=tool==='navigate-to'||tool==='navigate-point';
+    const hardware=navigation&&!this.simulated&&this.mode==='remote'?this.hardwareNavigation:null;
+    if(!hardware&&(this.mode!=='autonomous'||!this.simulated)) throw new Error('Autonomous driving unavailable');
+    if(tool==='navigate-point'&&args.revision!==current?.id) throw new Error('The displayed map is not the localized map');
     return this.startJob(tool,async signal=>{
       if(!this.pose||!current) return {status:'localization required'};
+      if(navigation&&this.store.floors().find(row=>row.name===current.floor)?.active!==current.id) {
+        return {status:'localization required',detail:'The active map changed'};
+      }
       const origin=this.pose;
       if(tool==='drive-distance') {
         const distance=Number(args.distance);
@@ -421,7 +579,8 @@ export class Robot extends EventEmitter {
         }
         return {displacement};
       }
-      const matches=current.annotations.filter(a=>tool==='dock'?a.kind==='dock':a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out');
+      const matches=tool==='navigate-point'?[{kind:'pose' as const,pose:{x:Number(args.x),y:Number(args.y),heading:origin.heading}}]:
+        current.annotations.filter(a=>tool==='dock'?a.kind==='dock':a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out');
       if(matches.length!==1) {
         const otherFloor=this.store.floors().some(f=>f.name!==current.floor&&f.active&&this.store.revision(f.active).annotations.some(a=>a.name.toLowerCase()===label.toLowerCase()));
         return {status:'blocked',detail:matches.length?'Ambiguous target':otherFloor?'Target is on another floor':'Unknown target'};
@@ -429,10 +588,14 @@ export class Robot extends EventEmitter {
       const target=matches[0];
       if(target.kind==='keep-out') throw new Error('Keep-out zone');
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
-      const path=route(current,origin,p=>target.kind==='poi'?Math.hypot(p.x-target.center.x,p.y-target.center.y)<=target.radius:
-        Math.hypot(p.x-exact!.x,p.y-exact!.y)<=current.grid.resolution*Math.SQRT1_2);
-      if(!path) return {status:'blocked',detail:'No reachable target pose'};
-      if(exact) path.push(exact);
+      const path=this.navigationPath(current,origin,exact,target.kind==='poi'?target:null);
+      if(navigation&&this.job) {
+        this.job.route={revision:current.id,points:[origin,...path]};
+        this.emit('change');
+      }
+      if(hardware) {
+        return {displacement:await hardware(current,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
+      }
       const displacement=await this.follow(current,path,signal);
       if(tool==='dock'&&!signal.aborted) { this.charging=true; return {detail:'Simulated charging confirmed',displacement}; }
       return {displacement};

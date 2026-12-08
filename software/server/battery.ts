@@ -1,16 +1,29 @@
 import type {PowerSample} from './hardware.ts';
 
-export const batteryVoltageRange={empty:9.9,full:12.6};
+export const batteryVoltageRange={empty:10.5,full:12.6};
 export const voltageSampleInterval=10_000;
 export const voltageHistoryWindow=60*60_000;
 export const voltageForecastWindow=10*60_000;
 export const voltageSampleGap=2.5*voltageSampleInterval;
 export const voltageForecastSamples=24;
 
-export const batteryCharge=(voltage:number)=>{
-  const {empty,full}=batteryVoltageRange;
-  return Math.max(0,Math.min(1,(voltage-empty)/(full-empty)));
-};
+// Conservative display estimate for a 3S pack; the lower point leaves reserve.
+// Terminal voltage under load is not a measurement of remaining capacity.
+const chargeCurve=[
+  [batteryVoltageRange.empty,0],[10.8,.10],[11.1,.25],[11.4,.45],
+  [11.7,.65],[12,.80],[12.3,.92],[batteryVoltageRange.full,1]
+] as const;
+
+export function batteryCharge(voltage:number) {
+  if(voltage<=batteryVoltageRange.empty) return 0;
+  for(let i=1;i<chargeCurve.length;i++) {
+    const [high,highCharge]=chargeCurve[i];
+    if(voltage>high) continue;
+    const [low,lowCharge]=chargeCurve[i-1];
+    return lowCharge+(highCharge-lowCharge)*(voltage-low)/(high-low);
+  }
+  return 1;
+}
 
 export function smoothVoltage(samples:PowerSample[]) {
   let previous:PowerSample|undefined;
@@ -78,6 +91,57 @@ export function forecastVoltage(samples:PowerSample[],now=Date.now()) {
   return {startVoltage,...end,points,sampleCount:run.length,provisional:evidence<1||baseline.strength<.5};
 }
 
+export function estimateVoltageRuntime(samples:PowerSample[],now=Date.now()) {
+  const recent=samples.slice(-voltageForecastSamples);
+  const latest=recent.at(-1);
+  if(!latest||now-latest.observedAt>voltageSampleGap) return null;
+  const gap=recent.findLastIndex((sample,index)=>index>0&&sample.observedAt-recent[index-1].observedAt>voltageSampleGap);
+  const run=recent.slice(gap+1);
+  const duration=(latest.observedAt-run[0].observedAt)/60_000;
+  if(run.length<10||duration<2) return null;
+  const trend=voltageTrend(run,latest.observedAt);
+  const local=voltageTrend(run.slice(-8),latest.observedAt);
+  if(trend.slope*duration>-.01||trend.strength<.65||local.slope>=0) return null;
+  return Math.round(Math.max(0,(trend.level-batteryVoltageRange.empty)/-trend.slope));
+}
+
+export class VoltageChargingEstimate {
+  private samples:PowerSample[]=[];
+  private settleUntil=0;
+  private detectedUntil=0;
+
+  update(sample:PowerSample|null,moving:boolean) {
+    if(!sample||sample.voltage<=0||moving) {
+      this.samples=[];
+      this.detectedUntil=0;
+      if(moving&&sample) this.settleUntil=sample.observedAt+12_000;
+      return;
+    }
+    const now=sample.observedAt;
+    if(now<this.settleUntil) return;
+    const previous=this.samples.at(-1);
+    if(previous&&now-previous.observedAt<1000) return;
+    if(previous&&now-previous.observedAt>3500) {
+      this.samples=[];
+      this.detectedUntil=0;
+    }
+    this.samples=[...this.samples.filter(reading=>now-reading.observedAt<=20_000),sample];
+    if(this.samples.length<10||now-this.samples[0].observedAt<12_000) return;
+    const baseline=voltageTrend(this.samples,now);
+    const middle=Math.floor(this.samples.length/2);
+    const early=voltageTrend(this.samples.slice(0,middle+1),now);
+    const recent=voltageTrend(this.samples.slice(middle),now);
+    if(baseline.slope<-.05&&recent.slope<-.05) this.detectedUntil=0;
+    if(early.slope>.03&&recent.slope>.03&&baseline.slope*(now-this.samples[0].observedAt)/60_000>=.018&&baseline.strength>=.7) {
+      this.detectedUntil=now+15_000;
+    }
+  }
+
+  detected(now=Date.now()) {
+    return now<this.detectedUntil;
+  }
+}
+
 export class BatteryEstimate {
   private voltage=0;
   private current=0;
@@ -95,7 +159,8 @@ export class BatteryEstimate {
       this.current=sample.current;
       this.displayed=null;
     } else {
-      this.voltage+=(sample.voltage-this.voltage)*-Math.expm1(-seconds/20);
+      const voltageSmoothing=sample.voltage<this.voltage?8:30;
+      this.voltage+=(sample.voltage-this.voltage)*-Math.expm1(-seconds/voltageSmoothing);
       this.current+=(sample.current-this.current)*-Math.expm1(-seconds/45);
     }
     const percent=batteryCharge(this.voltage)*100;

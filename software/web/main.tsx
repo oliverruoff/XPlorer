@@ -21,6 +21,7 @@ import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
+import {OverviewMap} from './overview-map.tsx';
 import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
@@ -30,22 +31,23 @@ type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;w
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
   const minutes=telemetry?.remainingMinutes??null;
-  const label=value===null?'Battery: no live data':`Battery: ${estimated?'approximately ':''}${value}%`;
-  const duration=minutes===null?null:minutes===0?'< 5 min':minutes<60?`${minutes} min`:
+  const charging=telemetry?.charging===true;
+  const chargingLabel=estimated?'Lädt vermutlich':'Lädt';
+  const label=value===null?'Battery: no live data':`Battery: ${estimated?'approximately ':''}${value}%${charging?`, ${chargingLabel}`:''}`;
+  const duration=minutes===null?null:minutes===0?'< 1 min':minutes<60?`${minutes} min`:
     `${Math.floor(minutes/60)} h${minutes%60?` ${minutes%60} min`:''}`;
-  const detail=duration?`${duration} remaining at the current load`:
+  const detail=charging?(estimated?'Die Packspannung steigt im Stand.':'Der Akku lädt.'):duration?`About ${duration} remaining`:
     value===null?'Waiting for live battery data':
-    telemetry?.dischargeAmps==null?'Runtime unavailable · measured discharge below 30 mA':telemetry?.capacityAh==null?'Pack capacity unknown':'Calculating from recent load';
+    'Runtime unavailable · waiting for a steady voltage decline';
   return <div className="battery-tooltip">
     <div className="header-battery" role="img" aria-label={label} aria-describedby="battery-runtime" tabIndex={0}>
       <span className="battery-fill" aria-hidden="true" style={{width:`${value??0}%`}}/>
-      <span className="battery-value" aria-hidden="true">{value===null?'—':`${value}%`}</span>
+      <span className="battery-value" aria-hidden="true">{charging?'⚡︎ ':''}{value===null?'—':`${value}%`}</span>
     </div>
     <div className="battery-runtime" id="battery-runtime" role="tooltip">
-      <strong>Estimated runtime</strong><span>{detail}</span>
-      {telemetry?.dischargeAmps!=null?<span>{telemetry.dischargeAmps.toFixed(2)} A average discharge</span>:
-        telemetry?.current!=null&&<span>{Math.round(telemetry.current*1000)} mA measured at the shunt</span>}
-      {estimated&&telemetry?.capacityAh==null&&<span>Set pack capacity in Settings.</span>}
+      <strong>{charging?chargingLabel:'Estimated runtime'}</strong><span>{detail}</span>
+      {telemetry?.voltage!=null&&<span>Akkuspannung: {telemetry.voltage.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} V</span>}
+      {duration&&<span>Estimated from recent pack voltage readings</span>}
     </div>
   </div>;
 }
@@ -326,7 +328,7 @@ function App() {
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
   const hardwareDrive=state?.simulated===false&&driveAuthorized;
-   const canDrive=connected&&state?.mode==='remote'&&(state.simulated||hardwareDrive&&state.driveReady===true);
+    const canDrive=connected&&state?.mode==='remote'&&state.job?.status!=='running'&&state.job?.status!=='paused'&&(state.simulated||hardwareDrive&&state.driveReady===true);
   const driveStatus=!connected?'Connecting…':state?.simulated?'Drive controls unavailable':
     !driveAuthorized?'Drive requires local network':'Motor controller offline';
   const keypadProps={
@@ -408,9 +410,11 @@ function App() {
           </div>
            <DriveKeypad {...keypadProps} enabled={canDrive&&!(overviewIsCompact&&mobileChat)}/>
         </div>
-        <div className="sensor-pane"><div className="card-title"><h2>LiDAR</h2><button onClick={()=>navigate('Map')}>Open map</button></div><LidarView scan={scan}/></div>
+         <OverviewMap state={state} api={api} theme={resolvedTheme} connected={connected} openMap={()=>navigate('Map')}
+           canNavigate={state?.simulated?state.mode==='autonomous':hardwareDrive&&state?.mode==='remote'&&state.driveReady===true}/>
       </div>
-        {!state?.simulated&&state?.job&&<p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
+        {!state?.simulated&&state?.job&&!['navigate-to','navigate-point'].includes(state.job.action)&&
+          <p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
         <section className="chat-panel" aria-label="Chat with XPlorer"><div className="card-title chat-title"><h2>Chat</h2>
          </div><div className="messages" role="log" ref={messageList}><p><strong>Explorer</strong> Hi :)</p>{chat.map((message,index)=>
@@ -447,7 +451,8 @@ function App() {
         </section>}
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
       {view==='Pi terminal'&&!state?.piTerminal&&<p>The Pi terminal is unavailable on this dashboard.</p>}
-      {view==='Sensors'&&<>
+       {view==='Sensors'&&<>
+         <section className="sensor-pane"><h2>LiDAR</h2><LidarView scan={connected?scan:null}/></section>
         <dl className="sensor-summary">
           <div><dt>Voltage</dt><dd>{state?.telemetry.voltage==null?'—':`${state.telemetry.voltage.toFixed(4)} V`}</dd></div>
           <div><dt>Current</dt><dd>{state?.telemetry.current==null?'—':`${state.telemetry.current.toFixed(3)} A`}</dd></div>
@@ -480,7 +485,7 @@ function App() {
             value={capacityDraft??state?.telemetry.capacityAh??''} onChange={event=>setCapacityDraft(event.target.value)}/></label>
           <button disabled={capacityDraft===null}>Save capacity</button>
         </form>
-        <p className="muted">Use the capacity of the full pack. Runtime is estimated from smoothed charge and recent discharge current.</p>
+        <p className="muted">Dashboard runtime is estimated from the pack voltage trend, independently of pack capacity.</p>
       </section>}
       <section><h2>Companion</h2>
         <form onSubmit={event=>{event.preventDefault();void run(async()=>{setCompanion(await api<CompanionSettings>('companion',companion));setNotice('Companion settings saved');});}}>

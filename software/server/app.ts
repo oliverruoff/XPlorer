@@ -5,18 +5,20 @@ import {writeFile} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
+import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {mappingRequest,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
-import {defaultDriveSpeed,driveSpeedOptions,driveSpeeds} from '../drive-speed.ts';
+import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Robot} from './robot.ts';
+import {driveRoute} from './navigation.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
@@ -55,12 +57,12 @@ export async function createApp(options:Options) {
   const rosRestartRequest='/run/xplorer-power/ros-restart';
   const rosRestarting=()=>Boolean(!options.simulated&&options.rosSocket&&existsSync(rosRestartRequest));
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
+  let navigationDuty:[number,number]=[0,0];
   let drivePending=false,wasDriving=false;
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
   const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready,slam)=>{
-    robot.updatePower(power);
     imu=sample;
     wheels=encoders;
     driveReady=ready===true;
@@ -80,7 +82,8 @@ export async function createApp(options:Options) {
       }
       moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
     }
-    robot.updateScan(scan,moving);
+    robot.updateScan(scan,moving||wasDriving);
+    robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
   }):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
@@ -92,6 +95,47 @@ export async function createApp(options:Options) {
     if(!family||!/^\d+$/.test(prefix??'')) throw new Error('Invalid XPLORER_DRIVE_LAN subnet');
     driveLan.addSubnet(address,Number(prefix),family===4?'ipv4':'ipv6');
   }
+  const driveAuthorized=(address?:string)=>{
+    const peer=address?.replace(/^::ffff:/,'').split('%')[0]??'';
+    const family=isIP(peer);
+    return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
+  };
+  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal)=>{
+    if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
+    const start=robot.pose!;
+    let commandedMotion=false;
+    try {
+      return await driveRoute(map,start,path,signal,{
+        read:async()=>{
+          let deadline=performance.now()+2000;
+          while(true) {
+            signal.throwIfAborted();
+            if(robot.job?.status==='paused') deadline+=await robot.waitForNavigation(signal);
+            if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
+            const scan=robot.liveScan;
+            const now=Date.now();
+            const problem=!driveReady?'No motor controller response':
+              wheels?.pose&&!wheels.pose.calibrated?'Wheel odometry is not calibrated':
+              !wheels?.pose||now-wheels.observedAt>450?'No fresh wheel odometry':
+              !scan||now-scan.observedAt>450?'No fresh LiDAR measurement':null;
+            if(!problem&&scan&&wheels) return {scan,wheels};
+            navigationDuty=[0,0];
+            if(performance.now()>=deadline) throw new Error(problem??'Navigation telemetry unavailable');
+            await delay(50,undefined,{signal});
+          }
+        },
+        drive:(left,right)=>{
+          if(signal.aborted||robot.job?.status==='paused') return;
+          commandedMotion ||= Boolean(left||right);
+          navigationDuty=[left,right];
+        },
+        pose:pose=>{robot.pose=pose;},
+        waitForResume:()=>robot.waitForNavigation(signal)
+      },alignAtGoal);
+    } finally {
+      if(commandedMotion) robot.pose=null;
+    }
+  };
   const privatePeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);
   const canReadVoice=(req:import('fastify').FastifyRequest)=>{
     const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'';
@@ -311,7 +355,7 @@ export async function createApp(options:Options) {
       (origin!==`http://${host}`&&origin!==`https://${host}`)) {
       return reply.code(403).send({error:'ROS-Neustart ist für diese Anfrage nicht verfügbar.'});
     }
-    if(mappingBusy||robot.setupFloor||(manualLease&&manualLease.until>performance.now())) {
+    if(mappingBusy||robot.setupFloor||robot.navigating||(manualLease&&manualLease.until>performance.now())) {
       return reply.code(409).send({error:'Beende zuerst die Aufnahme oder Fahrsteuerung.'});
     }
     try {
@@ -463,8 +507,20 @@ export async function createApp(options:Options) {
   });
   app.post('/api/mode',req=>{robot.setMode(z.object({mode:z.enum(['remote','autonomous'])}).parse(req.body).mode);return robot.state();});
   app.post('/api/stop',()=>{media.stop();robot.stop();return robot.state();});
+  app.post('/api/navigation/control',req=>{
+    const {id,action}=z.object({id:z.uuid(),action:z.enum(['pause','resume','cancel'])}).parse(req.body);
+    return robot.controlNavigation(id,action);
+  });
+  app.post('/api/map/navigation-preview',req=>robot.previewNavigation(req.body));
+  app.post('/api/map/poi-deletion',req=>{
+    const {id,approve}=z.object({id:z.uuid(),approve:z.boolean()}).parse(req.body);
+    return robot.confirmPoiDeletion(id,approve);
+  });
   app.post('/api/command/:tool',req=>{
     const {tool}=z.object({tool:z.string().refine(value=>Object.hasOwn(schemas,value))}).parse(req.params);
+    if(!options.simulated&&(tool==='navigate-point'||tool==='navigate-to')&&!driveAuthorized(req.raw.socket.remoteAddress)) {
+      throw new Error('Navigation is only available on the configured LAN');
+    }
     return robot.command(tool as ToolName,req.body);
   });
   app.post('/api/media/:tool',req=>{
@@ -637,30 +693,24 @@ export async function createApp(options:Options) {
     const send=(message:string)=>{if(socket.readyState===1&&socket.bufferedAmount<128_000) socket.send(message);};
     sockets.set(id,send);
     if(canReadVoice(req)) voiceSockets.add(id);
-    const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'').split('%')[0]??'';
-    const family=isIP(peer);
-    const driveAuthorized=Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
+    const authorized=driveAuthorized(req.raw.socket.remoteAddress);
     socket.on('message',(message:Buffer)=>{
       try {
         const {linear,angular,setupFloor,speed}=drive.parse(JSON.parse(String(message)));
         if(!options.simulated) {
-          if(!driveAuthorized) throw new Error('Manual drive is only available on the configured LAN');
+          if(!authorized) throw new Error('Manual drive is only available on the configured LAN');
           if(!linear&&!angular) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
           if(mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
+          if(robot.navigating) throw new Error('Stop navigation before driving manually');
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
           if(manualLease&&manualLease.until>now&&manualLease.id!==id) throw new Error('Another controller is driving');
-          const speeds=[linear-angular*.0865,linear+angular*.0865];
           const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
-          const {maxDuty,pivotDuty}=driveSpeeds[profile];
-          const scale=maxDuty/Math.max(.12,...speeds.map(Math.abs));
-          // A stationary pivot needs more PWM to overcome motor breakaway.
-          const minimumDuty=linear===0?(setupFloor?driveSpeeds.fast.pivotDuty:pivotDuty):32;
-          const [left,right]=speeds.map(speed=>Math.sign(speed)*Math.max(minimumDuty,Math.round(Math.abs(speed)*scale)));
+          const [left,right]=manualWheelDuty(linear,angular,profile);
           manualLease={id,left,right,until:now+200};
           return;
         }
@@ -676,7 +726,7 @@ export async function createApp(options:Options) {
     socket.on('error',disconnect);
     send(JSON.stringify({type:'state',data:dashboardState()}));
     send(chatThinking(id));
-    send(JSON.stringify({type:'drive-authorized',data:driveAuthorized}));
+    send(JSON.stringify({type:'drive-authorized',data:authorized}));
   });
   robot.on('change',()=>{
     if(!robot.setupFloor&&mappingSession&&!mappingBusy) {
@@ -685,12 +735,19 @@ export async function createApp(options:Options) {
     }
     broadcast('state',dashboardState());
   });
+  robot.on('stop',()=>{
+    manualLease=null;
+    navigationDuty=[0,0];
+  });
+  robot.on('navigation-pause',()=>{navigationDuty=[0,0];});
   const timer=setInterval(()=>{
     robot.tick();
     if(!options.rosSocket||options.simulated||drivePending) return;
     if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
-    const left=manualLease?.left??0,right=manualLease?.right??0;
+    const [left,right]=robot.navigating
+      ?robot.job?.status==='running'&&driveReady&&!closing&&!rosRestarting()?navigationDuty:[0,0]
+      :[manualLease?.left??0,manualLease?.right??0];
     if(!left&&!right&&!wasDriving) return;
     wasDriving=Boolean(left||right);
     drivePending=true;

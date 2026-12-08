@@ -1,16 +1,55 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {BatteryEstimate,forecastVoltage} from '../software/server/battery.ts';
+import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
+
+test('3S battery display leaves a conservative reserve near empty',()=>{
+  assert.equal(batteryCharge(10.3),0);
+  assert.equal(batteryCharge(10.5),0);
+  assert.equal(batteryCharge(10.8),.10);
+  assert.equal(batteryCharge(11.1),.25);
+  assert.equal(batteryCharge(12.6),1);
+});
+
+test('charging estimate requires a sustained stationary rise and ignores motor recovery',()=>{
+  const estimate=new VoltageChargingEstimate();
+  const start=1_796_000_000_000;
+  const sample=(seconds:number,voltage:number,moving=false)=>estimate.update({
+    voltage,current:0,observedAt:start+seconds*1000
+  },moving);
+  for(let second=0;second<=12;second++) sample(second,11+.002*second);
+  assert.equal(estimate.detected(start+12_000),true);
+  sample(13,11.02,true);
+  assert.equal(estimate.detected(start+13_000),false);
+  for(let second=14;second<=40;second++) sample(second,second<19?11+(second-13)*.045:11.27);
+  assert.equal(estimate.detected(start+40_000),false);
+  for(let second=41;second<=65;second++) sample(second,11.27+(second-40)*.003);
+  assert.equal(estimate.detected(start+65_000),true);
+  assert.equal(estimate.detected(start+81_000),false);
+  estimate.update(null,false);
+  assert.equal(estimate.detected(start+65_000),false);
+});
+
+test('header runtime extrapolates falling pack voltage regardless of shunt readings',()=>{
+  const start=1_796_000_000_000;
+  const samples=Array.from({length:19},(_,index)=>({
+    voltage:11.4-index*.01,current:0,observedAt:start+index*10_000
+  }));
+  const now=samples.at(-1)!.observedAt;
+  assert.equal(estimateVoltageRuntime(samples,now),12);
+  assert.equal(estimateVoltageRuntime(samples.map((sample,index)=>({...sample,current:index%3})),now),12);
+  assert.equal(estimateVoltageRuntime(samples.map(sample=>({...sample,voltage:11.4})),now),null);
+  assert.equal(estimateVoltageRuntime(samples,now+30_000),null);
+});
 
 test('battery display ignores brief voltage spikes and estimates runtime from smoothed discharge',()=>{
   const estimate=new BatteryEstimate();
   const start=1_796_000_000_000;
   for(let second=0;second<=6;second++) estimate.update({voltage:11.25,current:.2,observedAt:start+second*1000});
-  assert.deepEqual(estimate.reading(4,start+6000),{percent:50,dischargeAmps:.2,remainingMinutes:600});
+  assert.deepEqual(estimate.reading(4,start+6000),{percent:35,dischargeAmps:.2,remainingMinutes:420});
   estimate.update({voltage:11.65,current:.6,observedAt:start+6200});
   const after=estimate.reading(4,start+6200)!;
-  assert.equal(after.percent,50);
-  assert.ok(after.remainingMinutes!>580&&after.remainingMinutes!<600);
+  assert.equal(after.percent,35);
+  assert.ok(after.remainingMinutes!>=410&&after.remainingMinutes!<=420);
   assert.equal(estimate.reading(null,start+6200)?.remainingMinutes,null);
   assert.equal(estimate.reading(4,start+7800),null);
 });
@@ -19,7 +58,7 @@ test('near-zero pack current does not generate a runtime estimate',()=>{
   const estimate=new BatteryEstimate();
   const start=1_796_000_000_000;
   for(let second=0;second<=6;second++) estimate.update({voltage:12.22,current:.0013,observedAt:start+second*1000});
-  assert.deepEqual(estimate.reading(4,start+6000),{percent:86,dischargeAmps:null,remainingMinutes:null});
+  assert.deepEqual(estimate.reading(4,start+6000),{percent:89,dischargeAmps:null,remainingMinutes:null});
 });
 
 test('voltage projection uses up to 24 readings and adapts to a new load',()=>{
