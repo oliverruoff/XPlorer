@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {mappingRequest,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {legacyDriveLimit,limitWheelDuty,mappingRequest,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
@@ -59,6 +59,7 @@ export async function createApp(options:Options) {
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   let navigationDuty:[number,number]=[0,0];
   let drivePending=false,wasDriving=false;
+  let legacyDrive=false;
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
@@ -135,7 +136,7 @@ export async function createApp(options:Options) {
           robot.emit('change');
         },
         waitForResume:()=>robot.waitForNavigation(signal)
-      },alignAtGoal);
+      },alignAtGoal,robot.store.revision(map.id).grid);
     } finally {
       if(commandedMotion) robot.pose=null;
     }
@@ -756,13 +757,23 @@ export async function createApp(options:Options) {
     if(!options.rosSocket||options.simulated||drivePending) return;
     if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
-    const [left,right]=robot.navigating
+    let [left,right]=robot.navigating
       ?robot.job?.status==='running'&&driveReady&&!closing&&!rosRestarting()?navigationDuty:[0,0]
       :[manualLease?.left??0,manualLease?.right??0];
+    if(legacyDrive) {
+      // Older bridges use different commands for encoder-balanced straight driving.
+      if(left===right&&Math.abs(left)===108) left=right=Math.sign(left)*90;
+      if(left===right&&Math.abs(left)===144) left=right=Math.sign(left)*120;
+      left=limitWheelDuty(left,legacyDriveLimit);
+      right=limitWheelDuty(right,legacyDriveLimit);
+    }
     if(!left&&!right&&!wasDriving) return;
     wasDriving=Boolean(left||right);
     drivePending=true;
-    writeManualDrive(options.rosSocket,left,right,()=>{drivePending=false;});
+    writeManualDrive(options.rosSocket,left,right,limited=>{
+      legacyDrive ||= limited;
+      drivePending=false;
+    });
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);

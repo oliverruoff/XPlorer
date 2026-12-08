@@ -11,13 +11,15 @@ export const defaultDriveSpeed:DriveSpeed='normal';
 // Initial wheel duties measured for the bridge's balanced straight-drive profiles.
 const wheelDuty={slow:[132,90],normal:[163,113],fast:[176,133]} as const;
 
+export function pivotWheelDuty(angular:number,magnitude:number=driveSpeeds.fast.pivotDuty):[number,number] {
+  if(!angular) return [0,0];
+  const duty=Math.sign(angular)*Math.min(driveSpeeds.fast.maxDuty,magnitude);
+  return [-duty,duty];
+}
+
 export function manualWheelDuty(linear:number,angular:number,profile:DriveSpeed):[number,number] {
-  const {maxDuty,pivotDuty}=driveSpeeds[profile];
-  if(!linear) {
-    if(!angular) return [0,0];
-    const pivot=Math.sign(angular)*Math.max(driveSpeeds.fast.pivotDuty,pivotDuty);
-    return [-pivot,pivot];
-  }
+  const {maxDuty}=driveSpeeds[profile];
+  if(!linear) return pivotWheelDuty(angular);
   const direction=Math.sign(linear);
   if(!angular) return [direction*maxDuty,direction*maxDuty];
 

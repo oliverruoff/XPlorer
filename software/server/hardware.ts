@@ -60,14 +60,21 @@ export async function mappingRequest(socketPath:string,path:'/mapping'|'/mapping
   });
 }
 
-export function writeManualDrive(socketPath:string,left:number,right:number,done:()=>void) {
+export const legacyDriveLimit=150;
+export const limitWheelDuty=(duty:number,limit:number)=>Math.max(-limit,Math.min(limit,duty));
+
+export function writeManualDrive(socketPath:string,left:number,right:number,done:(limited:boolean)=>void) {
   const body=`${left} ${right}`;
+  let limited=false;
   const request=sendRequest({
     socketPath,path:'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
-  },response=>response.resume());
+  },response=>{
+    limited=response.statusCode===400&&Math.max(Math.abs(left),Math.abs(right))>legacyDriveLimit;
+    response.resume();
+  });
   request.on('timeout',()=>request.destroy());
   request.on('error',()=>{});
-  request.on('close',done);
+  request.on('close',()=>done(limited));
   request.end(body);
 }
 

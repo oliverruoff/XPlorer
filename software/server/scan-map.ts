@@ -54,7 +54,7 @@ export function scanMatcher(grid:Grid) {
   }
   const stride=Math.max(1,Math.round(.28/step));
   const free=cells.flatMap((value,i)=>value===0&&i%width%stride===0&&Math.floor(i/width)%stride===0?[i]:[]);
-  return (scan:ScanSample):{pose:Pose;score:number}|null=>{
+  return (scan:ScanSample,estimate?:Pose):{pose:Pose;score:number}|null=>{
     const hits=returns(scan);
     if(hits.length<90) return null;
     const points=hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
@@ -71,6 +71,24 @@ export function scanMatcher(grid:Grid) {
       x:(p.x*Math.cos(heading)-p.y*Math.sin(heading))/step,
       y:(p.x*Math.sin(heading)+p.y*Math.cos(heading))/step
     }));
+    if(estimate) {
+      // During navigation the wheel pose bounds the search; do not jump to a
+      // similar-looking room or miss a match between the global search's seeds.
+      const x=(estimate.x-origin.x)/step,y=(estimate.y-origin.y)/step;
+      const radius=.25/step;
+      let best:ReturnType<typeof evaluate>|null=null;
+      for(let angle=-5;angle<=5;angle++) {
+        const heading=estimate.heading+angle*Math.PI/72,offsets=rotated(heading);
+        for(let row=Math.max(0,Math.floor(y-radius));row<Math.min(height,y+radius);row++) {
+          for(let col=Math.max(0,Math.floor(x-radius));col<Math.min(width,x+radius);col++) {
+            if(cells[row*width+col]!==0||Math.hypot(col+.5-x,row+.5-y)>radius) continue;
+            const candidate=evaluate(col+.5,row+.5,heading,offsets);
+            if(!best||candidate.score>best.score) best=candidate;
+          }
+        }
+      }
+      return best&&best.score>=.68?best:null;
+    }
     for(let angle=0;angle<36;angle++) {
       const heading=angle*Math.PI/18, offsets=rotated(heading);
       for(const i of free) {

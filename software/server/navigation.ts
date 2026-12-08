@@ -1,14 +1,14 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ScanSample,WheelSample} from './hardware.ts';
-import type {Pose,Revision} from './schema.ts';
-import {route} from './planning.ts';
-import {driveSpeeds} from '../drive-speed.ts';
+import type {Grid,Pose,Revision} from './schema.ts';
+import {route,segmentFree,smoothPath} from './planning.ts';
+import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
 import {scanMatcher} from './scan-map.ts';
 import {clearance,inChassis,lidarBehindAxle} from './chassis.ts';
 import {liveMap} from './live-map.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
-const distance=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y);
+const distance=(a:Pick<Pose,'x'|'y'>,b:Pick<Pose,'x'|'y'>)=>Math.hypot(a.x-b.x,a.y-b.y);
 
 // On XPlorer's side-mounted LD19, short reflections remain immediately after
 // the four CAD-masked tray supports. These bins contribute no clearance evidence.
@@ -44,6 +44,8 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
 }
 
 const reverseDistance=.15;
+const pivotRecoveryDistance=.12;
+const navigationPivotDuty=156;
 
 function reverseIsMapped(map:Revision,pose:Pose) {
   const distance=reverseDistance+.04;
@@ -75,30 +77,29 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   pose:(pose:Pose)=>void;
   route?:(points:Pose[])=>void;
   waitForResume?:()=>Promise<number>;
-},alignAtGoal=true) {
-  const match=scanMatcher(map.grid);
+},alignAtGoal=true,localizationGrid:Grid=map.grid) {
+  const match=scanMatcher(localizationGrid);
   const live=liveMap(map);
   map=live.map;
   const goal=path.at(-1);
-  const segmentFree=(from:Pose,to:Pose)=>{
-    const steps=Math.max(1,Math.ceil(distance(from,to)/(map.grid.resolution/2)));
-    for(let i=0;i<=steps;i++) {
-      if(!route(map,{x:from.x+(to.x-from.x)*i/steps,y:from.y+(to.y-from.y)*i/steps,heading:from.heading},()=>true)) return false;
-    }
-    return true;
-  };
   const {wheels}=await io.read();
   let origin=wheels.pose!,anchor=start;
   const segment=origin.segment;
-  // Keep corners, but avoid stopping at each occupancy-grid cell.
-  let targets=path.filter((point,index)=>{
-    const next=path[index+1],previous=path[index-1]??start;
-    if(!next) return true;
-    const a=Math.atan2(point.y-previous.y,point.x-previous.x);
-    const b=Math.atan2(next.y-point.y,next.x-point.x);
-    return Math.abs(wrap(a-b))>.05;
-  });
+  const wheelPose=(odometry:NonNullable<WheelSample['pose']>):Pose=>{
+    if(odometry.segment!==segment) throw new Error('Wheel odometry reset');
+    const rotation=wrap(anchor.heading-origin.yaw);
+    const cosine=Math.cos(rotation),sine=Math.sin(rotation);
+    const dx=odometry.x-origin.x,dy=odometry.y-origin.y;
+    const heading=wrap(odometry.yaw+rotation);
+    return {
+      x:anchor.x+dx*cosine-dy*sine+lidarBehindAxle*(Math.cos(anchor.heading)-Math.cos(heading)),
+      y:anchor.y+dx*sine+dy*cosine+lidarBehindAxle*(Math.sin(anchor.heading)-Math.sin(heading)),
+      heading
+    };
+  };
+  let targets=path;
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
+  let travelCheckpoint=start,lastTravel=lastProgress;
   let deadline=lastProgress+240_000;
   const positionTolerance=Math.min(.05,map.grid.resolution);
   let blockedSince:number|null=null;
@@ -106,10 +107,35 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   let rescanTurn:{heading:number;until:number}|null=null;
   let motion:'turn'|'forward'|null=null;
   let assist:{duty:number;until:number;distance:number}|null=null;
-  let backedUp=false;
-  let reversing:{from:Pose;until:number}|null=null;
+  let lastRetreat:Pose|null=null;
+  let reversing:{from:Pose;until:number;boostRetry:boolean}|null=null;
+  let pivotRecovery:{from:Pose;ahead:Pick<Pose,'x'|'y'>;until:number;duty:number}|null=null;
+  let lastPivotRecovery=-Infinity;
   let retry:{until:number;distance:number}|null=null;
   let replanSince:number|null=null;
+  let replanScan:number|null=null;
+  let forwardDuty=0;
+  const drive=(left:number,right:number)=>{
+    forwardDuty=left===right?Math.max(0,left):0;
+    io.drive(left,right);
+  };
+  const forwardRecovery=(pose:Pose,target:Pose,scan:ScanSample,now:number,boost=false)=>{
+    if(displacement-lastPivotRecovery<.4||distance(pose,target)<pivotRecoveryDistance+.04) return null;
+    const bearing=Math.atan2(target.y-pose.y,target.x-pose.x);
+    if(Math.abs(wrap(bearing-pose.heading))>.65) return null;
+    const reach=pivotRecoveryDistance+.04;
+    const ahead={x:pose.x+reach*Math.cos(pose.heading),y:pose.y+reach*Math.sin(pose.heading)};
+    if(distance(ahead,target)>=distance(pose,target)||!segmentFree(map,pose,ahead)||scanObstruction(scan,null)) return null;
+    if(!segmentFree(map,ahead,target)&&
+      !route(map,{...ahead,heading:pose.heading},p=>distance(p,target)<=map.grid.resolution*Math.SQRT1_2)) return null;
+    const preferredDuty=boost?driveSpeeds.fast.maxDuty:driveSpeeds.normal.maxDuty;
+    const preferredBlocked=scanObstruction(scan,null,preferredDuty);
+    if(boost&&preferredBlocked) return null;
+    const duty=preferredBlocked?driveSpeeds.slow.maxDuty:preferredDuty;
+    lastPivotRecovery=displacement;
+    motion=null;
+    return {from:pose,ahead,until:now+1500,duty};
+  };
   try {
     for(let index=0;index<targets.length;) {
       signal.throwIfAborted();
@@ -117,88 +143,128 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
       if(paused) {
         deadline+=paused;
         lastProgress=performance.now();
+        lastTravel=lastProgress;
         progressPose=pose;
         blockedSince=null;
         rescanTurn=null;
         motion=null;
         if(reversing) reversing.until+=paused;
+        if(pivotRecovery) pivotRecovery.until+=paused;
         if(retry) retry.until+=paused;
       }
       const {scan,wheels}=await io.read();
-      const odometry=wheels.pose!;
-      if(odometry.segment!==segment) throw new Error('Wheel odometry reset');
-      const rotation=wrap(anchor.heading-origin.yaw);
-      const cosine=Math.cos(rotation),sine=Math.sin(rotation);
-      const dx=odometry.x-origin.x,dy=odometry.y-origin.y;
-      const headingNow=wrap(odometry.yaw+rotation);
-      const next={
-        x:anchor.x+dx*cosine-dy*sine+lidarBehindAxle*(Math.cos(anchor.heading)-Math.cos(headingNow)),
-        y:anchor.y+dx*sine+dy*cosine+lidarBehindAxle*(Math.sin(anchor.heading)-Math.sin(headingNow)),
-        heading:headingNow
-      };
+      if(performance.now()>deadline) throw new Error('Maximum navigation time exceeded');
+      const next=wheelPose(wheels.pose!);
       live.update(scan,next);
       displacement+=distance(pose,next);
       pose=next;
       io.pose(pose);
-      if(!route(map,pose,()=>true)||!segmentFree(pose,targets[index])) {
-        io.drive(0,0);
+      if(distance(pose,travelCheckpoint)>=.12) {
+        travelCheckpoint=pose;
+        lastTravel=performance.now();
+      } else if(performance.now()-lastTravel>=22_000) {
+        throw new Error('Seit 22 Sekunden kein Fahrfortschritt; Route und Ausweichmanöver führen nicht weiter');
+      }
+      if(!pivotRecovery&&!reversing&&!segmentFree(map,pose,targets[index])) {
+        drive(0,0);
         motion=null;
         assist=null;
         rescanTurn=null;
-        reversing=null;
+        const now=performance.now();
+        if(replanSince===null) {
+          replanSince=now;
+          replanScan=scan.observedAt;
+        }
+        if(now-replanSince>=15_000) throw new Error('Live-Karte: kein sicherer Weg zum Ziel; Hindernis bleibt bestehen');
+        // Brake immediately, but wait for a fresh scan before committing to
+        // a detour. A single changing map cell should not trigger a pivot.
+        if(scan.observedAt===replanScan) {
+          await delay(50,undefined,{signal});
+          continue;
+        }
+        replanScan=scan.observedAt;
         const planned=goal&&route(map,pose,p=>Math.hypot(p.x-goal.x,p.y-goal.y)<=map.grid.resolution*Math.SQRT1_2);
-        if(planned&&segmentFree(planned.at(-1)??pose,goal!)) {
-          targets=[...planned,goal!];
+        if(planned&&segmentFree(map,planned.at(-1)??pose,goal!)) {
+          targets=smoothPath(map,pose,[...planned,goal!]);
           index=0;
           replanSince=null;
-          blockedSince=null;
           io.route?.([pose,...targets]);
         } else {
-          replanSince??=performance.now();
-          if(performance.now()-replanSince>=15_000) throw new Error('Live-Karte: kein sicherer Weg zum Ziel; Hindernis bleibt bestehen');
           await delay(50,undefined,{signal});
           continue;
         }
       } else replanSince=null;
+      if(pivotRecovery) {
+        const {from,ahead,until,duty}=pivotRecovery;
+        const offset=(pose.x-from.x)*Math.cos(from.heading)+(pose.y-from.y)*Math.sin(from.heading);
+        const lateral=Math.abs((pose.y-from.y)*Math.cos(from.heading)-(pose.x-from.x)*Math.sin(from.heading));
+        if(offset>=pivotRecoveryDistance||performance.now()>=until||lateral>.035||
+          Math.abs(wrap(pose.heading-from.heading))>.12||!segmentFree(map,pose,ahead)||scanObstruction(scan,null,duty)) {
+          drive(0,0);
+          pivotRecovery=null;
+          if(offset>=pivotRecoveryDistance) blockedSince=null;
+        } else drive(duty,duty);
+        await delay(50,undefined,{signal});
+        continue;
+      }
       if(reversing) {
         const now=performance.now();
-        const {from}=reversing;
+        const {from,boostRetry}=reversing;
         const offset=(from.x-pose.x)*Math.cos(from.heading)+(from.y-pose.y)*Math.sin(from.heading);
         const sideways=Math.abs((pose.x-from.x)*Math.sin(from.heading)-(pose.y-from.y)*Math.cos(from.heading));
-        if(sideways>.035||Math.abs(wrap(pose.heading-from.heading))>.12) {
-          throw new Error('Rücksetzen abgebrochen: Roboter weicht von der geraden Linie ab');
-        }
-        if(offset>=reverseDistance) {
-          io.drive(0,0);
+        const deviated=sideways>.035||Math.abs(wrap(pose.heading-from.heading))>.12;
+        if(!deviated&&offset>=reverseDistance) {
+          drive(0,0);
           await delay(250,undefined,{signal});
           reversing=null;
-          retry={until:performance.now()+3500,distance:displacement+offset+.12};
+          if(boostRetry) retry={until:performance.now()+3500,distance:displacement+offset+.12};
           motion=null;
           continue;
         }
-        if(now>=reversing.until) throw new Error('Rücksetzen abgebrochen: Rückwärts kein ausreichender Fortschritt');
-        const behind=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1);
-        if(behind) throw new Error(`Rücksetzen abgebrochen: ${behind}`);
+        const reach=reverseDistance+.04;
+        const rear={x:from.x-reach*Math.cos(from.heading),y:from.y-reach*Math.sin(from.heading)};
+        const problem=deviated?'Roboter weicht von der geraden Linie ab':
+          now>=reversing.until?'Rückwärts kein ausreichender Fortschritt':
+          !segmentFree(map,pose,rear)?'Rückweg durch Live-Karte blockiert':
+          scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1);
+        if(problem) {
+          drive(0,0);
+          if(boostRetry) throw new Error(`Rücksetzen abgebrochen: ${problem}`);
+          // Recheck the intended route from rest. Do not repeat the optional retreat.
+          reversing=null;
+          blockedSince=now;
+          clearScans=0;
+          lastRecoveryScan=scan.observedAt;
+          await delay(250,undefined,{signal});
+          continue;
+        }
         const duty=-driveSpeeds.slow.maxDuty;
-        io.drive(duty,duty);
+        drive(duty,duty);
         await delay(50,undefined,{signal});
         continue;
       }
       if(displacement-lastFix>=.8) {
-        io.drive(0,0);
+        drive(0,0);
         await delay(500,undefined,{signal});
-        const first=await io.read();
-        const candidate=match(first.scan)?.pose;
-        await delay(250,undefined,{signal});
-        const second=await io.read();
-        const confirmed=match(second.scan)?.pose;
-        if(!candidate||!confirmed||first.scan.observedAt===second.scan.observedAt||second.wheels.pose!.segment!==segment||
-          distance(candidate,confirmed)>.15||Math.abs(wrap(candidate.heading-confirmed.heading))>.15||
-          distance(confirmed,pose)>.25||Math.abs(wrap(confirmed.heading-pose.heading))>.25) {
-          throw new Error('LiDAR could not confirm the wheel-estimated position');
+        let candidate:Pose|null=null;
+        let confirmed:Pose|null=null;
+        let observedAt:number|null=null;
+        for(let attempt=0;attempt<5;attempt++) {
+          if(attempt) await delay(150,undefined,{signal});
+          const sample=await io.read();
+          const stoppedPose=wheelPose(sample.wheels.pose!);
+          if(sample.scan.observedAt===observedAt) continue;
+          observedAt=sample.scan.observedAt;
+          const fix=match(sample.scan,stoppedPose)?.pose??null;
+          if(fix&&candidate&&distance(candidate,fix)<=.15&&Math.abs(wrap(candidate.heading-fix.heading))<=.15) {
+            confirmed=fix;
+            origin=sample.wheels.pose!;
+            break;
+          }
+          candidate=fix;
         }
+        if(!confirmed) throw new Error('LiDAR konnte die Radposition nicht bestätigen');
         anchor=pose=confirmed;
-        origin=second.wheels.pose!;
         lastFix=displacement;
         lastProgress=performance.now();
         progressPose=pose;
@@ -207,28 +273,51 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
         io.pose(pose);
         continue;
       }
+      if(index+1<targets.length&&!rescanTurn&&blockedSince===null) {
+        // A live opening can make an old detour unnecessary. Near a waypoint,
+        // prefer the clear onward leg over pivoting to hit its exact center.
+        const nearWaypoint=distance(pose,targets[index])<=.15;
+        for(let i=targets.length-1;i>index;i--) {
+          const point=targets[i];
+          const bearing=Math.atan2(point.y-pose.y,point.x-pose.x);
+          if(!nearWaypoint&&Math.abs(wrap(bearing-pose.heading))>.12) continue;
+          if(!segmentFree(map,pose,point)) continue;
+          index=i;
+          io.route?.([pose,...targets.slice(index)]);
+          break;
+        }
+      }
       const target=targets[index],remaining=distance(target,pose);
       const arrived=remaining<=positionTolerance;
       const heading=arrived?target.heading:Math.atan2(target.y-pose.y,target.x-pose.x);
       const error=wrap(heading-pose.heading);
       const final=index===targets.length-1;
       if(arrived&&(!final||!alignAtGoal||Math.abs(error)<=.12)) {
-        io.drive(0,0);
+        drive(0,0);
         assist=null;
         motion=null;
         index++;
         continue;
       }
       const now=performance.now();
-      if(now>deadline) throw new Error('Maximum navigation time exceeded');
-      const turning:boolean=arrived||Math.abs(error)>(motion==='turn'?.12:.22);
+      // Permit a new recovery at a different obstacle on a longer trip.
+      const canRetreat=lastRetreat===null||distance(pose,lastRetreat)>.60;
+      let turning:boolean=arrived||Math.abs(error)>(motion==='turn'?.12:.22);
+      if(turning&&!arrived&&motion==='forward'&&Math.abs(error)<=.30&&remaining>.30) {
+        // Avoid braking for a small correction when the actual heading still
+        // has a clear approach. Recheck the projected leg on every tick.
+        const ahead={
+          x:pose.x+.30*Math.cos(pose.heading),
+          y:pose.y+.30*Math.sin(pose.heading)
+        };
+        if(segmentFree(map,pose,ahead)&&segmentFree(map,ahead,target)) turning=false;
+      }
       if(rescanTurn) {
         const remainingTurn=wrap(rescanTurn.heading-pose.heading);
         if(Math.abs(remainingTurn)>.045&&now<rescanTurn.until&&canRescanByTurning(map,scan,pose,remainingTurn)) {
-          const pivot=Math.sign(remainingTurn)*driveSpeeds.fast.pivotDuty;
-          io.drive(-pivot,pivot);
+          drive(...pivotWheelDuty(remainingTurn));
         } else {
-          io.drive(0,0);
+          drive(0,0);
           rescanTurn=null;
           lastRecoveryScan=scan.observedAt;
         }
@@ -237,24 +326,51 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
       }
       if(turning||motion!=='forward'||(assist&&(now>=assist.until||displacement>=assist.distance))) assist=null;
       const stalledFor=motion==='forward'&&!turning?now-lastProgress:0;
-      const recoveryDuty=stalledFor>=1350?driveSpeeds.fast.maxDuty:
-        stalledFor>=650?driveSpeeds.normal.maxDuty:driveSpeeds.slow.maxDuty;
+      const recoveryDuty=stalledFor>=850?driveSpeeds.fast.maxDuty:
+        stalledFor>=400?driveSpeeds.normal.maxDuty:driveSpeeds.slow.maxDuty;
       if(retry&&(now>=retry.until||displacement>=retry.distance)) retry=null;
-      const duty=retry&&!turning?driveSpeeds.fast.maxDuty:Math.max(recoveryDuty,assist?.duty??0);
-      const obstruction=scanObstruction(scan,turning?error:null,duty);
+      let duty=retry&&!turning?driveSpeeds.fast.maxDuty:Math.max(recoveryDuty,assist?.duty??0);
+      const rolling=motion==='forward'&&distance(pose,progressPose)>.01;
+      if(!turning&&rolling&&Math.abs(error)<=.12) {
+        // Use the higher profile only with enough room to slow down at the next waypoint.
+        for(const [minimum,profile] of [[.45,driveSpeeds.fast],[.30,driveSpeeds.normal]] as const) {
+          if(remaining>=minimum&&profile.maxDuty>duty&&!scanObstruction(scan,null,profile.maxDuty)) {
+            duty=profile.maxDuty;
+            break;
+          }
+        }
+      }
+      if(!turning&&!rolling&&Math.abs(error)<=.12) {
+        const fastStart=motion===null&&remaining>1&&segmentFree(map,pose,{
+          x:pose.x+.45*Math.cos(pose.heading),y:pose.y+.45*Math.sin(pose.heading)
+        })&&!scanObstruction(scan,null,driveSpeeds.fast.maxDuty);
+        const heldDuty=fastStart||remaining>.45&&forwardDuty===driveSpeeds.fast.maxDuty?driveSpeeds.fast.maxDuty:
+          remaining>.75||remaining>.30&&forwardDuty===driveSpeeds.normal.maxDuty?driveSpeeds.normal.maxDuty:0;
+        if(heldDuty>duty&&!scanObstruction(scan,null,heldDuty)) duty=heldDuty;
+      }
+      // When reducing speed, still protect the stopping distance of the last command.
+      const obstruction=turning
+        ?scanObstruction(scan,error)||(forwardDuty?scanObstruction(scan,null,forwardDuty):null)
+        :scanObstruction(scan,null,Math.max(duty,forwardDuty));
       if(obstruction||blockedSince!==null) {
-        io.drive(0,0);
+        drive(0,0);
         motion=null;
         assist=null;
         if(blockedSince===null) {
           blockedSince=now;
           clearScans=0;
         }
+        if(obstruction) clearScans=0;
         if(scan.observedAt!==lastRecoveryScan) {
           lastRecoveryScan=scan.observedAt;
-          clearScans=obstruction?0:clearScans+1;
+          if(!obstruction) clearScans++;
         }
         const waited=now-blockedSince;
+        // A nearby side return can block a pivot while the straight approach is still clear.
+        if(turning&&!arrived&&obstruction&&waited>=500) {
+          pivotRecovery=forwardRecovery(pose,target,scan,now);
+          if(pivotRecovery) continue;
+        }
         if(obstruction&&waited>=1000&&displacement-lastTurnAt>=.12) {
           const preferred=error<0?-.18:.18;
           const turn=[preferred,-preferred].find(angle=>canRescanByTurning(map,scan,pose,angle));
@@ -262,6 +378,13 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
             rescanTurn={heading:wrap(pose.heading+turn),until:now+650};
             lastTurnAt=displacement;
           }
+        }
+        if(obstruction&&!rescanTurn&&waited>=1800&&canRetreat&&reverseIsMapped(map,pose)&&
+          !scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1)) {
+          lastRetreat=pose;
+          reversing={from:pose,until:now+3000,boostRetry:false};
+          blockedSince=null;
+          continue;
         }
         if(clearScans<2) {
           if(waited>=5000) throw new Error(obstruction??'LiDAR: Fahrbereich nicht zuverlässig frei');
@@ -277,36 +400,60 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
         progressPose=pose;
         motion=nextMotion;
       }
-      if(turning&&now-lastProgress>2500) throw new Error('Räder melden beim Drehen keine Bewegung');
-      if(!turning&&!progressed&&stalledFor>=2550) {
-        io.drive(0,0);
-        if(backedUp) throw new Error('Auch nach Rücksetzen und erneutem Anlauf kein Fortschritt');
+      if(turning&&now-lastProgress>1500) {
+        drive(0,0);
+        pivotRecovery=arrived?null:forwardRecovery(pose,target,scan,now);
+        if(pivotRecovery) {
+          await delay(250,undefined,{signal});
+          continue;
+        }
+        if(!canRetreat||!reverseIsMapped(map,pose)||scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1)) {
+          throw new Error('Räder melden beim Drehen keine Bewegung; Rückweg nicht sicher verfügbar');
+        }
+        lastRetreat=pose;
+        reversing={from:pose,until:now+3000,boostRetry:false};
+        motion=null;
+        await delay(250,undefined,{signal});
+        continue;
+      }
+      if(!turning&&!progressed&&stalledFor>=1750) {
+        drive(0,0);
+        // A wheel can lose traction at a threshold. Try a short, checked
+        // straight crossing before giving up ground or turning on the edge.
+        pivotRecovery=distance(pose,travelCheckpoint)>=.02?forwardRecovery(pose,target,scan,now,true):null;
+        if(pivotRecovery) {
+          await delay(250,undefined,{signal});
+          continue;
+        }
+        if(!canRetreat) throw new Error('Auch nach Rücksetzen und erneutem Anlauf kein Fortschritt');
         if(!reverseIsMapped(map,pose)||scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1)) {
           throw new Error('Kein Fortschritt bei maximaler Leistung; Rückweg nicht sicher frei');
         }
-        backedUp=true;
-        reversing={from:pose,until:now+3000};
+        lastRetreat=pose;
+        reversing={from:pose,until:now+3000,boostRetry:true};
         assist=null;
         motion=null;
         await delay(250,undefined,{signal});
         continue;
       }
       if(turning) {
-        // Live mapping uses this pivot duty to overcome breakaway on the loaded chassis.
-        const pivot=Math.sign(error)*driveSpeeds.fast.pivotDuty;
-        io.drive(-pivot,pivot);
+        // Use the higher breakaway duty only for larger turns; keep the
+        // calibrated pivot near alignment and during short rescan turns.
+        const magnitude=Math.abs(error)<=.30?driveSpeeds.fast.pivotDuty:
+          now-lastProgress>=500&&canRescanByTurning(map,scan,pose,error)?driveSpeeds.fast.maxDuty:navigationPivotDuty;
+        drive(...pivotWheelDuty(error,magnitude));
       } else {
         // Keep the successful boost briefly to get both wheels across the edge.
         if(progressed&&recoveryDuty>(assist?.duty??driveSpeeds.slow.maxDuty)) {
           assist={duty:recoveryDuty,until:now+1200,distance:displacement+.12};
         }
         // Equal profile commands engage the bridge's calibrated wheel-speed balance.
-        io.drive(duty,duty);
+        drive(duty,duty);
       }
       await delay(50,undefined,{signal});
     }
     return displacement;
   } finally {
-    io.drive(0,0);
+    drive(0,0);
   }
 }

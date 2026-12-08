@@ -14,26 +14,67 @@ export function inside(p:Point,vertices:Point[]) {
   return matches;
 }
 
-export function route(map:Revision,start:Pose,goal:(p:Point)=>boolean):Pose[]|undefined {
+function navigationGrid(map:Revision) {
   const {width,height,resolution,origin,cells}=map.grid;
-  const x=Math.floor((start.x-origin.x)/resolution), y=Math.floor((start.y-origin.y)/resolution);
-  if(x<0||y<0||x>=width||y>=height) return;
+  const cell=({x,y}:Point)=>{
+    const col=Math.floor((x-origin.x)/resolution),row=Math.floor((y-origin.y)/resolution);
+    return col>=0&&row>=0&&col<width&&row<height?row*width+col:-1;
+  };
   const center=(id:number)=>({x:origin.x+(id%width+.5)*resolution,y:origin.y+(Math.floor(id/width)+.5)*resolution});
   const keepOut=map.annotations.filter(a=>a.kind==='keep-out');
   const clearanceRadius=chassisRadius+clearance;
   const radius=Math.ceil(clearanceRadius/resolution);
+  const offsets:Point[]=[];
+  for(let y=-radius;y<=radius;y++) for(let x=-radius;x<=radius;x++) {
+    const gap=Math.hypot(Math.max(0,Math.abs(x)-.5),Math.max(0,Math.abs(y)-.5))*resolution;
+    if(gap<=clearanceRadius) offsets.push({x,y});
+  }
+  const checked=new Map<number,boolean>();
   const free=(id:number)=>{
+    if(id<0||id>=cells.length) return false;
+    const cached=checked.get(id);
+    if(cached!==undefined) return cached;
     const col=id%width, row=Math.floor(id/width);
-    for(let dy=-radius;dy<=radius;dy++) for(let dx=-radius;dx<=radius;dx++) {
-      const gap=Math.hypot(Math.max(0,Math.abs(dx)-.5),Math.max(0,Math.abs(dy)-.5))*resolution;
-      if(gap>clearanceRadius) continue;
+    const clear=offsets.every(({x:dx,y:dy})=>{
       if(col+dx<0||col+dx>=width||row+dy<0||row+dy>=height) return false;
       const check=id+dy*width+dx;
-      if(cells[check]!==0||keepOut.some(zone=>inside(center(check),zone.vertices))) return false;
+      return cells[check]===0&&!keepOut.some(zone=>inside(center(check),zone.vertices));
+    });
+    checked.set(id,clear);
+    return clear;
+  };
+  const segment=(from:Point,to:Point)=>{
+    const steps=Math.max(1,Math.ceil(Math.hypot(to.x-from.x,to.y-from.y)/(resolution/2)));
+    for(let i=0;i<=steps;i++) {
+      if(!free(cell({x:from.x+(to.x-from.x)*i/steps,y:from.y+(to.y-from.y)*i/steps}))) return false;
     }
     return true;
   };
-  const initial=y*width+x;
+  return {cell,center,free,segment};
+}
+
+export function segmentFree(map:Revision,from:Point,to:Point) {
+  return navigationGrid(map).segment(from,to);
+}
+
+export function smoothPath(map:Revision,start:Pose,path:Pose[]) {
+  const {segment}=navigationGrid(map);
+  const waypoints:Pose[]=[];
+  let from=start;
+  for(let index=0;index<path.length;) {
+    let next=path.length-1;
+    while(next>index&&!segment(from,path[next])) next--;
+    from=path[next];
+    waypoints.push(from);
+    index=next+1;
+  }
+  return waypoints;
+}
+
+export function route(map:Revision,start:Pose,goal:(p:Point)=>boolean):Pose[]|undefined {
+  const {width,cells}=map.grid;
+  const {cell,center,free}=navigationGrid(map);
+  const initial=cell(start);
   if(!free(initial)) return;
   const queue=[initial], previous=new Map<number,number>([[initial,-1]]);
   for(let i=0;i<queue.length;i++) {

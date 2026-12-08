@@ -74,7 +74,7 @@ test('a forward stall tries every drive profile without reversing into an obstac
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
   const requested=new Set<number>();
   let finalDuty=-1;
-  await assert.rejects(driveRoute(map,start,[{...start,x:1}],AbortSignal.timeout(4500),{
+  await assert.rejects(driveRoute(map,start,[{...start,x:.7}],AbortSignal.timeout(4500),{
     async read() {
       const observedAt=Date.now();
       const ranges=Array.from({length:360},()=>2);
@@ -92,6 +92,48 @@ test('a forward stall tries every drive profile without reversing into an obstac
   },false),/maximaler Leistung; Rückweg nicht sicher frei/);
   assert.deepEqual([...requested],[108,144,180]);
   assert.equal(finalDuty,0);
+});
+
+test('a clear long leg starts at normal duty and accelerates after wheel progress',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  const commands=new Set<number>();
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      const observedAt=Date.now();
+      const x=commands.has(144)?.02:0;
+      return {scan:{ranges:Array.from({length:360},()=>2),yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,x,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left) {
+      commands.add(left);
+      if(left===180) controller.abort();
+    },
+    pose() {}
+  },false),{name:'AbortError'});
+  assert.deepEqual([...commands],[144,180,0]);
+});
+
+test('a moving robot keeps driving through a small heading error in a clear corridor',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let forwardCommands=0;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      const observedAt=Date.now();
+      const pose={x:forwardCommands?.03:0,y:0,yaw:forwardCommands?.26:0,track:.18,calibrated:true,segment:'test'};
+      return {scan:{ranges:Array.from({length:360},()=>2),yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose}};
+    },
+    drive(left,right) {
+      assert.equal(left,right);
+      if(left>0&&++forwardCommands===2) controller.abort();
+    },
+    pose() {}
+  },false),{name:'AbortError'});
+  assert.equal(forwardCommands,2);
 });
 
 test('a forward stall backs up once and retries with the fast profile',async()=>{
@@ -118,6 +160,110 @@ test('a forward stall backs up once and retries with the fast profile',async()=>
   assert.ok(furthestBack<=-.15&&furthestBack>=-.20);
   assert.equal(firstRetryDuty,180);
   assert.equal(duty,0);
+});
+
+test('a persistent near obstacle triggers a checked retreat without a fast retry',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  let x=0,duty=0,retreated=false,firstForwardDuty=0;
+  await driveRoute(map,start,[{...start,x:.12}],AbortSignal.timeout(7000),{
+    async read() {
+      x+=Math.sign(duty)*.02;
+      const observedAt=Date.now();
+      const ranges=Array.from({length:360},()=>2);
+      if(!retreated) ranges[180]=.12;
+      return {scan:{ranges,yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,x,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      assert.equal(left,right);
+      if(left<0) retreated=true;
+      if(left>0&&!firstForwardDuty) firstForwardDuty=left;
+      duty=left;
+    },
+    pose() {}
+  },false);
+  assert.ok(retreated);
+  assert.equal(firstForwardDuty,108);
+  assert.equal(duty,0);
+});
+
+test('a stalled pivot tries a clear forward step before reversing',async()=>{
+  const start={x:0,y:0,heading:.32};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let pivoted=false,forwardDuty=0;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      const observedAt=Date.now();
+      return {scan:{ranges:Array.from({length:360},()=>2),yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      if(left*right<0) pivoted=true;
+      assert.ok(left!==right||left>=0);
+      if(left===right&&left>0) {
+        forwardDuty=left;
+        controller.abort();
+      }
+    },
+    pose() {}
+  },false),{name:'AbortError'});
+  assert.ok(pivoted);
+  assert.equal(forwardDuty,144);
+});
+
+test('a drifting optional retreat stops and rechecks the forward route',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let retreated=false,stopped=false,resumed=false;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      const observedAt=Date.now();
+      const ranges=Array.from({length:360},()=>2);
+      if(!retreated) ranges[180]=.12;
+      const pose={...start,yaw:retreated?.13:0,track:.18,calibrated:true,segment:'test'};
+      return {scan:{ranges,yaw:0,observedAt},wheels:{left:0,right:0,observedAt,pose}};
+    },
+    drive(left,right) {
+      assert.equal(left,right);
+      if(left<0) retreated=true;
+      if(retreated&&left===0) stopped=true;
+      if(left>0) {
+        resumed=stopped;
+        controller.abort();
+      }
+    },
+    pose() {}
+  },false),{name:'AbortError'});
+  assert.ok(resumed);
+});
+
+test('a live map detour waits for a new scan',async()=>{
+  const start={x:0,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let reading=0,replannedAt=0;
+  await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+    async read() {
+      reading++;
+      const observedAt=reading<5?1:2;
+      const ranges=Array.from({length:360},()=>2);
+      ranges[180]=.5;
+      return {scan:{ranges,yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{...start,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    drive(left,right) {
+      if(!replannedAt) assert.deepEqual([left,right],[0,0]);
+    },
+    pose() {},
+    route() {
+      replannedAt=reading;
+      controller.abort();
+    }
+  },false),{name:'AbortError'});
+  assert.equal(replannedAt,5);
 });
 
 test('LAN flow covers map revisions, motion ownership and provider failure',async()=>{

@@ -7,7 +7,7 @@ import {liveMap} from './live-map.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
-import {demoGrid,inside,mapCell,route} from './planning.ts';
+import {demoGrid,inside,mapCell,route,segmentFree,smoothPath} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
 type Job = {id:string;action:string;status:'running'|'paused'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number;
@@ -361,15 +361,7 @@ export class Robot extends EventEmitter {
   }
 
   private safeSegment(map:Revision,from:Pose,to:Pose) {
-    const length=Math.hypot(to.x-from.x,to.y-from.y);
-    const steps=Math.max(1,Math.ceil(length/(map.grid.resolution/2)));
-    for(let i=0;i<=steps;i++) {
-      const p={x:from.x+(to.x-from.x)*i/steps,y:from.y+(to.y-from.y)*i/steps,heading:to.heading};
-      const {origin,resolution}=map.grid;
-      const cell=(value:number,offset:number)=>Math.floor((value-offset)/resolution);
-      if(!route(map,p,q=>cell(p.x,origin.x)===cell(q.x,origin.x)&&cell(p.y,origin.y)===cell(q.y,origin.y))) return false;
-    }
-    return true;
+    return segmentFree(map,from,to);
   }
 
   private startJob(action:string,run:(signal:AbortSignal)=>Promise<Partial<Job>>) {
@@ -415,6 +407,7 @@ export class Robot extends EventEmitter {
   }
 
   private navigationPath(map:Revision,origin:Pose,exact:Pose|null,poi:Extract<Annotation,{kind:'poi'}>|null) {
+    if(!this.simulated&&exact&&segmentFree(map,origin,exact)) return [exact];
     const path=route(map,origin,p=>poi?Math.hypot(p.x-poi.center.x,p.y-poi.center.y)<=poi.radius:
       Math.hypot(p.x-exact!.x,p.y-exact!.y)<=map.grid.resolution*Math.SQRT1_2);
     if(!path) throw new Error('Kein erreichbarer Weg zum Ziel');
@@ -422,17 +415,7 @@ export class Robot extends EventEmitter {
       if(!this.safeSegment(map,path.at(-1)??origin,exact)) throw new Error('Ziel liegt außerhalb der befahrbaren Fläche');
       path.push(exact);
     }
-    if(this.simulated) return path;
-    const waypoints:Pose[]=[];
-    let from=origin;
-    for(let index=0;index<path.length;) {
-      let next=Math.min(path.length-1,index+20);
-      while(next>index&&!this.safeSegment(map,from,path[next])) next--;
-      from=path[next];
-      waypoints.push(from);
-      index=next+1;
-    }
-    return waypoints;
+    return this.simulated?path:smoothPath(map,origin,path);
   }
 
   previewNavigation(body:unknown) {
