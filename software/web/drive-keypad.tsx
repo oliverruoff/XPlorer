@@ -1,10 +1,10 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 
 const directions={
-  up:{label:'Forward',shortcut:'W',linear:.06,angular:-.55},
-  left:{label:'Left',shortcut:'A',linear:-.06,angular:.55},
-  down:{label:'Reverse',shortcut:'S',linear:-.06,angular:.55},
-  right:{label:'Right',shortcut:'D',linear:.06,angular:-.55}
+  up:{label:'Forward',shortcut:'W',linear:.12,angular:0},
+  left:{label:'Left',shortcut:'A',linear:0,angular:.55},
+  down:{label:'Reverse',shortcut:'S',linear:-.1,angular:0},
+  right:{label:'Right',shortcut:'D',linear:0,angular:-.55}
 };
 type Direction=keyof typeof directions;
 const keyboard:Record<string,Direction|undefined>={
@@ -12,30 +12,40 @@ const keyboard:Record<string,Direction|undefined>={
   w:'up',a:'left',s:'down',d:'right'
 };
 
-export function DriveKeypad({enabled,locked,start,stop}:{
-  enabled:boolean;locked:boolean;start:(linear:number,angular:number)=>void;stop:()=>void;
+export function DriveKeypad({enabled,locked,bench,start,stop}:{
+  enabled:boolean;locked:boolean;bench?:boolean;start:(linear:number,angular:number)=>void;stop:()=>void;
 }) {
   const panel=useRef<HTMLDivElement>(null);
-  const held=useRef<string|null>(null);
-  const [pressed,setPressed]=useState<Direction|null>(null);
+  const held=useRef(new Map<string,Direction>());
+  const [pressed,setPressed]=useState<ReadonlySet<Direction>>(new Set());
+  const interactive=enabled||locked;
+
+  const update=useCallback(()=>{
+    const active=new Set(held.current.values());
+    setPressed(active);
+    if(!enabled) return;
+    const linear=(active.has('up')&&!active.has('down'))?directions.up.linear:
+      (active.has('down')&&!active.has('up'))?directions.down.linear:0;
+    const angular=Number(active.has('left'))-Number(active.has('right'));
+    if(linear||angular) start(linear,angular*directions.left.angular);
+    else stop();
+  },[enabled,start,stop]);
 
   const release=useCallback((input?:string)=>{
-    if(!held.current||(input&&held.current!==input)) return;
-    held.current=null;
-    setPressed(null);
-    stop();
-  },[stop]);
+    if(!held.current.size) return;
+    if(input===undefined) held.current.clear();
+    else if(!held.current.delete(input)) return;
+    update();
+  },[update]);
 
   const press=useCallback((direction:Direction,input:string)=>{
-    if(!enabled||held.current===input) return;
-    held.current=input;
-    setPressed(direction);
-    const {linear,angular}=directions[direction];
-    start(linear,angular);
-  },[enabled,start]);
+    if(!interactive||held.current.has(input)) return;
+    held.current.set(input,direction);
+    update();
+  },[interactive,update]);
 
   useEffect(()=>{
-    if(!enabled) return;
+    if(!interactive) return;
     const visible=()=>Boolean(panel.current?.getClientRects().length);
     const down=(event:KeyboardEvent)=>{
       const key=event.key.length===1?event.key.toLowerCase():event.key;
@@ -60,7 +70,7 @@ export function DriveKeypad({enabled,locked,start,stop}:{
       window.removeEventListener('blur',blur);
       document.removeEventListener('visibilitychange',hidden);
     };
-  },[enabled,press,release]);
+  },[interactive,press,release]);
 
   return <div ref={panel} className="camera-keypad">
     <div className="drive-key-grid" role="group" aria-label="Drive controls" aria-describedby="camera-drive-status">
@@ -68,7 +78,7 @@ export function DriveKeypad({enabled,locked,start,stop}:{
         const {label,shortcut}=directions[direction];
         return <button key={direction} type="button" className={'drive-key drive-key-'+direction}
           aria-label={label} aria-keyshortcuts={shortcut+' Arrow'+direction[0].toUpperCase()+direction.slice(1)}
-          data-pressed={pressed===direction} disabled={!enabled}
+          data-pressed={pressed.has(direction)} disabled={!interactive}
           onPointerDown={event=>{
             if(event.button!==0) return;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -80,14 +90,18 @@ export function DriveKeypad({enabled,locked,start,stop}:{
           onKeyDown={event=>{
             if(event.key!==' '&&event.key!=='Enter') return;
             event.preventDefault();
-            if(!event.repeat) press(direction,'button:'+event.key);
+            if(!event.repeat) press(direction,'button:'+direction+':'+event.key);
           }}
-          onKeyUp={event=>release('button:'+event.key)}
-          onBlur={()=>{if(held.current?.startsWith('button:')) release();}}>
+          onKeyUp={event=>release('button:'+direction+':'+event.key)}
+          onBlur={()=>{
+            release('button:'+direction+': ');
+            release('button:'+direction+':Enter');
+          }}>
           <span aria-hidden="true"/>
         </button>;
       })}
     </div>
-    <p id="camera-drive-status">{locked?'Hardware drive locked':enabled?'Left wheel simulation · WASD / arrows':'Drive controls unavailable'}</p>
+    <p id="camera-drive-status">{bench?(enabled?'Left motor test · WASD / arrows':'Left motor test unavailable'):
+      locked?'Preview only · motors locked':enabled?'WASD / arrows':'Drive controls unavailable'}</p>
   </div>;
 }

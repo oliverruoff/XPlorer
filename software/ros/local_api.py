@@ -9,7 +9,7 @@ import stat
 from threading import Thread
 
 
-def serve(path, snapshot):
+def serve(path, snapshot, left_bench=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path != '/state':
@@ -25,9 +25,31 @@ def serve(path, snapshot):
         def log_message(self, *_):
             pass
 
+        def do_POST(self):
+            if self.path != '/left-bench' or left_bench is None:
+                self.send_error(404)
+                return
+            try:
+                size = int(self.headers.get('Content-Length', 0))
+                if not 1 <= size <= 4:
+                    raise ValueError()
+                duty = int(self.rfile.read(size))
+                if not -80 <= duty <= 80:
+                    raise ValueError()
+            except ValueError:
+                self.send_error(400)
+                return
+            self.send_response(204 if left_bench(duty) else 409)
+            self.end_headers()
+
     lock = open(path + '.lock', 'a', encoding='utf-8')
 
     class Server(UnixStreamServer):
+        def get_request(self):
+            connection, address = super().get_request()
+            connection.settimeout(.2)
+            return connection, address
+
         def server_close(self):
             try:
                 super().server_close()

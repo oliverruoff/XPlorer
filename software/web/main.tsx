@@ -14,6 +14,9 @@ import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
 import {WheelTelemetry} from './wheel-telemetry.tsx';
+import {WheelPath} from './wheel-path.tsx';
+import {dashboardView,dashboardViews,type View} from '../dashboard-views.ts';
+import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
@@ -21,7 +24,7 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean};
+type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;leftBench?:boolean};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
@@ -45,9 +48,9 @@ function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|nu
     </div>
   </div>;
 }
-type View='Overview'|'Map'|'Drive'|'Sounds'|'Sensors'|'Pi terminal'|'Settings'|'Logs';
 type VoiceSettings=VoiceStatus;
 type VoicePage={turns:VoiceTurn[];next:number|null};
+type ChatMessage={role:string;text:string;id?:number}|{tool:VoiceTool};
 
 type MediaItem={id:string;kind:'photo'|'audio';seconds?:number};
 type MediaCapabilities={camera:boolean;microphone:boolean;speaker:boolean;simulated:boolean;localTranscription:boolean};
@@ -85,15 +88,17 @@ function App() {
   const [token,setToken]=useState('');
   const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
   const [connected,setConnected]=useState(false);
+  const [benchAuthorized,setBenchAuthorized]=useState(false);
   const [systemPower,setSystemPower]=useState(false);
   const [powerPending,setPowerPending]=useState(false);
   const [notice,setNoticeState]=useState({text:'',error:false});
   const setNotice=(text:string,error=false)=>setNoticeState({text,error});
   const [prompt,setPrompt]=useState('');
-  const [chat,setChat]=useState<{role:string;text:string;id?:number}[]>([]);
+  const [chat,setChat]=useState<ChatMessage[]>([]);
+  const [chatThinking,setChatThinking]=useState(false);
   const [voice,setVoice]=useState<VoiceSettings|null>(null);
   const [voicePending,setVoicePending]=useState(false);
-  const [view,setView]=useState<View>('Overview');
+  const [view,setView]=useState(()=>dashboardView(window.location.pathname));
   const [mobileChat,setMobileChat]=useState(false);
   const overviewIsCompact=useSyncExternalStore(watchCompactOverview,()=>compactOverview.matches);
   const [capacityDraft,setCapacityDraft]=useState<string|null>(null);
@@ -130,7 +135,7 @@ function App() {
   useLayoutEffect(()=>{
     const list=messageList.current;
     if(list&&list.scrollHeight>list.clientHeight) list.scrollTop=list.scrollHeight;
-  },[chat,view,mobileChat]);
+  },[chat,chatThinking,view,mobileChat]);
   const refreshMedia=async()=>setMedia(await api<MediaItem[]>('media/list-media',{}));
   const loadLogs=async(before?:number)=>{
     try {
@@ -152,11 +157,23 @@ function App() {
   },[view,loggedIn]);
   const navigate=(destination:View)=>{
     preview.current?.pause();
+    const path=dashboardViews[destination];
+    if(window.location.pathname!==path) window.history.pushState(null,'',path);
     setView(destination);
     setNotice('');
     if(menu.current) menu.current.open=false;
     window.scrollTo(0,0);
   };
+  useEffect(()=>{
+    const restoreView=()=>{
+      preview.current?.pause();
+      setView(dashboardView(window.location.pathname));
+      setNoticeState({text:'',error:false});
+      if(menu.current) menu.current.open=false;
+    };
+    window.addEventListener('popstate',restoreView);
+    return ()=>window.removeEventListener('popstate',restoreView);
+  },[]);
   const updateWakeWord=async(action:'add'|'remove',value:string)=>{
     const word=value.trim().replace(/\s+/g,' ');
     const existing=voice?.words.find(item=>item.toLowerCase()===word.toLowerCase());
@@ -212,7 +229,8 @@ function App() {
     send(0,0,repeatFloor.current);
   },[send]);
   const hold=useCallback((linear:number,angular:number,setupFloor?:string)=>{
-    release();
+    if(repeatFloor.current!==setupFloor) release();
+    else if(repeat.current) clearInterval(repeat.current);
     repeatFloor.current=setupFloor;
     send(linear,angular,setupFloor);
     repeat.current=setInterval(()=>send(linear,angular,setupFloor),75);
@@ -262,17 +280,32 @@ function App() {
         setPowerPending(false);
         void api<State>('state').then(value=>setSystemPower(value.systemPower===true),()=>setSystemPower(false));
       };
-      socket.onclose=()=>{setConnected(false);release();if(!closed) retry=setTimeout(open,1500);};
+       socket.onclose=()=>{setConnected(false);setBenchAuthorized(false);setChatThinking(false);release();if(!closed) retry=setTimeout(open,1500);};
       socket.onmessage=event=>{
         const {type,data}=JSON.parse(event.data);
-        if(type==='state') setState(data);
+         if(type==='state') setState(data);
+         if(type==='chat-thinking') setChatThinking(data===true);
+         if(type==='bench-auth') setBenchAuthorized(data===true);
         if(type==='chat-delta') {
           const id=streamingReply.current??++replyId.current;
           streamingReply.current=id;
-          setChat(old=>old.some(message=>message.id===id)?
-            old.map(message=>message.id===id?{...message,text:message.text+data}:message):
-            [...old,{id,role:'Explorer',text:data}]);
-        }
+           setChat(old=>old.some(message=>'id' in message&&message.id===id)?
+             old.map(message=>'id' in message&&message.id===id?{...message,text:message.text+data}:message):
+             [...old,{id,role:'Explorer',text:data}]);
+         }
+         if(type==='chat-tool') {
+           const tool=data as VoiceTool;
+           if(tool.status==='running') streamingReply.current=null;
+           setChat(old=>{
+             const index=old.findIndex(message=>'tool' in message&&message.tool.id===tool.id);
+             if(index<0) return [...old,{tool}];
+             const previous=old[index];
+             if(!('tool' in previous)) return old;
+             return old.with(index,{tool:{...tool,input:tool.input??previous.tool.input}});
+           });
+         }
+         if(type==='chat-error') setChat(old=>old.map(message=>'tool' in message&&message.tool.status==='running'
+           ?{tool:{...message.tool,status:'error'}}:message));
         if(type==='chat-done'||type==='chat-error') streamingReply.current=null;
         if(type==='voice-state') setVoice(data);
         if(type==='mood') setHeardMood(data);
@@ -364,7 +397,8 @@ function App() {
       {notice.text&&<div role={notice.error?'alert':'status'} className={view==='Overview'?`toast${notice.error?' toast-error':''}`:'inline-notice'}>
         <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
       </div>}
-      {view==='Overview'&&<div className="overview-shell">
+        {view==='Overview'&&<div className="overview-shell">
+         {state?.leftBench&&benchAuthorized&&<p className="overview-job">Left motor PWM: {state.wheels?.benchDuty??'—'} / 255</p>}
         <nav className="mobile-overview" aria-label="Overview panels">
           <button aria-pressed={!mobileChat} onClick={()=>setMobileChat(false)}>Live</button>
           <button aria-pressed={mobileChat} onClick={()=>setMobileChat(true)}>Chat</button>
@@ -378,15 +412,28 @@ function App() {
             {camera?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
               <div className="sensor-placeholder"><p>Camera unavailable</p><button onClick={()=>setCamera(true)}>Reconnect camera</button></div>}
           </div>
-          <DriveKeypad enabled={connected&&state?.simulated===true&&state.mode==='remote'&&!(overviewIsCompact&&mobileChat)}
-            locked={state?.simulated===false} start={hold} stop={release}/>
+           <DriveKeypad enabled={connected&&(state?.simulated===true&&state.mode==='remote'||state?.leftBench===true&&benchAuthorized)&&!(overviewIsCompact&&mobileChat)}
+             locked={state?.simulated===false&&(!state.leftBench||!benchAuthorized)} bench={state?.leftBench}
+             start={hold} stop={release}/>
         </div>
         <div className="sensor-pane"><div className="card-title"><h2>LiDAR</h2><button onClick={()=>navigate('Map')}>Open map</button></div><LidarView scan={scan}/></div>
       </div>
         {!state?.simulated&&state?.job&&<p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
         <section className="chat-panel" aria-label="Chat with XPlorer"><div className="card-title chat-title"><h2>Chat</h2>
-         </div><div className="messages" role="log" ref={messageList}><p><strong>Explorer</strong> Hi :)</p>{chat.map((m,i)=><p key={i}><strong>{m.role}</strong> {m.text}</p>)}</div>
+         </div><div className="messages" role="log" ref={messageList}><p><strong>Explorer</strong> Hi :)</p>{chat.map((message,index)=>
+           'tool' in message?<details key={message.tool.id} className="chat-tool">
+             <summary>{message.tool.name}</summary>
+             <div className="chat-tool-details">
+               <span>{message.tool.status}</span>
+               {message.tool.input&&<><strong>Input</strong><pre>{message.tool.input}</pre></>}
+               {message.tool.result&&<><strong>Result</strong><pre>{message.tool.result}</pre></>}
+             </div>
+           </details>:<p key={index}><strong>{message.role}</strong> {message.text}</p>)}
+           {chatThinking&&<div className="chat-thinking" role="status" aria-label="Explorer is thinking">
+             <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
+           </div>}
+         </div>
           <form onSubmit={event=>{event.preventDefault();const text=prompt.trim();if(!text)return;setChat(old=>[...old,{role:'You',text}]);setPrompt('');void run(()=>api('chat',{prompt:text}));}}>
             <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder="Ask Explorer…"/><button>Send</button>
           </form>
@@ -401,21 +448,20 @@ function App() {
             onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular,setupDriveFloor??undefined);}}}
             onKeyUp={event=>{if(event.key===' '||event.key==='Enter') release();}} onBlur={release}>{arrow}</button>)}
         </div>:null}/>}</div>
+      {view==='Drive'&&!state?.simulated&&<p>Driving controls are unavailable on this dashboard.</p>}
       {view==='Drive'&&state?.simulated&&<section><h2>Drive</h2><nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>
           <button onClick={()=>navigate('Map')}>Map setup</button>
         </nav>
-        <div className="directions">{([['Forward',.12,0],['Left',0,.55],['Reverse',-.1,0],['Right',0,-.55]] as const).map(([text,linear,angular])=><button key={text}
-          disabled={!connected||!state?.simulated||state.mode!=='remote'}
-          onPointerDown={event=>{event.currentTarget.setPointerCapture(event.pointerId);hold(linear,angular);}}
-          onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
-          onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();hold(linear,angular);}}}
-          onKeyUp={release} onBlur={release}>{text}</button>)}</div>
+        <div className="drive-page-keypad">
+          <DriveKeypad enabled={connected&&state.mode==='remote'} locked={false} start={hold} stop={release}/>
+        </div>
         {state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
         {state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
         </section>}
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
+      {view==='Pi terminal'&&!state?.piTerminal&&<p>The Pi terminal is unavailable on this dashboard.</p>}
       {view==='Sensors'&&<>
         <dl className="sensor-summary">
           <div><dt>Voltage</dt><dd>{state?.telemetry.voltage==null?'—':`${state.telemetry.voltage.toFixed(4)} V`}</dd></div>
@@ -423,8 +469,13 @@ function App() {
           <div><dt>Floor</dt><dd>{state?.floor??'Unknown'}</dd></div>
           <div><dt>Pose</dt><dd>{state?.pose?[state.pose.x,state.pose.y,state.pose.heading].map(n=>n.toFixed(2)).join(' / '):'Unresolved'}</dd></div>
         </dl>
+      </>}
+      <div className="encoder-row" hidden={view!=='Sensors'}>
+        <WheelPath wheels={connected?state?.wheels??null:null}/>
+        {view==='Sensors'&&<WheelTelemetry wheels={connected?state?.wheels??null:null}/>}
+      </div>
+      {view==='Sensors'&&<>
         {state?.simulated===false&&<VoltageChart connected={connected} load={loadVoltageHistory}/>}
-        <WheelTelemetry wheels={connected?state?.wheels??null:null}/>
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>

@@ -4,42 +4,78 @@ export const batteryVoltageRange={empty:9.9,full:12.6};
 export const voltageSampleInterval=10_000;
 export const voltageHistoryWindow=60*60_000;
 export const voltageForecastWindow=10*60_000;
+export const voltageSampleGap=2.5*voltageSampleInterval;
+export const voltageForecastSamples=24;
 
 export const batteryCharge=(voltage:number)=>{
   const {empty,full}=batteryVoltageRange;
   return Math.max(0,Math.min(1,(voltage-empty)/(full-empty)));
 };
 
+export function smoothVoltage(samples:PowerSample[]) {
+  let previous:PowerSample|undefined;
+  return samples.map(sample=>{
+    const elapsed=previous?sample.observedAt-previous.observedAt:Infinity;
+    const voltage=previous&&elapsed<=voltageSampleGap
+      ?previous.voltage+(sample.voltage-previous.voltage)*-Math.expm1(-elapsed/45_000)
+      :sample.voltage;
+    previous={...sample,voltage};
+    return previous;
+  });
+}
+
+function median(values:number[]) {
+  const sorted=[...values].sort((a,b)=>a-b);
+  return (sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2;
+}
+
+function voltageTrend(samples:PowerSample[],end:number) {
+  const minutes=samples.map(sample=>(sample.observedAt-end)/60_000);
+  // The median of pairwise slopes is insensitive to an isolated voltage spike.
+  const slopes=samples.flatMap((sample,index)=>samples.slice(index+1).flatMap((next,offset)=>{
+    const elapsed=minutes[index+offset+1]-minutes[index];
+    return elapsed>0?[(next.voltage-sample.voltage)/elapsed]:[];
+  }));
+  const slope=slopes.length?median(slopes):0;
+  const levels=samples.map((sample,index)=>sample.voltage-slope*minutes[index]);
+  const level=median(levels);
+  const noise=1.48*median(levels.map(value=>Math.abs(value-level)));
+  const span=Math.abs(slope*minutes[0]);
+  return {slope,level,noise,strength:span/(span+3*noise+.001)};
+}
+
 export function forecastVoltage(samples:PowerSample[],now=Date.now()) {
   const latest=samples.at(-1);
-  if(!latest||now-latest.observedAt>2.5*voltageSampleInterval) return null;
-  const recent=samples.filter(sample=>sample.observedAt>=latest.observedAt-voltageForecastWindow);
-  const gap=recent.findLastIndex((sample,index)=>index>0&&sample.observedAt-recent[index-1].observedAt>2.5*voltageSampleInterval);
-  const run=gap<0?recent:recent.slice(gap);
-  const duration=(latest.observedAt-run[0].observedAt)/60_000;
-  if(duration<5) return null;
-  const currents=run.map(sample=>sample.current);
-  const meanCurrent=currents.reduce((sum,current)=>sum+current,0)/run.length;
-  if(Math.max(...currents)-Math.min(...currents)>Math.max(.05,Math.abs(meanCurrent)*.2)) return null;
-
-  const minutes=run.map(sample=>(sample.observedAt-latest.observedAt)/60_000);
-  const meanTime=minutes.reduce((sum,time)=>sum+time,0)/run.length;
-  const meanVoltage=run.reduce((sum,sample)=>sum+sample.voltage,0)/run.length;
-  let xx=0,xy=0,yy=0;
-  run.forEach((sample,index)=>{
-    const x=minutes[index]-meanTime,y=sample.voltage-meanVoltage;
-    xx+=x*x;
-    xy+=x*y;
-    yy+=y*y;
-  });
-  const slope=xy/xx;
-  if(Math.abs(slope)*duration<.015||xy*xy<.55*xx*yy) return null;
-  const startVoltage=meanVoltage-slope*meanTime;
-  const voltage=startVoltage+slope*voltageForecastWindow/60_000;
-  const {empty,full}=batteryVoltageRange;
-  if(startVoltage<=empty||startVoltage>=full) return null;
-  const endVoltage=Math.max(empty,Math.min(full,voltage));
-  return {startVoltage,voltage:endVoltage,observedAt:latest.observedAt+60_000*(endVoltage-startVoltage)/slope};
+  if(!latest||now-latest.observedAt>voltageSampleGap) return null;
+  if(samples.length<2) return null;
+  const recent=samples.slice(-voltageForecastSamples);
+  const gap=recent.findLastIndex((sample,index)=>index>0&&sample.observedAt-recent[index-1].observedAt>voltageSampleGap);
+  const loadTolerance=Math.max(.05,Math.abs(latest.current)*.2);
+  const loadChange=recent.findLastIndex(sample=>Math.abs(sample.current-latest.current)>loadTolerance);
+  const run=recent.slice(Math.max(gap,loadChange)+1);
+  const duration=latest.observedAt-run[0].observedAt;
+  const evidence=Math.min(1,(run.length-1)/12,duration/120_000);
+  const horizon=Math.min(voltageForecastWindow,Math.max(60_000,4*duration));
+  const baseline=voltageTrend(run,latest.observedAt);
+  const shortRun=run.slice(-8);
+  const local=voltageTrend(shortRun,latest.observedAt);
+  const localSlope=local.slope*local.strength*(.2+.8*evidence);
+  const durableSlope=localSlope*baseline.slope>0?baseline.slope*baseline.strength*evidence:0;
+  const typicalLevel=median(shortRun.map(sample=>sample.voltage));
+  const targetLevel=typicalLevel+(local.level-typicalLevel)*local.strength;
+  const startVoltage=smoothVoltage(samples).at(-1)!.voltage;
+  const noise=Math.max(.003,local.noise,baseline.noise);
+  const points=[];
+  for(let elapsed=30_000;elapsed<=horizon;elapsed+=30_000) {
+    const minutes=elapsed/60_000;
+    const relaxation=-Math.expm1(-minutes/2);
+    const voltage=startVoltage+(targetLevel-startVoltage)*relaxation
+      +durableSlope*minutes+(localSlope-durableSlope)*2*relaxation;
+    const margin=(2*noise+.025*(1-evidence))*Math.sqrt(minutes);
+    points.push({voltage,low:voltage-margin,high:voltage+margin,observedAt:latest.observedAt+elapsed});
+  }
+  const end=points.at(-1)!;
+  return {startVoltage,...end,points,sampleCount:run.length,provisional:evidence<1||baseline.strength<.5};
 }
 
 export class BatteryEstimate {

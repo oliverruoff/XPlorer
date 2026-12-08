@@ -2,6 +2,8 @@
 import math
 import os
 import time
+from pathlib import Path
+from uuid import uuid4
 
 import rclpy
 import serial
@@ -15,7 +17,6 @@ from ld19 import Decoder
 from lidar_mask import PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
-from supervisor import Supervisor
 
 
 class Bridge(Node):
@@ -34,12 +35,20 @@ class Bridge(Node):
         self.encoders = self.create_publisher(JointState, 'encoder_counts', qos_profile_sensor_data)
         calibration = os.getenv('XPLORER_WHEEL_CALIBRATION')
         self.wheels = WheelOdometry(*map(float, calibration.split(','))) if calibration else None
+        # CAD geometry is known; encoder resolution and forward polarity still
+        # need commissioning on the installed wheels.
+        nominal_step = math.pi * .0685 / 1000
+        self.preview = self.wheels or WheelOdometry(nominal_step, -nominal_step, .173, max_speed=2.)
+        self.wheel_segment = uuid4().hex
+        self.controller_clock = None
+        self.bench_file = Path(os.environ.get('XPLORER_ROS_SOCKET', '/run/xplorer/ros.sock')).with_name('left-bench-until')
+        self.bench_command = (0, 0.)
+        self.unlocked_at = -math.inf
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
         self.power = self.create_publisher(Float32MultiArray, 'power', qos_profile_sensor_data)
         self.lidar = self.open_serial('XPLORER_LIDAR', 230400)
         self.esp = self.open_serial('XPLORER_ESP', 115200)
         self.decoder = Decoder()
-        self.supervisor = Supervisor()
         self.scan_started = None
         self.last_angle = None
         self.serial_line = bytearray()
@@ -72,15 +81,15 @@ class Bridge(Node):
                 self.lidar = None
         if self.esp:
             try:
-                self.supervisor.output(now, False, False, False, False)
-                self.esp.write(b'S\n')
+                duty, expires = self.bench_command
+                self.esp.write(f'D {duty} 0\n'.encode('ascii') if duty and now < expires and self.bench_ready() else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:
                         if not self.discard_line:
                             self.controller_sample(self.serial_line)
                         self.serial_line.clear()
                         self.discard_line = False
-                    elif len(self.serial_line) < 160 and not self.discard_line:
+                    elif len(self.serial_line) < 224 and not self.discard_line:
                         self.serial_line.append(byte)
                     else:
                         self.discard_line = True
@@ -118,18 +127,23 @@ class Bridge(Node):
 
     def controller_sample(self, line):
         try:
-            tag, left, right, imu, power, ax, ay, az, gz, volts, amps, _locked = line.decode('ascii').split()
-            if tag != 'T':
+            tag, left, right, imu, power, ax, ay, az, gz, volts, amps, locked, *extra = line.decode('ascii').split()
+            if tag != 'T' or len(extra) not in (0, 7, 8):
                 return
-            counts = [int(left), int(right)]
+            diagnostics = list(map(int, extra[:7]))
+            bench_duty = int(extra[7]) if len(extra) == 8 else None
+            # Controller labels are reversed on the installed robot. Map first,
+            # then apply the forward polarity of each physical wheel in odometry.
+            counts = [int(right), int(left)]
             a = [int(value) * 9.80665 / 16384 for value in (ax, ay, az)]
             yaw = math.radians(int(gz) / 131)
             values = [float(volts), float(amps)]
-            if not all(map(math.isfinite, values)):
+            if not all(map(math.isfinite, values)) or not all(0 <= count < 2**32 for count in counts+diagnostics):
                 return
         except (ValueError, UnicodeError):
             return
         stamp = self.get_clock().now().to_msg()
+        self.unlocked_at = time.monotonic() if locked == '0' else -math.inf
         msg = JointState()
         msg.header.stamp = stamp
         msg.name = ['left_encoder_ticks', 'right_encoder_ticks']
@@ -137,9 +151,35 @@ class Bridge(Node):
         self.encoders.publish(msg)
         # The controller transmits wrapping unsigned 32-bit counters.
         left_ticks, right_ticks = ((count + 2**31) % 2**32 - 2**31 for count in counts)
-        self.latest_wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000))
-        reading = self.wheels.update(counts, time.monotonic()) if self.wheels else None
-        if reading:
+        now = time.monotonic()
+        if diagnostics:
+            uptime = diagnostics[0]
+            if self.controller_clock is not None:
+                previous_uptime, previous_time = self.controller_clock
+                elapsed = (uptime - previous_uptime) % 2**32
+                if elapsed <= 500:
+                    now = previous_time + elapsed / 1000
+                else:
+                    self.preview.last = None
+                    self.wheel_segment = uuid4().hex
+            self.controller_clock = uptime, now
+        previous = self.preview.last
+        reading = self.preview.update(counts, now)
+        if previous is not None and reading is None:
+            self.wheel_segment = uuid4().hex
+        pose = dict(
+            x=self.preview.x, y=self.preview.y, yaw=self.preview.yaw,
+            track=self.preview.track, calibrated=self.wheels is not None, segment=self.wheel_segment,
+            net=self.preview.net_ticks[:], travel=diagnostics[5:][::-1] or self.preview.travel_ticks[:],
+            distance=self.preview.travel,
+        )
+        wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose)
+        if diagnostics:
+            wheels['channels'] = diagnostics[3:5] + diagnostics[1:3]
+        if bench_duty is not None and -80 <= bench_duty <= 80:
+            wheels['benchDuty'] = bench_duty
+        self.latest_wheels = wheels
+        if self.wheels and reading:
             x, y, yaw_angle, linear, angular = reading
             odom = Odometry()
             odom.header.stamp = stamp
@@ -171,13 +211,27 @@ class Bridge(Node):
             self.power.publish(reading)
             self.latest_power = dict(voltage=values[0], current=values[1], observedAt=int(time.time()*1000))
 
+    def bench_ready(self):
+        if self.esp is None or time.monotonic() - self.unlocked_at > .35:
+            return False
+        try:
+            return time.time() < float(self.bench_file.read_text())
+        except (OSError, ValueError):
+            return False
+
+    def left_bench(self, duty):
+        ready = self.bench_ready()
+        self.bench_command = (duty if ready else 0, time.monotonic() + .18)
+        return ready
+
 
 def main():
     rclpy.init()
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
-                                  'wheels': node.latest_wheels}) if path else None
+                                   'wheels': node.latest_wheels, 'leftBench': node.bench_ready()},
+                   node.left_bench) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

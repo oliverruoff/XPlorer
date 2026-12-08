@@ -1,12 +1,17 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <soc/gpio_struct.h>
 #include "drive.h"
 
 namespace {
-constexpr int motorPins[] = {25, 26, 27, 14};
-constexpr int leftA = 32, leftB = 33, rightA = 34, rightB = 35;
+// Physical left/right order, consistent with the dashboard encoder labels.
+constexpr int motorPins[] = {4, 26, 18, 14};
+// At the bench duty limit, a 16 kHz pulse is shorter than the DRV8871
+// wake-up time. Use 1 kHz so the first pulse can drive the bridge.
+constexpr int motorPwmHz = 1000;
+constexpr int leftA = 39, leftB = 35, rightA = 17, rightB = 33;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
-constexpr int direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
+DRAM_ATTR const int8_t direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 #ifdef XPLORER_LEFT_MOTOR_TEST
 constexpr bool leftOutputEnabled = true;
 #else
@@ -14,6 +19,8 @@ constexpr bool leftOutputEnabled = false;
 #endif
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t leftTicks = 0, rightTicks = 0;
+volatile uint32_t leftTravel = 0, rightTravel = 0;
+volatile uint32_t leftEdges[2] = {}, rightEdges[2] = {};
 volatile uint8_t leftState = 0, rightState = 0;
 DriveLease lease;
 char line[32];
@@ -21,15 +28,26 @@ size_t length = 0;
 bool discard = false;
 uint32_t lastTelemetry = 0;
 
-void IRAM_ATTR encoder(volatile uint32_t& ticks, volatile uint8_t& last, int a, int b) {
-  const uint8_t current = (digitalRead(a) << 1) | digitalRead(b);
+uint8_t IRAM_ATTR encoderState(int a, int b) {
+  const uint32_t upper = GPIO.in1.val;
+  const uint32_t phaseA = a >= 32 ? upper >> (a - 32) : GPIO.in >> a;
+  return ((phaseA & 1) << 1) | ((upper >> (b - 32)) & 1);
+}
+
+void IRAM_ATTR encoder(volatile uint32_t& ticks, volatile uint32_t& travel, volatile uint32_t* edges, volatile uint8_t& last, int a, int b) {
   portENTER_CRITICAL_ISR(&encoderLock);
-  ticks += direction[(last << 2) | current];
+  const uint8_t current = encoderState(a, b);
+  const uint8_t changed = last ^ current;
+  if (changed & 2) ++edges[0];
+  if (changed & 1) ++edges[1];
+  const int8_t delta = direction[(last << 2) | current];
+  ticks += delta;
+  travel += delta != 0;
   last = current;
   portEXIT_CRITICAL_ISR(&encoderLock);
 }
-void IRAM_ATTR leftInterrupt() { encoder(leftTicks, leftState, leftA, leftB); }
-void IRAM_ATTR rightInterrupt() { encoder(rightTicks, rightState, rightA, rightB); }
+void IRAM_ATTR leftInterrupt() { encoder(leftTicks, leftTravel, leftEdges, leftState, leftA, leftB); }
+void IRAM_ATTR rightInterrupt() { encoder(rightTicks, rightTravel, rightEdges, rightState, rightA, rightB); }
 
 void motor(int channel, int duty) {
   const int inactive = channel + (duty >= 0 ? 1 : 0);
@@ -47,21 +65,29 @@ bool readRegisters(int address, int reg, uint8_t* data, uint8_t size) {
 }
 int16_t signedWord(const uint8_t* data) { return int16_t((uint16_t(data[0]) << 8) | data[1]); }
 
-void telemetry() {
-  uint32_t left, right;
+void telemetry(uint32_t now) {
+  unsigned long left, right, la, lb, ra, rb, leftMoved, rightMoved;
   portENTER_CRITICAL(&encoderLock);
   left = leftTicks;
   right = rightTicks;
+  la = leftEdges[0];
+  lb = leftEdges[1];
+  ra = rightEdges[0];
+  rb = rightEdges[1];
+  leftMoved = leftTravel;
+  rightMoved = rightTravel;
   portEXIT_CRITICAL(&encoderLock);
   uint8_t imu[14], bus[2], shunt[2];
   const bool imuOk = readRegisters(imuAddress, 0x3b, imu, sizeof imu);
   const bool powerOk = readRegisters(powerAddress, 2, bus, 2) && readRegisters(powerAddress, 1, shunt, 2);
-  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d\n",
-    static_cast<unsigned long>(left), static_cast<unsigned long>(right), imuOk, powerOk,
+  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d\n",
+    left, right, imuOk, powerOk,
     imuOk ? signedWord(imu) : 0, imuOk ? signedWord(imu + 2) : 0,
     imuOk ? signedWord(imu + 4) : 0, imuOk ? signedWord(imu + 12) : 0,
     powerOk ? uint16_t(signedWord(bus)) * .00125 : 0.0,
-    powerOk ? signedWord(shunt) * .00125 : 0.0, !leftOutputEnabled);
+    powerOk ? signedWord(shunt) * .00125 : 0.0, !leftOutputEnabled,
+    static_cast<unsigned long>(now), la, lb, ra, rb, leftMoved, rightMoved,
+    int(ledcRead(0)) - int(ledcRead(1)));
 }
 
 void consume(char c) {
@@ -87,16 +113,16 @@ void setup() {
   for (int i = 0; i < 4; i++) {
     pinMode(motorPins[i], OUTPUT);
     digitalWrite(motorPins[i], LOW);
-    ledcSetup(i, 16000, 8);
+    ledcSetup(i, motorPwmHz, 8);
     ledcAttachPin(motorPins[i], i);
     ledcWrite(i, 0);
   }
-  pinMode(leftA, INPUT_PULLUP);
-  pinMode(leftB, INPUT_PULLUP);
-  pinMode(rightA, INPUT);
-  pinMode(rightB, INPUT);
-  leftState = (digitalRead(leftA) << 1) | digitalRead(leftB);
-  rightState = (digitalRead(rightA) << 1) | digitalRead(rightB);
+  pinMode(leftA, INPUT);
+  pinMode(leftB, INPUT);
+  pinMode(rightA, INPUT_PULLUP);
+  pinMode(rightB, INPUT_PULLUP);
+  leftState = encoderState(leftA, leftB);
+  rightState = encoderState(rightA, rightB);
   attachInterrupt(leftA, leftInterrupt, CHANGE);
   attachInterrupt(leftB, leftInterrupt, CHANGE);
   attachInterrupt(rightA, rightInterrupt, CHANGE);
@@ -118,6 +144,6 @@ void loop() {
   motor(2, lease.right);
   if (now - lastTelemetry >= 100 && Serial.availableForWrite() >= 96) {
     lastTelemetry = now;
-    telemetry();
+    telemetry(now);
   }
 }

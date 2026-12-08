@@ -1,18 +1,32 @@
-.wheel-plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.encoder-row:not([hidden]){display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;margin-bottom:16px}
+.encoder-row .workspace{margin-bottom:0}
+.wheel-plots{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:12px}
 .telemetry-plot{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:10px}
-.telemetry-plot h2,.telemetry-plot p{grid-column:1/-1}
+.telemetry-plot h2,.telemetry-plot p{grid-column:1/-1;margin-block:0 .25rem}
 .telemetry-plot output{margin-inline-start:.5em;font-variant-numeric:tabular-nums}
-.telemetry-plot svg{display:block;width:100%;height:120px}
+.telemetry-plot svg{display:block;width:100%;height:48px}
 .telemetry-scale,.telemetry-time{display:flex;justify-content:space-between;font-size:.8rem}
 .telemetry-scale{flex-direction:column;padding-block:4px;align-items:end}
 .telemetry-time{grid-column:2}
 .telemetry-grid{fill:none;stroke:currentColor;opacity:.2}
-.telemetry-line{fill:none;stroke:#398b73;stroke-width:2}
+.telemetry-line{fill:none;stroke:currentColor;stroke-width:2}
+.telemetry-plot:first-child .telemetry-line{color:#d84653}
+.telemetry-plot:last-child .telemetry-line{color:#288969}
+.wheel-path svg{display:block;width:100%;height:150px}
+.wheel-path p{margin-block:.35rem;font-size:.85rem}
+.wheel-path-legend{display:flex;align-items:center;gap:.45rem 1rem;flex-wrap:wrap;font-size:.85rem}
+.wheel-path-legend button{margin-inline-start:auto}
+.wheel-left{color:#d84653;fill:currentColor}
+.wheel-right{color:#288969;fill:currentColor}
+.wheel-caster{color:#808080;fill:currentColor}
+.wheel-trail{fill:none;stroke:currentColor;stroke-width:2}
+.wheel-grid{fill:none;stroke:currentColor;stroke-opacity:.2;stroke-width:1}
+.wheel-body{fill:var(--panel,Canvas);stroke:currentColor;stroke-width:1.5}
 main:has(>.sensor-summary){max-width:1040px}
 .sensor-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 16px;margin:0 0 14px}
 .sensor-summary dt{font-size:.8rem;color:var(--muted,currentColor)}
 .sensor-summary dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 @media(max-width:600px){
   .sensor-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .wheel-plots{grid-template-columns:1fr;gap:0}
+  .encoder-row:not([hidden]){grid-template-columns:1fr}
 }
