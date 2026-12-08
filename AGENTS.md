@@ -1,9 +1,5 @@
 # XPlorer
 
-## Fahrantrieb gesperrt
-
-Der rechte Motortreiber am physischen XPlorer ist defekt. Vor jeder Implementierung, Aktivierung oder Erprobung von Motorbewegungen am Roboter muss der User ausdrücklich bestätigen, dass er den defekten rechten Motortreiber ausgetauscht hat. Bis dahin bleiben die Motor-PWM in der ESP32-Firmware deaktiviert und der Dashboard-Hardwaremodus ohne Fahrfreigabe. Die Bestätigung ist Voraussetzung für die anschließende Inbetriebnahme und Prüfung des Antriebs.
-
 ## Raspberry Pi
 
 - Raspberry Pi 4 Model B mit 4 GB RAM. Raspberry Pi OS Lite (64 Bit, Debian 13) startet vom SanDisk Cruzer Fit (64 GB).

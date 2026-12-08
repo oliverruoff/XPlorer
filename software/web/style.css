@@ -372,7 +372,7 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .openai-settings fieldset p { margin: 0; }
 .openai-settings-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-.voltage-chart svg { display: block; width: min(100%, 760px); font-size: 12px; }
+.voltage-chart svg { display: block; width: 100%; height: auto; font-size: 12px; }
 .voltage-chart text { fill: currentColor; }
 .voltage-chart summary { cursor: pointer; }
 .voltage-summary { display: flex; gap: 6px 20px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }

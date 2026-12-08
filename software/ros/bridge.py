@@ -47,6 +47,7 @@ class Bridge(Node):
         self.latest_power = {}
         self.latest_imu = None
         self.latest_scan = None
+        self.latest_wheels = None
         self.laser_yaw = float(transform.split(",")[3]) if transform else None
         self.create_timer(.02, self.poll)
 
@@ -134,6 +135,9 @@ class Bridge(Node):
         msg.name = ['left_encoder_ticks', 'right_encoder_ticks']
         msg.position = list(map(float, counts))
         self.encoders.publish(msg)
+        # The controller transmits wrapping unsigned 32-bit counters.
+        left_ticks, right_ticks = ((count + 2**31) % 2**32 - 2**31 for count in counts)
+        self.latest_wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000))
         reading = self.wheels.update(counts, time.monotonic()) if self.wheels else None
         if reading:
             x, y, yaw_angle, linear, angular = reading
@@ -172,7 +176,8 @@ def main():
     rclpy.init()
     node = Bridge()
     path = os.getenv("XPLORER_ROS_SOCKET")
-    server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan}) if path else None
+    server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
+                                  'wheels': node.latest_wheels}) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

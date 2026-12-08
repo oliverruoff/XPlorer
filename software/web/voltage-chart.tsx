@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {batteryCharge,voltageForecastWindow,voltageHistoryWindow,voltageSampleInterval} from '../server/battery.ts';
 import type {forecastVoltage} from '../server/battery.ts';
 import type {PowerSample} from '../server/hardware.ts';
@@ -79,11 +79,20 @@ export function VoltageChart({load,connected}:{load:()=>Promise<History>;connect
 }
 
 function VoltagePlot({samples,forecast}:{samples:PowerSample[];forecast:History['forecast']}) {
+  const ref=useRef<SVGSVGElement>(null);
+  const [width,setWidth]=useState(492);
+  useEffect(()=>{
+    const element=ref.current;
+    if(!element) return;
+    const observer=new ResizeObserver(([entry])=>setWidth(Math.max(320,Math.round(entry.contentRect.width))));
+    observer.observe(element);
+    return ()=>observer.disconnect();
+  },[]);
   const latest=samples.at(-1)!;
   const start=Math.max(samples[0].observedAt,latest.observedAt-voltageHistoryWindow);
   const end=latest.observedAt+(forecast?voltageForecastWindow:0);
   const duration=Math.max(voltageSampleInterval,end-start);
-  const left=58,right=439,top=25,height=153;
+  const left=58,right=width-53,top=25,height=153;
   const x=(time:number)=>left+(right-left)*(time-start)/duration;
   const latestX=x(latest.observedAt);
   const levels=samples.map(sample=>sample.voltage);
@@ -96,7 +105,7 @@ function VoltagePlot({samples,forecast}:{samples:PowerSample[];forecast:History[
     {className:'battery-voltage-series',y:voltageY},
     {className:'battery-charge-series',y:chargeY}
   ];
-  return <svg viewBox="0 0 492 222" role="img"
+  return <svg ref={ref} viewBox={`0 0 ${width} 222`} role="img"
     aria-label="Overlaid battery voltage and estimated charge over time, with voltage on the left axis and percent on the right axis">
     {forecast&&<rect x={latestX} y={top} width={right-latestX} height={height} fill="var(--well)"/>}
     <text className="battery-voltage-series" x={left-8} y="14" textAnchor="end">Volt</text>

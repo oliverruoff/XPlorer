@@ -7,19 +7,21 @@ import {soundCues,type SoundCue} from '../server/media-schema.ts';
 import {defaultCompanion} from '../server/schema.ts';
 import '@fontsource-variable/roboto/wght.css';
 import './style.css';
+import './drive-keys.css';
 import mascot from './assets/xplorer-mascot.png';
 import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
+import {WheelTelemetry} from './wheel-telemetry.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
 import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
-import type {ImuSample,ScanSample} from '../server/hardware.ts';
+import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean};
+type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
@@ -384,7 +386,7 @@ function App() {
         {!state?.simulated&&state?.job&&<p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
         <section className="chat-panel" aria-label="Chat with XPlorer"><div className="card-title chat-title"><h2>Chat</h2>
-        </div><div className="messages" role="log" ref={messageList}>{chat.map((m,i)=><p key={i}><strong>{m.role}</strong> {m.text}</p>)}</div>
+         </div><div className="messages" role="log" ref={messageList}><p><strong>Explorer</strong> Hi :)</p>{chat.map((m,i)=><p key={i}><strong>{m.role}</strong> {m.text}</p>)}</div>
           <form onSubmit={event=>{event.preventDefault();const text=prompt.trim();if(!text)return;setChat(old=>[...old,{role:'You',text}]);setPrompt('');void run(()=>api('chat',{prompt:text}));}}>
             <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder="Ask Explorer…"/><button>Send</button>
           </form>
@@ -415,14 +417,14 @@ function App() {
         </section>}
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
       {view==='Sensors'&&<>
-        <section className="workspace"><h2>Power and position</h2><dl>
-          <dt>Battery estimate</dt><dd>{state?.telemetry.battery??'—'}%</dd>
-          <dt>Voltage</dt><dd>{state?.telemetry.voltage??'—'} V</dd>
-          <dt>Current</dt><dd>{state?.telemetry.current??'—'} A</dd>
-          <dt>Floor</dt><dd>{state?.floor??'Unknown'}</dd>
-          <dt>Pose</dt><dd>{state?.pose?[state.pose.x,state.pose.y,state.pose.heading].map(n=>n.toFixed(2)).join(' / '):'Unresolved'}</dd>
-        </dl></section>
+        <dl className="sensor-summary">
+          <div><dt>Voltage</dt><dd>{state?.telemetry.voltage==null?'—':`${state.telemetry.voltage.toFixed(4)} V`}</dd></div>
+          <div><dt>Current</dt><dd>{state?.telemetry.current==null?'—':`${state.telemetry.current.toFixed(3)} A`}</dd></div>
+          <div><dt>Floor</dt><dd>{state?.floor??'Unknown'}</dd></div>
+          <div><dt>Pose</dt><dd>{state?.pose?[state.pose.x,state.pose.y,state.pose.heading].map(n=>n.toFixed(2)).join(' / '):'Unresolved'}</dd></div>
+        </dl>
         {state?.simulated===false&&<VoltageChart connected={connected} load={loadVoltageHistory}/>}
+        <WheelTelemetry wheels={connected?state?.wheels??null:null}/>
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>

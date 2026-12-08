@@ -8,7 +8,7 @@ import {PassThrough} from 'node:stream';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {pollHardware,type ImuSample} from './hardware.ts';
+import {pollHardware,type ImuSample,type WheelSample} from './hardware.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
@@ -34,12 +34,14 @@ export async function createApp(options:Options) {
   const robot=new Robot(new Store(options.directory),options.simulated);
   if(options.simulated&&!robot.store.floors().length) robot.store.createFloor('Ground Floor');
   let imu:ImuSample|null=null;
+  let wheels:WheelSample|null=null;
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
-  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan)=>{
+  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders)=>{
     robot.updatePower(power);
     imu=sample;
+    wheels=encoders;
     let moving=false;
     if(sample&&Date.now()-sample.observedAt<1500) {
       const magnitude=Math.hypot(sample.ax,sample.ay,sample.az);
@@ -243,7 +245,8 @@ export async function createApp(options:Options) {
     return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
   const dashboardState=()=>({...robot.state(),piTerminal:options.piTerminal===true,
-    imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null});
+    imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
+    wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null});
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.post('/api/system-power',async(req,reply)=>{
     const origin=req.headers.origin;
