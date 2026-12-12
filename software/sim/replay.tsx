@@ -2,10 +2,11 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import Map3D from '../web/map-3d.tsx';
 import type {simulate} from './world.ts';
-const titles={home:'Erdgeschoss_v1',free:'Freie Fahrt',detour:'Unerwartetes Hindernis',door:'Tür öffnet nach Blockade',closed:'Durchgang bleibt versperrt',blind:'LiDAR-Ausfall',stall:'Räder blockiert',reset:'Odometrie zurückgesetzt',cancel:'Fahrt abgebrochen'};
+const titles={home:'Erdgeschoss_v1',rugEntry:'Teppich · schräge Anfahrt',rugTurn:'Teppich · auf der Stelle drehen',rugBypass:'Teppich · Umweg',rugHigh:'Teppich · zu hohe Kante',rugHome:'Erdgeschoss · Testteppich',free:'Freie Fahrt',detour:'Unerwartetes Hindernis',door:'Tür öffnet nach Blockade',closed:'Durchgang bleibt versperrt',blind:'LiDAR-Ausfall',stall:'Räder blockiert',reset:'Odometrie zurückgesetzt',cancel:'Fahrt abgebrochen'};
 type Run=Awaited<ReturnType<typeof simulate>>;
 function Replay({run}:{run:Run}){
   const {frames,scenario,incidents,error,goal}=run;
+  const carpet=scenario.startsWith('rug'),marked=params.get('marked')!=='0';
   const home=scenario==='home',rooms=run.map.annotations.filter(a=>a.kind==='room');
   const [from,start]=useState(run.from),[to,target]=useState(run.to);
   const [i,set]=useState(home?0:frames.length-1),[playing,play]=useState(false);
@@ -29,13 +30,14 @@ function Replay({run}:{run:Run}){
         <label>Start <select name="from" value={from} onChange={e=>start(+e.target.value)}>{rooms.map((r,j)=><option key={j} value={j}>{r.name}</option>)}</select></label>{' '}
         <label>Ziel <select name="to" value={to} onChange={e=>target(+e.target.value)}>{rooms.map((r,j)=><option key={j} value={j}>{r.name}</option>)}</select></label>{' '}
         <button disabled={from===to}>Simulieren</button> <small> · Treppe gesperrt</small></form></>:<h1>{titles[scenario]}</h1>}
-    <section><article><Map3D overview={home} map={map} pose={f.pose} trail={frames.slice(0,i+1).map(s=>s.pose)} route={f.route}/></article>
+    {carpet&&<div style={{marginBottom:12}}><button onClick={()=>location.search=`?case=${scenario}&marked=${marked?0:1}`}>{marked?'Ohne Teppichmarkierung vergleichen':'Mit Teppichmarkierung vergleichen'}</button> · {marked?'Markierung aktiv':'Ohne Markierung'} · Violett: simulierter Teppich</div>}
+    <section><article><Map3D overview={home||carpet} map={map} pose={f.pose} trail={frames.slice(0,i+1).map(s=>s.pose)} route={f.route}/></article>
     <aside><b style={{color:end&&error?'#ffb444':undefined}}>{end?run.collision?'Kollision erkannt':error?'Gestoppt':'Ziel erreicht':i===0&&!playing?'Startbereit':'Fahrt läuft'}</b>
     <small>Simulationszeit</small>{(f.t/1000).toFixed(2)} s
     <small>Abstand zum Ziel</small>{(100*Math.hypot(f.pose.x-goal.x,f.pose.y-goal.y)).toFixed(1)} cm
-    <small>Routenaktualisierungen</small>{end?run.replans:'–'}
+    {carpet&&end?<><small>Kante · Blockaden / Drehblockaden</small>{run.edgeStops} / {run.turnStalls}<small>Auffahrwinkel zur Senkrechten</small>{run.entries.length?run.entries[0].toFixed(1)+'°':run.onRug?'Auf dem Teppich':'Nicht befahren'}</>:<><small>Routenaktualisierungen</small>{end?run.replans:'–'}</>}
     <small>Pi-Hilfe · Testagent</small>{incident?<p>{incident.error}</p>:'Nicht angefordert'}
-    {end&&<p>{error|| (home?'Raumziel erreicht.':incident?'Neu geplant und zum ursprünglichen Ziel gefahren.':run.replans?'Hindernis selbstständig umfahren.':'Direkte Route.')}</p>}</aside></section>
+    {end&&<p>{error|| (carpet?run.onRug?'Ziel erreicht.':'Teppich umfahren.':home?'Raumziel erreicht.':incident?'Neu geplant und zum ursprünglichen Ziel gefahren.':run.replans?'Hindernis selbstständig umfahren.':'Direkte Route.')}</p>}</aside></section>
     <footer><button onClick={()=>{if(end)set(0);play(!playing);}}>{playing?'Pause':'▶ Abspielen'}</button><input type="range" min={0} max={frames.length-1} value={i} onChange={e=>{play(false);set(+e.target.value);}}/> {(run.elapsed/1000).toFixed(1)} s</footer>
     <nav>SIMULATION · keine Hardware <span>360° LiDAR · Differenzialantrieb · Radschlupf</span> Seed 42</nav></>;
 }

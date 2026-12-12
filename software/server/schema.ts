@@ -11,6 +11,7 @@ export const polygon = z.array(point).min(3).max(100).refine(vertices =>
 export const annotation = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('room'), name, vertices:polygon, arrival:pose}),
   z.object({kind:z.literal('keep-out'), name, vertices:polygon}),
+  z.object({kind:z.literal('carpet'), name, vertices:polygon}),
   z.object({kind:z.literal('poi'), name, center:point, radius:z.number().min(.05).max(5)}),
   z.object({kind:z.literal('pose'), name, pose}),
   z.object({kind:z.literal('dock'), name, approach:pose})

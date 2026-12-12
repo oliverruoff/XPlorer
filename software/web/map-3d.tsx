@@ -46,10 +46,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     bounds.setFromPoints(rooms.flatMap(room=>room.vertices.map(v=>world(v))));
     bounds.expandByScalar(.25);
   }
-  for(const a of map.annotations) if(a.kind==='keep-out'){
+  for(const a of map.annotations) if(a.kind==='keep-out'||a.kind==='carpet'){
     const shape=new T.Shape(a.vertices.map(p=>new T.Vector2(p.x,p.y)));
-    const zone=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:0xff6040,side:T.DoubleSide}));
-    zone.rotation.x=-Math.PI/2;zone.position.y=.006;scene.add(zone);
+    const zone=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:a.kind==='carpet'?0x756196:0xff6040,side:T.DoubleSide}));
+    zone.rotation.x=-Math.PI/2;zone.position.y=a.kind==='carpet'?.003:.006;scene.add(zone);
   }
   const bot=new T.Group();scene.add(bot);
   const marker=new T.Mesh(new T.RingGeometry(.157,.162,64),new T.MeshBasicMaterial({color:0x56e5ff,transparent:true,opacity:.65}));

@@ -19,6 +19,7 @@
   --map-wall: #34343b;
   --map-room: #526785;
   --map-keep-out: #a64c55;
+  --map-carpet: #8660ba;
   --map-poi: #896229;
   --map-place: #735a9a;
   --map-route: #215ec7;
@@ -45,6 +46,7 @@
   --map-wall: #686a7c;
   --map-room: #a4b9d8;
   --map-keep-out: #ec9da6;
+  --map-carpet: #c69eff;
   --map-poi: #e1bc81;
   --map-place: #cbb4f5;
   --map-route: #80aeff;

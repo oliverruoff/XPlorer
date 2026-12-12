@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {Annotation,Grid,Pose} from '../server/schema.ts';
 
 export type MapPoint=Pick<Pose,'x'|'y'>;
-export const mapColors={room:'--map-room','keep-out':'--map-keep-out',poi:'--map-poi',pose:'--map-place',dock:'--map-place'};
+export const mapColors={carpet:'--map-carpet',room:'--map-room','keep-out':'--map-keep-out',poi:'--map-poi',pose:'--map-place',dock:'--map-place'};
 const noPoints:MapPoint[]=[];
 const noAnnotations:Annotation[]=[];
 
@@ -90,17 +90,17 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
     };
     for(const entry of annotations) {
       const color=colorToken(mapColors[entry.kind]);
-      if(entry.kind==='room'||entry.kind==='keep-out') line(entry.vertices,color,true);
+      if(entry.kind==='room'||entry.kind==='keep-out'||entry.kind==='carpet') line(entry.vertices,color,true);
       if(entry.kind==='poi') dot(entry.center,color,entry.radius/resolution*scale,color+'36');
       const point=entry.kind==='room'?entry.arrival:entry.kind==='poi'?entry.center:entry.kind==='pose'?entry.pose:
         entry.kind==='dock'?entry.approach:{x:entry.vertices.reduce((sum,p)=>sum+p.x,0)/entry.vertices.length,
           y:entry.vertices.reduce((sum,p)=>sum+p.y,0)/entry.vertices.length};
-      if(entry.kind!=='keep-out') dot(point,color,thumbnail?2:4);
+      if(entry.kind!=='keep-out'&&entry.kind!=='carpet') dot(point,color,thumbnail?2:4);
       label(point,entry.name,color);
     }
     if(drawing) {
       const color=colorToken(mapColors[drawing]);
-      if(drawing==='room'||drawing==='keep-out') line(marks,color,marks.length>=3,4);
+      if(drawing==='room'||drawing==='keep-out'||drawing==='carpet') line(marks,color,marks.length>=3,4);
       if(drawing==='poi'&&marks.length===2) dot(marks[0],color,Math.hypot(marks[1].x-marks[0].x,marks[1].y-marks[0].y)/resolution*scale,color+'36');
       marks.forEach(point=>dot(point,color,5,paper));
     }

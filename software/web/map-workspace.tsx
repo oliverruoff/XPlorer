@@ -20,14 +20,14 @@ const mappingCheckNames=Object.keys(mappingComponents) as MappingCheck[];
 type LibraryEntry={active:string|null;map:Revision};
 type Editor={base:Revision;grid:Grid;entries:Annotation[];step:number;creating:boolean};
 type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
-const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen','Interessante Orte','Übersicht'];
-const kinds={room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
+const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen & Teppiche','Interessante Orte','Übersicht'];
+const kinds={carpet:'Teppich',room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
 const stageKinds=['room','keep-out','poi'] as const;
 const heading=(point:MapPoint)=>({...point,heading:0});
-const isPolygon=(kind:Annotation['kind'])=>kind==='room'||kind==='keep-out';
+const isPolygon=(kind:Annotation['kind'])=>kind==='room'||kind==='keep-out'||kind==='carpet';
 
 function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation):Drawing {
-  const points=entry?.kind==='room'||entry?.kind==='keep-out'?entry.vertices:
+  const points=entry?.kind==='room'||entry?.kind==='keep-out'||entry?.kind==='carpet'?entry.vertices:
     entry?.kind==='poi'?[entry.center,{x:entry.center.x+entry.radius,y:entry.center.y}]:
     entry?.kind==='pose'?[entry.pose]:entry?.kind==='dock'?[entry.approach]:[];
   return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null};
@@ -155,7 +155,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     const {kind,name,points,arrival,index}=drawing;
     const first=points[0],last=points.at(-1);
     const shape=kind==='room'?{vertices:points,arrival:arrival&&heading(arrival)}:
-      kind==='keep-out'?{vertices:points}:
+      kind==='keep-out'||kind==='carpet'?{vertices:points}:
       kind==='poi'?{center:first,radius:first&&last&&Math.hypot(last.x-first.x,last.y-first.y)}:
       kind==='dock'?{approach:first&&heading(first)}:{pose:first&&heading(first)};
     const result=annotation.safeParse({kind,name,...shape});
@@ -378,9 +378,10 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </div>}
           {editor&&step!==5&&!drawing&&<div className="map-instructions">
             <p>{step===1?'Zeichne für jeden Raum den Umriss und vergib einen Namen. Wähle danach, wo der Roboter ankommen soll, wenn du ihn in diesen Raum schickst.':
-              step===2?'Markiere Flächen, die der Pfadplaner meiden soll.':
+              step===2?'No-Go-Zonen sind gesperrt. Zeichne Teppiche entlang der Kanten ein: Der Roboter kann sie umfahren oder möglichst gerade befahren.':
               step===3?'Markiere wichtige Orte, etwa einen Schreibtisch oder den Eingang.':
               'Prüfe die Karte und speichere deine Änderungen. Sie erscheint links in der Kartenliste.'}</p>
+            {step===2&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing('carpet',null));setError('');}}>+ Teppich hinzufügen</button>}
             {stageKind&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing(stageKind,null));setError('');}}>+ {kinds[stageKind]} hinzufügen</button>}
           </div>}
           {drawing&&<div className="map-instructions map-drawing" style={{borderInlineStartColor:`var(${mapColors[drawing.kind]})`}}>
@@ -401,7 +402,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               {drawing.points.length>0&&<button onClick={()=>setDrawing({...drawing,points:[],arrival:null,boundary:false})}>Neu zeichnen</button>}
               {drawing.kind==='room'&&!drawing.boundary?<button className="map-primary" disabled={drawing.points.length<3} onClick={()=>setDrawing({...drawing,boundary:true})}>Weiter: Navigationsziel wählen</button>:
                 <button className="map-primary" disabled={!drawing.name.trim()||(drawing.kind==='room'?!drawing.arrival:
-                  drawing.kind==='keep-out'?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
+                  isPolygon(drawing.kind)?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
             </div>
           </div>}
           {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
@@ -423,7 +424,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
             <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>
-          {editor&&step!==5&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind)&&
+          {editor&&step!==5&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind||step===2&&entry.kind==='carpet')&&
             <li key={index}><span style={{color:`var(${mapColors[entry.kind]})`}}>●</span><strong>{entry.name}</strong><small>{kinds[entry.kind]}</small>
               <button disabled={busy} onClick={()=>setDrawing(editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
               <button disabled={busy} aria-label={entry.name+' entfernen'} onClick={()=>setEditor({...editor,entries:entries.filter((_,i)=>i!==index)})}>Entfernen</button></li>)}</ul>}
@@ -435,7 +436,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             {editor.creating&&step>1&&<button disabled={Boolean(drawing)||busy} onClick={()=>setEditor({...editor,step:step-1})}>Zurück</button>}
             {editor.creating&&step<4?<button className="map-primary" disabled={Boolean(drawing)||busy||
               (step===1&&!entries.some(entry=>entry.kind==='room'))}
-              onClick={()=>setEditor({...editor,step:step+1})}>{step===2&&!entries.some(entry=>entry.kind==='keep-out')||
+              onClick={()=>setEditor({...editor,step:step+1})}>{step===2&&!entries.some(entry=>entry.kind==='keep-out'||entry.kind==='carpet')||
                 step===3&&!entries.some(entry=>entry.kind==='poi')?'Überspringen':'Weiter'}</button>:
               <button className="map-primary" disabled={Boolean(drawing)||busy} onClick={save}>Karte speichern</button>}
           </footer>:!testing&&<details key={map.floor} className="map-details" onToggle={event=>{

@@ -2,7 +2,8 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import type {Grid,Pose,Revision} from './schema.ts';
-import {route,segmentFree,smoothPath} from './planning.ts';
+import {carpetPlan} from './carpet.ts';
+import {inside,route,segmentFree,smoothPath} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
 import {scanMatcher} from './scan-map.ts';
 import {clearance,inChassis,lidarBehindAxle} from './chassis.ts';
@@ -156,7 +157,11 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       heading
     };
   };
-  let targets=path;
+  const rugs=map.annotations.filter(a=>a.kind==='carpet');
+  const shortcuts:Revision=rugs.length?{...map,annotations:map.annotations.map(a=>a.kind==='carpet'?{...a,kind:'keep-out' as const}:a)}:map;
+  let targets=carpetPlan(map,start,path);
+  let protectedPath=targets!==path;
+  if(protectedPath)io.route?.([start,...targets]);
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
   let travelCheckpoint=start,lastTravel=lastProgress;
   let deadline=lastProgress+240_000;
@@ -249,7 +254,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         };
         const planned=plan(.12)??plan(0);
         if(planned) {
-          targets=planned;
+          targets=carpetPlan(map,pose,planned);
+          protectedPath=targets!==planned;
           index=0;
           replanSince=null;
           io.route?.([pose,...targets]);
@@ -337,7 +343,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         io.pose(pose);
         continue;
       }
-      if(index+1<targets.length&&!rescanTurn&&blockedSince===null) {
+      if(!protectedPath&&index+1<targets.length&&!rescanTurn&&blockedSince===null) {
         // A live opening can make an old detour unnecessary. Near a waypoint,
         // prefer the clear onward leg over pivoting to hit its exact center.
         const nearWaypoint=distance(pose,targets[index])<=.15;
@@ -345,7 +351,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
           const point=targets[i];
           const bearing=Math.atan2(point.y-pose.y,point.x-pose.x);
           if(!nearWaypoint&&Math.abs(wrap(bearing-pose.heading))>.12) continue;
-          if(!segmentFree(map,pose,point,.08)) continue;
+          if(!segmentFree(shortcuts,pose,point,.08)) continue;
           index=i;
           io.route?.([pose,...targets.slice(index)]);
           break;
@@ -501,10 +507,13 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         continue;
       }
       if(turning) {
-        // Use the higher breakaway duty only for larger turns; keep the
-        // calibrated pivot near alignment and during short rescan turns.
-        const magnitude=Math.abs(error)<=.30?driveSpeeds.fast.pivotDuty:
-          now-lastProgress>=500&&canRescanByTurning(map,scan,pose,error)?driveSpeeds.fast.maxDuty:navigationPivotDuty;
+        // A brief breakaway pulse for a stalled fine correction on a marked rug.
+        // Never exceed the existing ceiling or bypass the swept-footprint check.
+        const stuck=now-lastProgress;
+        const fine=Math.abs(error)<=.30;
+        const pulse=fine&&stuck>=500&&stuck<650&&rugs.some(r=>inside(pose,r.vertices));
+        const boost=(pulse||!fine&&stuck>=500)&&canRescanByTurning(map,scan,pose,error);
+        const magnitude=boost?driveSpeeds.fast.maxDuty:fine?driveSpeeds.fast.pivotDuty:navigationPivotDuty;
         drive(...pivotWheelDuty(error,magnitude));
       } else {
         // Keep the successful boost briefly to get both wheels across the edge.

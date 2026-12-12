@@ -12,7 +12,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "test:browser": "node tests/browser.mjs",
     "sim": "node scripts/simulation.mjs",
-    "test:sim": "node --test tests/recovery.test.ts tests/agent-bridge.test.ts"
+    "test:sim": "node --test tests/recovery.test.ts tests/carpet.test.ts tests/agent-bridge.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",

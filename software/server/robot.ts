@@ -1,3 +1,4 @@
+import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -483,7 +484,8 @@ export class Robot extends EventEmitter {
     if(!this.pose||this.revision!==revision) throw new Error('Auf dieser Karte ist der Roboter nicht lokalisiert');
     const map=this.navigationMap(this.store.revision(revision));
     if(this.store.floors().find(row=>row.name===map.floor)?.active!==map.id) throw new Error('Die aktive Karte wurde geändert');
-    return {revision,points:[this.pose,...this.navigationPath(map,this.pose,{x,y,heading:this.pose.heading},null)]};
+    const path=this.navigationPath(map,this.pose,{x,y,heading:this.pose.heading},null);
+    return {revision,points:[this.pose,...carpetPlan(map,this.pose,path)]};
   }
 
   private activeMap(floor:string|null) {
@@ -555,7 +557,7 @@ export class Robot extends EventEmitter {
         const floors=this.store.floors().filter(floor=>!args.floor||floor.name.toLowerCase()===String(args.floor).toLowerCase());
         return floors.map(floor=>({
           floor:floor.name,active:floor.name===this.floor,revision:floor.active,
-          places:floor.active?this.store.revision(floor.active).annotations.filter(entry=>entry.kind!=='keep-out'):[]
+          places:floor.active?this.store.revision(floor.active).annotations.filter(entry=>entry.kind!=='keep-out'&&entry.kind!=='carpet'):[]
         }));
       }
       case 'get-robot-status': return this.state();
@@ -567,7 +569,7 @@ export class Robot extends EventEmitter {
         return {revision:map.id,floor:map.floor,frame:'map',units:'metres; heading in radians counterclockwise from +x',
           geometry,annotations:map.annotations,pose:this.revision===map.id?this.pose:null,
           query:at&&{at,occupancy:occupancy===null?'outside':occupancy===0?'free':occupancy===-1?'unknown':'occupied',
-            zones:map.annotations.filter(a=>(a.kind==='room'||a.kind==='keep-out')&&inside(at,a.vertices)).map(a=>a.name)}};
+            zones:map.annotations.filter(a=>(a.kind==='room'||a.kind==='keep-out'||a.kind==='carpet')&&inside(at,a.vertices)).map(a=>a.name)}};
       }
       case 'create-poi':
       case 'delete-poi': {
@@ -668,13 +670,13 @@ export class Robot extends EventEmitter {
         return {displacement};
       }
       const matches=tool==='navigate-point'?[{kind:'pose' as const,pose:{x:Number(args.x),y:Number(args.y),heading:origin.heading}}]:
-        current.annotations.filter(a=>tool==='dock'?a.kind==='dock':a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out');
+        current.annotations.filter(a=>tool==='dock'?a.kind==='dock':a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out'&&a.kind!=='carpet');
       if(matches.length!==1) {
         const otherFloor=this.store.floors().some(f=>f.name!==current.floor&&f.active&&this.store.revision(f.active).annotations.some(a=>a.name.toLowerCase()===label.toLowerCase()));
         return {status:'blocked',detail:matches.length?'Ambiguous target':otherFloor?'Target is on another floor':'Unknown target'};
       }
       const target=matches[0];
-      if(target.kind==='keep-out') throw new Error('Keep-out zone');
+      if(target.kind==='keep-out'||target.kind==='carpet') throw new Error('Keep-out zone');
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
       const navigationMap=navigation?this.navigationMap(current):current;
       let path:Pose[];
