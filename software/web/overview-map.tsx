@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+const Map3D=lazy(()=>import('./map-3d.tsx'));
 import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
 import type {MapPoint} from './map-canvas.tsx';
@@ -21,6 +22,8 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const [previewError,setPreviewError]=useState('');
   const [error,setError]=useState('');
   const [pending,setPending]=useState(false);
+  const [three,setThree]=useState(true);
+  const [track,setTrack]=useState<{id:string;points:Pose[]}>({id:'',points:[]});
   const [expanded,setExpanded]=useState(false);
   const [mapMode,setMapMode]=useState<MapMode>('pan');
   const [dismissedJob,setDismissedJob]=useState<string|null>(null);
@@ -37,6 +40,16 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const navigation=job&&['navigate-to','navigate-point'].includes(job.action)?job:null;
   const paused=navigation?.status==='paused';
   const activeNavigation=navigation&&(navigation.status==='running'||paused)?navigation:null;
+  const live=connected&&state?.revision===navigation?.route?.revision?state?.pose:null;
+  useEffect(()=>{
+    if(!navigation||!live||!activeNavigation)return;
+    setTrack(old=>{
+      if(old.id!==navigation.id)return {id:navigation.id,points:[live]};
+      const last=old.points.at(-1);
+      if(last&&Math.hypot(last.x-live.x,last.y-live.y)<.015)return old;
+      return {id:old.id,points:[...old.points.slice(-499),live]};
+    });
+  },[navigation?.id,navigation?.status,live?.x,live?.y]);
   const shownRoute=goal?preview:activeNavigation||navigation?.status==='completed'?navigation?.route:null;
   useEffect(()=>{
     if(!connected) return;
@@ -75,7 +88,10 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     {active.length>1&&<select aria-label="Kartenetage" value={floor?.name??''} onChange={event=>setSelected(event.target.value)}>
       {active.map(row=><option key={row.name}>{row.name}</option>)}
     </select>}
-    {visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
+    {visibleMap&&<div className="overview-map-actions"><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
+    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={visibleMap} pose={pose}
+      route={shownRoute?.revision===revision?shownRoute.points:undefined}
+      trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
         grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
         goal={goal?.revision===revision?goal:shownRoute?.revision===revision?shownRoute.points.at(-1):null}
         path={shownRoute?.revision===revision?shownRoute.points:null} drivingRoute
@@ -91,7 +107,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
           <span aria-hidden="true">■</span> Abbrechen
         </button>
       </div>:<>
-        <span>{pose?(canNavigate?(mapMode==='navigate'?'Auf die Karte klicken, um ein Ziel zu wählen.':'Mausrad zum Zoomen, Karte zum Verschieben ziehen.'):'Roboter lokalisiert.'):
+        <span>{pose&&three?'Ziehen zum Drehen · Scrollen zum Zoomen':pose?(canNavigate?(mapMode==='navigate'?'Auf die Karte klicken, um ein Ziel zu wählen.':'Mausrad zum Zoomen, Karte zum Verschieben ziehen.'):'Roboter lokalisiert.'):
           marker?'Letzte bekannte Position · Lokalisierung ausstehend':'Position nicht lokalisiert.'}</span>
         {visibleMap&&!pose&&connected&&<button disabled={pending||state?.mode==='setup'} onClick={()=>void send('command/relocalize',{floor:visibleMap.floor})}>Lokalisieren</button>}
       </>}

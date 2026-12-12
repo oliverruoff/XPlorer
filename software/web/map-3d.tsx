@@ -1,0 +1,129 @@
+import {useEffect,useRef,useState} from 'react';
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {ribbon,walls} from './map-mesh.ts';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import type {Pose,Revision} from '../server/schema.ts';
+
+type Point={x:number;y:number};
+type Props={overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
+
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean){
+  const {width,height,resolution:r,cells,origin}=map.grid;
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
+  scene.background=new T.Color(0x101a2b);
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  host.append(renderer.domElement);
+  const controls=new OrbitControls(camera,renderer.domElement);
+  controls.maxPolarAngle=Math.PI*.48;
+  controls.minDistance=.36;
+  const render=()=>renderer.render(scene,camera);
+  controls.addEventListener('change',render);
+  const sun=new T.DirectionalLight(0xfffaff,2);
+  sun.position.set(3,8,4);
+  scene.add(sun,new T.HemisphereLight(0xe4f7ff,0x6979ae,1.8));
+  const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
+  const bounds=new T.Box3();
+  // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
+  scene.add(walls(map.grid));
+  {
+    const runs:T.Matrix4[]=[];
+    for(let j=0;j<height;j++) for(let i=0;i<width;){
+      const start=i,value=cells[j*width+i++];
+      if(value<0)continue;
+      while(i<width&&cells[j*width+i]===value) i++;
+      const x=origin.x+start*r,z=-origin.y-j*r,w=(i-start)*r;
+      bounds.expandByPoint(new T.Vector3(x,0,z));bounds.expandByPoint(new T.Vector3(x+w,0,z-r));
+      if(value===0)runs.push(new T.Matrix4().makeScale(w,1,r).setPosition(x+w/2,0,z-r/2));
+    }
+    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:0x233349}),runs.length);
+    runs.forEach((m,i)=>mesh.setMatrixAt(i,m));scene.add(mesh);
+  }
+  // Frame the annotated home rather than distant stray LiDAR returns in a replay.
+  const rooms=map.annotations.filter(a=>a.kind==='room');
+  if(overview&&rooms.length){
+    bounds.setFromPoints(rooms.flatMap(room=>room.vertices.map(v=>world(v))));
+    bounds.expandByScalar(.25);
+  }
+  for(const a of map.annotations) if(a.kind==='keep-out'){
+    const shape=new T.Shape(a.vertices.map(p=>new T.Vector2(p.x,p.y)));
+    const zone=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:0xff6040,side:T.DoubleSide}));
+    zone.rotation.x=-Math.PI/2;zone.position.y=.006;scene.add(zone);
+  }
+  const bot=new T.Group();scene.add(bot);
+  const marker=new T.Mesh(new T.RingGeometry(.157,.162,64),new T.MeshBasicMaterial({color:0x56e5ff,transparent:true,opacity:.65}));
+  marker.rotation.x=-Math.PI/2;marker.position.y=.006;bot.add(marker);
+  let disposed=false;
+  function release(o:T.Object3D){
+    if(o instanceof T.InstancedMesh)o.dispose();
+    if(o instanceof T.Mesh){o.geometry.dispose();o.material.dispose();}
+  }
+  void new GLTFLoader().loadAsync(new URL('./assets/xplorer.glb',import.meta.url).href).then(model=>{
+    if(disposed){model.scene.traverse(release);return;}
+    bot.add(model.scene);render();host.dataset.robot='loaded';
+  }).catch(()=>{if(!disposed)host.dataset.robot='error';});
+  const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
+  let following=false,pose:Pose|null=null,previous='';
+  function view(follow:boolean){
+    following=follow&&!!pose;
+    if(following&&pose){
+      const forward=new T.Vector3(Math.cos(pose.heading),0,-Math.sin(pose.heading));
+      controls.target.copy(world(pose)).addScaledVector(forward,.38);
+      camera.position.copy(world(pose,.64)).addScaledVector(forward,-.93);
+    }else{
+      bounds.getCenter(controls.target);
+      const size=bounds.getSize(new T.Vector3());
+      const distance=Math.max(1,size.x/camera.aspect,size.z)*(overview?1.26:1.62);
+      camera.far=Math.max(500,distance*3);camera.updateProjectionMatrix();
+      camera.position.copy(controls.target).add(new T.Vector3(0,distance,distance*.53));
+    }
+    controls.update();render();
+  }
+  controls.addEventListener('start',()=>{following=false;});
+  let initial=true;
+  const resize=new ResizeObserver(()=>{
+    const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;
+    renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
+    if(initial){initial=false;view(!overview&&!!pose);}else render();
+  });resize.observe(host);
+  return {view,update(p:Pose|null,route:Point[]=[],trail:Point[]=[]){
+    const key=JSON.stringify([p,route,trail]);if(key===previous)return;previous=key;
+    pose=p;bot.visible=!!p;
+    if(p){bot.position.copy(world(p));bot.rotation.y=p.heading;}
+    // Clip the plan behind the robot so it cannot shine through the fading trail.
+    let next=0,nearest=Infinity;
+    if(p&&trail.length>1)for(let i=1;i<route.length;i++){
+      const a=route[i-1],b=route[i],dx=b.x-a.x,dy=b.y-a.y;
+      const t=T.MathUtils.clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1),0,1);
+      const d=Math.hypot(a.x+t*dx-p.x,a.y+t*dy-p.y);
+      if(d<nearest){nearest=d;next=i;}
+    }
+    planned.update(next&&p?[p,...route.slice(next)]:route);
+    actual.update(trail);
+    if(following)view(!!pose);else render();
+  },dispose(){
+    disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);
+    delete host.dataset.robot;renderer.dispose();renderer.domElement.remove();
+  }};
+}
+
+export default function Map3D({map,pose,route,trail,overview=false}:Props){
+  const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    let renderer:T.WebGLRenderer;
+    try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
+    const current=create(host.current!,map,renderer,overview);scene.current=current;
+    return ()=>{current.dispose();scene.current=null;};
+  },[map,overview]);
+  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview]);
+  return <div style={{position:'relative',flex:1,minHeight:240,background:'#101a2b',overflow:'hidden'}}>
+    <div ref={host} style={{position:'absolute',inset:0}}/>
+    <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
+      {failed?'WebGL nicht verfügbar – bitte 2D wählen.':<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>
+      <button disabled={!pose} onClick={()=>scene.current?.view(true)}>Folgen</button></>}
+    </div>
+    <small style={{position:'absolute',bottom:5,left:8,color:'white',background:'#101a2bdd'}}>Höhen schematisch · <span style={{color:'#00eeff'}}>Plan</span> · <span style={{color:'#ffb444'}}>Gefahren</span></small>
+  </div>;
+}

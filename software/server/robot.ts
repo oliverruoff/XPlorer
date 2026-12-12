@@ -66,7 +66,7 @@ export class Robot extends EventEmitter {
   private previousMatch:{id:string;pose:Pose}|null=null;
   private localizationFloor:string|null=null;
   readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
-  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean)=>Promise<number>)|null=null;
+  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error})=>Promise<number>)|null=null;
   get navigating() {
     return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point'].includes(this.job.action);
   }
@@ -677,7 +677,13 @@ export class Robot extends EventEmitter {
       if(target.kind==='keep-out') throw new Error('Keep-out zone');
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
       const navigationMap=navigation?this.navigationMap(current):current;
-      const path=this.navigationPath(navigationMap,origin,exact,target.kind==='poi'?target:null);
+      let path:Pose[];
+      try{path=this.navigationPath(navigationMap,origin,exact,target.kind==='poi'?target:null);}
+      catch(error){
+        if(!hardware||!exact||!(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
+        // Pass a failed plan as an incident, never as a direct drive command.
+        return {displacement:await hardware(navigationMap,[],signal,tool!=='navigate-point',{goal:exact,error})};
+      }
       if(navigation&&this.job) {
         this.job.route={revision:current.id,points:[origin,...path]};
         this.emit('change');

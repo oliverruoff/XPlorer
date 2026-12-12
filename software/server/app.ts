@@ -18,6 +18,7 @@ import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Robot} from './robot.ts';
+import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type Revision,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
@@ -57,6 +58,7 @@ export async function createApp(options:Options) {
   const rosRestartRequest='/run/xplorer-power/ros-restart';
   const rosRestarting=()=>Boolean(!options.simulated&&options.rosSocket&&existsSync(rosRestartRequest));
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
+  const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
   let drivePending=false,wasDriving=false;
   let legacyDrive=false;
@@ -101,12 +103,21 @@ export async function createApp(options:Options) {
     const family=isIP(peer);
     return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
   };
-  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal)=>{
+  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
     let commandedMotion=false;
     try {
       return await driveRoute(map,start,path,signal,{
+        failure,
+        help:process.env.XPLORER_AGENT_RECOVERY==='1'?async(event,abort)=>{
+          navigationDuty=[0,0];
+          const job=robot.job;
+          if(job){job.detail='Pi-Hilfe: '+event.error;robot.emit('change');}
+          const choice=await recovery.ask(event,abort);
+          if(job&&job.status==='running'){job.detail=undefined;robot.emit('change');}
+          return choice;
+        }:undefined,
         read:async()=>{
           let deadline=performance.now()+2000;
           while(true) {
@@ -411,7 +422,7 @@ export async function createApp(options:Options) {
   });
   if(options.piTerminal) {
     const {registerPiTerminal}=await import('./terminal.ts');
-    await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true),closeEnough);
+    await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true),closeEnough,recovery);
   }
   app.get('/api/floors',()=>robot.store.floors());
   app.post('/api/floors',req=>{robot.store.createFloor(z.object({floor:name}).parse(req.body).floor);return robot.store.floors();});
@@ -787,7 +798,7 @@ export async function createApp(options:Options) {
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
   app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
-  const assetTypes={js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
+  const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');
   if(existsSync(resolve(root,'index.html'))) {
     for(const url of ['/',...Object.values(dashboardViews)]) {
@@ -795,7 +806,7 @@ export async function createApp(options:Options) {
     }
     app.get('/robot-model',(_,reply)=>reply.type('text/html').send(createReadStream(resolve('docs/assembly/XPlorer-Konstruktionsverzeichnis.html'))));
     app.get('/assets/:file',(req,reply)=>{
-      const {file}=z.object({file:z.string().regex(/^[A-Za-z0-9_-]+\.(js|css|png|woff2)$/)}).parse(req.params);
+      const {file}=z.object({file:z.string().regex(/^[A-Za-z0-9_-]+\.(js|css|png|woff2|glb)$/)}).parse(req.params);
       const extension=file.slice(file.lastIndexOf('.')+1) as keyof typeof assetTypes;
       const path=resolve(root,'assets',file);
       if(!existsSync(path)) return reply.code(404).send();

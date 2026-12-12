@@ -1,3 +1,4 @@
+import type {Recovery} from './recovery.ts';
 import type {FastifyInstance} from 'fastify';
 import {mkdirSync} from 'node:fs';
 import {dirname,resolve,delimiter} from 'node:path';
@@ -10,7 +11,7 @@ const input=z.discriminatedUnion('type',[
   z.object({type:z.literal('resize'),cols:z.number().int().min(2).max(500),rows:z.number().int().min(2).max(250)})
 ]);
 
-export async function registerPiTerminal(app:FastifyInstance,directory:string,tools:ReturnType<typeof createRobotTools>,closeEnough:(left:string,right:string)=>boolean) {
+export async function registerPiTerminal(app:FastifyInstance,directory:string,tools:ReturnType<typeof createRobotTools>,closeEnough:(left:string,right:string)=>boolean,recovery:Recovery) {
   const {spawn}=await import('node-pty');
   const agentDir=resolve(directory,'chat','agent');
   mkdirSync(agentDir,{recursive:true,mode:0o700});
@@ -24,6 +25,11 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
     bridge.addHook('onRequest',async(req,reply)=>{
       if(!loopback.includes(req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'')||
         !closeEnough(req.headers.authorization??'','Bearer '+bridgeKey)) return reply.code(403).send();
+    });
+    bridge.get('/tools/recovery',()=>busy?recovery.poll()??{}:{});
+    bridge.post('/tools/recovery',req=>{
+      const {id,choice}=z.object({id:z.string().uuid(),choice:z.enum(['retry','left','right','stop'])}).parse(req.body);
+      return {accepted:busy&&recovery.decide(id,choice)};
     });
     bridge.get('/tools',()=>tools.map(({name,label,description,parameters})=>({name,label,description,parameters})));
     bridge.post('/tools/:name',async(req,reply)=>{
@@ -71,8 +77,8 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
       else socket.send(data);
     });
     let exited=false;
-    terminal.onExit(()=>{exited=true;busy=false;socket.close();});
-    socket.on('close',()=>{if(!exited) terminal.kill();});
+    terminal.onExit(()=>{exited=true;busy=false;recovery.disconnect();socket.close();});
+    socket.on('close',()=>{if(!exited){recovery.disconnect();terminal.kill();}});
     socket.on('error',()=>socket.close());
     socket.on('message',(data:Buffer)=>{
       try {

@@ -14,7 +14,7 @@ export function inside(p:Point,vertices:Point[]) {
   return matches;
 }
 
-function navigationGrid(map:Revision) {
+function navigationGrid(map:Revision,extra=0) {
   const {width,height,resolution,origin,cells}=map.grid;
   const cell=({x,y}:Point)=>{
     const col=Math.floor((x-origin.x)/resolution),row=Math.floor((y-origin.y)/resolution);
@@ -22,7 +22,7 @@ function navigationGrid(map:Revision) {
   };
   const center=(id:number)=>({x:origin.x+(id%width+.5)*resolution,y:origin.y+(Math.floor(id/width)+.5)*resolution});
   const keepOut=map.annotations.filter(a=>a.kind==='keep-out');
-  const clearanceRadius=chassisRadius+clearance;
+  const clearanceRadius=chassisRadius+clearance+Math.max(0,extra);
   const radius=Math.ceil(clearanceRadius/resolution);
   const offsets:Point[]=[];
   for(let y=-radius;y<=radius;y++) for(let x=-radius;x<=radius;x++) {
@@ -53,12 +53,12 @@ function navigationGrid(map:Revision) {
   return {cell,center,free,segment};
 }
 
-export function segmentFree(map:Revision,from:Point,to:Point) {
-  return navigationGrid(map).segment(from,to);
+export function segmentFree(map:Revision,from:Point,to:Point,extra=0) {
+  return navigationGrid(map,extra).segment(from,to);
 }
 
-export function smoothPath(map:Revision,start:Pose,path:Pose[]) {
-  const {segment}=navigationGrid(map);
+export function smoothPath(map:Revision,start:Pose,path:Pose[],extra=0) {
+  const {segment}=navigationGrid(map,extra);
   const waypoints:Pose[]=[];
   let from=start;
   for(let index=0;index<path.length;) {
@@ -71,9 +71,9 @@ export function smoothPath(map:Revision,start:Pose,path:Pose[]) {
   return waypoints;
 }
 
-export function route(map:Revision,start:Pose,goal:(p:Point)=>boolean):Pose[]|undefined {
+export function route(map:Revision,start:Pose,goal:(p:Point)=>boolean,extra=0):Pose[]|undefined {
   const {width,cells}=map.grid;
-  const {cell,center,free}=navigationGrid(map);
+  const {cell,center,free}=navigationGrid(map,extra);
   const initial=cell(start);
   if(!free(initial)) return;
   const queue=[initial], previous=new Map<number,number>([[initial,-1]]);

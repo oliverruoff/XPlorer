@@ -10,7 +10,9 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "sim": "node scripts/simulation.mjs",
+    "test:sim": "node --test tests/recovery.test.ts tests/agent-bridge.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
@@ -22,12 +24,15 @@
     "node-pty": "^1.1.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "three": "^0.187.0",
+    "typebox": "^1.3.27",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
     "playwright": "^1.65.2",
     "typescript": "^5.9.0",
     "vite": "^7.0.0"

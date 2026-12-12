@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+const Map3D=lazy(()=>import('./map-3d.tsx'));
 import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
 import {inside,route} from '../server/planning.ts';
 import type {Robot} from '../server/robot.ts';
@@ -403,6 +404,10 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                   drawing.kind==='keep-out'?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
             </div>
           </div>}
+          {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
+            <summary>3D-Vorschau der gespeicherten Karte</summary>
+            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={map} pose={robot}/></Suspense>
+          </details>}
           <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas grid={editor?.grid??map.grid} theme={theme} annotations={entries.filter((_,index)=>index!==drawing?.index)}
             cellPixels={editor&&step===5?cellPixels:undefined}
             marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}

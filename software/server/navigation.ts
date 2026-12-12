@@ -1,4 +1,5 @@
-import {setTimeout as delay} from 'node:timers/promises';
+import {setTimeout as sleep} from 'node:timers/promises';
+import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import type {Grid,Pose,Revision} from './schema.ts';
 import {route,segmentFree,smoothPath} from './planning.ts';
@@ -71,13 +72,71 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
   return true;
 }
 
-export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:{
+type NavigationIO={
+  clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
+  help?:Help;
+  failure?:{goal:Pose;error:Error};
   read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
   route?:(points:Pose[])=>void;
   waitForResume?:()=>Promise<number>;
-},alignAtGoal=true,localizationGrid:Grid=map.grid) {
+};
+export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal=true,localizationGrid:Grid=map.grid) {
+  let pose=start,originalSegment:string|undefined;
+  const goal=io.failure?.goal??path.at(-1);
+  const track={...io,read:async()=>{
+    const sample=await io.read();
+    originalSegment??=sample.wheels.pose?.segment;
+    if(sample.wheels.pose?.segment!==originalSegment)throw new Error('Wheel odometry reset');
+    return sample;
+  },pose:(p:Pose)=>{pose=p;io.pose(p);}};
+  try {
+    if(io.failure){io.drive(0,0);throw io.failure.error;}
+    return await runRoute(map,start,path,signal,track,alignAtGoal,localizationGrid);
+  }
+  catch(error){
+    // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
+    if(!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
+    const decision=await io.help({error:error.message,pose,goal,revision:map.id},signal);
+    signal.throwIfAborted();
+    if(decision==='stop'||!/^(Kein erreichbarer Weg zum Ziel|Seit 22 Sekunden|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message))throw error;
+    await io.waitForResume?.();
+    const match=scanMatcher(localizationGrid),live=liveMap(map);
+    let last=-1;
+    for(let i=0;i<2;i++){
+      if(io.clock)await io.clock.advance(200);else await sleep(200,undefined,{signal});
+      const {scan,wheels}=await track.read();
+      const fix=match(scan,pose)?.pose;
+      if(scan.yaw===null||!fix||!wheels.pose?.calibrated||scan.observedAt<=last||distance(fix,pose)>.08||Math.abs(wrap(fix.heading-pose.heading))>.12)throw new Error('Bergung: Position nicht bestätigt');
+      pose=fix;last=scan.observedAt;live.update(scan,pose);
+    }
+    signal.throwIfAborted();
+    const leg=(from:Pose,to:Pose)=>{
+      const steps=route(live.map,from,p=>distance(p,to)<=map.grid.resolution*Math.SQRT1_2);
+      if(!steps||!segmentFree(live.map,steps.at(-1)??from,to))throw new Error('Bergung: kein freier Weg');
+      return smoothPath(live.map,from,[...steps,to]);
+    };
+    const side=decision==='left'?1:-1;
+    const via=decision==='retry'?pose:{...pose,x:pose.x-side*.32*Math.sin(pose.heading),y:pose.y+side*.32*Math.cos(pose.heading)};
+    const escape=via===pose?[]:leg(pose,via);
+    const onward=leg(via,goal);
+    // Do not let the normal waypoint shortcut skip the requested escape maneuver.
+    let escapeDistance=0;
+    if(escape.length){
+      io.route?.([pose,...escape,...onward]);
+      escapeDistance=await runRoute(live.map,pose,escape,signal,track,false,localizationGrid);
+      signal.throwIfAborted();
+    }
+    const next=escape.length?leg(pose,goal):onward;
+    io.route?.([pose,...next]);
+    return escapeDistance+await runRoute(live.map,pose,next,signal,track,alignAtGoal,localizationGrid);
+  }
+}
+
+async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid) {
+  const performance=io.clock??globalThis.performance;
+  const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
   const live=liveMap(map);
   map=live.map;
@@ -183,9 +242,14 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
           continue;
         }
         replanScan=scan.observedAt;
-        const planned=goal&&route(map,pose,p=>Math.hypot(p.x-goal.x,p.y-goal.y)<=map.grid.resolution*Math.SQRT1_2);
-        if(planned&&segmentFree(map,planned.at(-1)??pose,goal!)) {
-          targets=smoothPath(map,pose,[...planned,goal!]);
+        // Leave room for pivot sweep and odometry drift when a wider route exists.
+        const plan=(extra:number)=>{
+          const steps=goal&&route(map,pose,p=>distance(p,goal)<=map.grid.resolution*Math.SQRT1_2,extra);
+          if(steps&&segmentFree(map,steps.at(-1)??pose,goal!,extra))return smoothPath(map,pose,[...steps,goal!],extra);
+        };
+        const planned=plan(.12)??plan(0);
+        if(planned) {
+          targets=planned;
           index=0;
           replanSince=null;
           io.route?.([pose,...targets]);
@@ -281,7 +345,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
           const point=targets[i];
           const bearing=Math.atan2(point.y-pose.y,point.x-pose.x);
           if(!nearWaypoint&&Math.abs(wrap(bearing-pose.heading))>.12) continue;
-          if(!segmentFree(map,pose,point)) continue;
+          if(!segmentFree(map,pose,point,.08)) continue;
           index=i;
           io.route?.([pose,...targets.slice(index)]);
           break;
