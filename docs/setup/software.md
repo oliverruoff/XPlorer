@@ -42,6 +42,14 @@ From an allowed LAN client, open the dashboard and click **Open Pi** to run `/lo
 
 The dashboard launches Pi with the XPlorer extension, which adds the robot identity and calls the same robot and media tools used by the dashboard through a private loopback endpoint. Open a new terminal session after deploying extension changes.
 
+## Robot skills
+
+Use **Settings → Skills** with the Pi provider. Deploy `software/skills` alongside the server and install `sudo apt install python3 python3-requests` on Debian (also required for the integration tests). The bundled Home Assistant and Memory skills are from `oliverruoff/mySkills` at `9468070`; their license is included. The Pi terminal and voice/text chat use the same `robot_skill` tool, not unrestricted filesystem or shell access. Saved changes apply on the next call without restarting Pi. Disabling a skill does not erase its data, prior chat context or cancel calls already in progress.
+
+Memory starts enabled and uses `XPLORER_DATA/memory`. Home Assistant starts disabled. Enter a long-lived token for a dedicated limited account, optionally override `http://homeassistant.local:8123`, enable, save and test the saved connection. A server change requires re-entering the token. Use a trusted network and HTTPS. Anyone within microphone range can request actions; tool results can reach the model and logs. Prefer authenticated dashboard mode. In open mode use a trusted `XPLORER_PI_TERMINAL_CLIENTS` address or loopback for skill administration and chat. Protect `XPLORER_DATA/skills.json` and backups: values are stored unencrypted with file mode 0600, not returned in the dashboard catalog or placed in the global process environment.
+
+Import an instruction-only `SKILL.md` or ask the Pi terminal to propose one, then refresh Skills and review before enabling. Use YAML `name`, `description` and optional `metadata: {requiredEnv: [SERVICE_TOKEN], optionalEnv: [SERVICE_URL]}`. Without metadata, names from fenced `env` examples are treated as required. Never embed actual credentials. Only trusted scripts installed by the robot administrator at `software/skills/runners/<skill-name>.py` can use custom variables. Runners receive isolated Python 3, CLI arguments without a shell and the skill's own environment. Validate arguments and never print secrets. Runners execute as the robot service user, not in a sandbox. The dashboard and agent cannot upload executable scripts.
+
 ## Nonverbal voice and media tools
 
 Open **Robot sounds and media** to compare the cues in your browser or play one on the Pi speaker. The same synthesized timbre is used for all cues and the wake acknowledgement. Explorer's own audio consists of short musical sounds. Chat replies remain text.

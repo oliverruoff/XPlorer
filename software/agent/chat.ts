@@ -1,5 +1,6 @@
 import {mkdirSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {Skills,skillTool} from '../server/skills.ts';
 import {defaultCompanion} from '../server/schema.ts';
 import type {Media} from '../server/media.ts';
 import type {Robot} from '../server/robot.ts';
@@ -36,12 +37,12 @@ const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'u
 
 export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
 
-export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean) {
+export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean,terminal=false) {
   const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
     replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob,getMap,createPoi,deletePoi];
   const mediaTools=[getMediaCapabilities,expressMood,takePhoto,analyzePhoto,recordAudio,playAudio,
     listMedia,deleteMedia,transcribeAudio];
-  return [...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,supportsVision))];
+  return [...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,supportsVision)),skillTool(robot.store.directory,terminal)];
 }
 
 export type ChatObserver=(type:string,data:unknown)=>void;
@@ -81,6 +82,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   let notify=emit;
   let interrupted=false;
   let previousStyle:string|undefined;
+  const skills=new Skills(robot.store.directory);
+  let previousCatalog:string|undefined;
   session.subscribe(event=>{
     if(event.type==='message_update'&&event.assistantMessageEvent.type==='text_delta') notify('chat-delta',event.assistantMessageEvent.delta);
     if(event.type==='tool_execution_start'||event.type==='tool_execution_end') {
@@ -106,6 +109,11 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
     interrupted=false;
     notify=observer;
     try {
+      const catalog=await skills.invoke({action:'list'});
+      if(previousCatalog!==catalog) {
+        await session.sendCustomMessage({customType:'xplorer-skills',content:'Current robot_skill catalog (replaces previous list): '+catalog,display:false});
+        previousCatalog=catalog;
+      }
       const style=robot.store.setting('companion',defaultCompanion).personality;
       if(previousStyle!==style) {
         await session.sendCustomMessage({customType:'xplorer-personality',content:'Operator-selected response style: '+style,display:false});

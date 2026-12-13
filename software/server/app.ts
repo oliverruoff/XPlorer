@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
+import {Skills} from './skills.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
@@ -180,7 +181,7 @@ export async function createApp(options:Options) {
   const canReadVoice=(req:import('fastify').FastifyRequest)=>{
     const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'';
     const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
-    return privatePeers.has(peer)||(cookie!==undefined&&sessions.has(cookie));
+    return privatePeers.has(peer)||(options.token.length>=16&&cookie!==undefined&&sessions.has(cookie));
   };
   const camera=new Camera();
   const broadcast=(type:string,data:unknown,privateVoice=false)=>{
@@ -208,6 +209,7 @@ export async function createApp(options:Options) {
     for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)) send(chatThinking(id));
   };
   const handleChat=(prompt:string,voiceId?:number)=>{
+    const privateChat=voiceId!==undefined||(options.provider==='pi'&&options.openDashboard===true);
     if(voiceId===undefined) pendingText++;
     else pendingVoice++;
     publishChatThinking(voiceId!==undefined);
@@ -228,12 +230,12 @@ export async function createApp(options:Options) {
         await chat(prompt,(type,data)=>{
           if(closing) return;
           if(type==='chat-done'||(type==='chat-delta'&&typeof data==='string'&&data.trim())) stopThinking();
-          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,voiceId!==undefined);
+          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,privateChat);
           if(type==='tool_execution_start'||type==='tool_execution_end') {
             const {id,name,status,input,result,playedReaction}=data as VoiceTool&{playedReaction?:boolean};
             const tool={id,name,status,input,result};
             reacted ||= playedReaction===true;
-            broadcast('chat-tool',tool,voiceId!==undefined);
+            broadcast('chat-tool',tool,privateChat);
             if(voiceId!==undefined) {
               tools.set(id,{...tool,input:input??tools.get(id)?.input});
               voiceLog.tools(voiceId,[...tools.values()]);
@@ -250,7 +252,7 @@ export async function createApp(options:Options) {
         const message=error instanceof Error?error.message:String(error);
         if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'error',message);
         if(!closing) {
-          broadcast('chat-error',message,voiceId!==undefined);
+          broadcast('chat-error',message,privateChat);
           if(!reacted) void media.sound('confused').catch(error=>app.log.warn({err:error},'Error reaction could not play'));
         }
       }
@@ -372,7 +374,12 @@ export async function createApp(options:Options) {
       try { host=new URL(origin).host; } catch { return reply.code(403).send({error:'Invalid origin'}); }
       if(host!==req.headers.host) return reply.code(403).send({error:'Cross-origin request rejected'});
     }
-    if(options.openDashboard||(req.routeOptions.url==='/api/login'&&req.method==='POST')) return;
+    const path=req.routeOptions.url;
+    const piConversation=options.provider==='pi'&&(path==='/api/chat'||path==='/api/logs/voice');
+    if(options.openDashboard&&(path.startsWith('/api/skills')||piConversation)&&!canReadVoice(req)) {
+      return reply.code(403).send({error:'Use a trusted Pi terminal client.'});
+    }
+    if(options.openDashboard||(path==='/api/login'&&req.method==='POST')) return;
     const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
     if(!cookie||!sessions.has(cookie)) return reply.code(401).send({error:'Sign in required'});
   });
@@ -449,7 +456,7 @@ export async function createApp(options:Options) {
   });
   if(options.piTerminal) {
     const {registerPiTerminal}=await import('./terminal.ts');
-    await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true),closeEnough,recovery);
+    await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true,true),closeEnough,recovery);
   }
   app.get('/api/floors',()=>robot.store.floors());
   app.get('/api/floor-learning/:id',req=>{
@@ -606,6 +613,21 @@ export async function createApp(options:Options) {
   app.get('/api/job/:id',async(req,reply)=>{
     const job=robot.jobs.get(z.object({id:z.uuid()}).parse(req.params).id);
     return job??reply.code(404).send({error:'Unknown job'});
+  });
+  const skills=new Skills(options.directory);
+  app.post('/api/skills/home-assistant/test',async(_,reply)=>{
+    const result=await skills.invoke({action:'run',name:'home-assistant',args:['health']});
+    const {ok,status_code}=JSON.parse(result);
+    if(!ok) return reply.code(409).send({error:status_code===401?'Home Assistant rejected the token.':'Home Assistant unavailable. Check URL and connection.'});
+    return {ok:true};
+  });
+  app.get('/api/skills',(_,reply)=>reply.header('Cache-Control','no-store').send(skills.list()));
+  app.post('/api/skills',(req,reply)=>{
+    try {return skills.change(req.body);}
+    catch(error) {
+      const message=error instanceof Error&&error.constructor===Error?error.message:'Check the skill format, URL and variable names.';
+      return reply.code(400).send({error:message});
+    }
   });
   app.get('/api/companion',()=>robot.store.setting('companion',defaultCompanion));
   app.post('/api/companion',req=>{
