@@ -81,7 +81,7 @@ type NavigationIO={
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
-  floorPhoto?:()=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
+  floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
   read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
   drive:(left:number,right:number)=>void;
@@ -338,6 +338,13 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       }
       if(displacement-lastFix>=.8) {
         drive(0,0);
+        // Overlap capture with the existing stop. Never await the camera or
+        // accept a late frame after the robot resumes moving.
+        const capture:{frame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>}={frame:null};
+        const stop=new AbortController();
+        if(io.floorPhoto&&distance(pose,targets[index])>=.8){
+          void io.floorPhoto(pose,stop.signal).then(frame=>{capture.frame=frame;}).catch(()=>{});
+        }
         // Confirm stillness from distinct encoder and scan frames rather
         // than idling for a fixed 650 ms at every localization checkpoint.
         await delay(200,undefined,{signal});
@@ -361,9 +368,10 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
           }
           candidate=fix;
         }
+        stop.abort();
         if(!confirmed) throw new Error('LiDAR konnte die Radposition nicht bestätigen');
         if(floorFrame&&previousStop)void floorFrame.observe(anchor,previousStop,confirmed).catch(()=>{});
-        floorFrame=io.floorPhoto&&distance(confirmed,targets[index])>=.8?await io.floorPhoto().catch(()=>null):null;
+        floorFrame=distance(confirmed,targets[index])>=.8?capture.frame:null;
         signal.throwIfAborted();
         anchor=pose=confirmed;
         lastFix=displacement;

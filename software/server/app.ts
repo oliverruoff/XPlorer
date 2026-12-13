@@ -17,7 +17,7 @@ import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
-import {avoidPatches,classifyFloor,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
+import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
@@ -104,11 +104,10 @@ export async function createApp(options:Options) {
     const family=isIP(peer);
     return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
   };
-  const floorModel=process.env.XPLORER_FLOOR_MODEL;
+
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
-  const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorModel&&
-    /^[a-z0-9._:-]+$/i.test(floorModel)&&!/cloud/i.test(floorModel)&&floorRange>=.2&&floorRange<=.6;
-  let floorBusy=false,floorGeneration=0;
+  const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
+  let floorBusy=false,floorGeneration=0,nextPhoto=0;
   if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
@@ -119,13 +118,20 @@ export async function createApp(options:Options) {
       return await driveRoute(map,start,path,signal,{
         failure,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
-        floorPhoto:learnFloor?async()=>{
-          if(floorBusy||closing||generation!==floorGeneration)return null;
-          const jpeg=await camera.snapshot(AbortSignal.any([signal,AbortSignal.timeout(900)]));
-          signal.throwIfAborted();
-          if(closing||robot.job?.status!=='running')return null;
+        floorPhoto:learnFloor?async (at,stop)=>{
+          const now=performance.now();
+          if(floorBusy||closing||generation!==floorGeneration||now<nextPhoto||!floorCapacity())return null;
+          const x=at.x+floorRange*Math.cos(at.heading),y=at.y+floorRange*Math.sin(at.heading);
+          if(areas.some(p=>confirmedPatch(p)&&Date.now()-p.time<86400000&&Math.hypot(p.x-x,p.y-y)<.15))return null;
+          nextPhoto=now+2000;
           floorBusy=true;
-          const photo=classifyFloor(jpeg,floorModel!,AbortSignal.any([signal,AbortSignal.timeout(12000)]))
+          const deadline=AbortSignal.any([signal,stop,AbortSignal.timeout(600)]);
+          let jpeg:Buffer;
+          try{
+            do{jpeg=await camera.snapshot(deadline);}while(performance.now()-now<150);
+            if(closing||robot.job?.status!=='running'||deadline.aborted)throw new Error('Inactive');
+          }catch{floorBusy=false;return null;}
+          const photo=classifyFloor(jpeg,AbortSignal.any([signal,AbortSignal.timeout(2000)]))
             .catch(()=>'unknown' as const).finally(()=>{floorBusy=false;});
           return {observe:async(start,encoder,fix)=>{
             const surface=await photo;

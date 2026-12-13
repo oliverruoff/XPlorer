@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {avoidPatches,patches,floorTrip,forget,classifyFloor} from '../software/server/floor-learning.ts';
+import {learnedCarpets,avoidPatches,patches,floorTrip,forget,classifyFloor} from '../software/server/floor-learning.ts';
 import type {Revision} from '../software/server/schema.ts';
 import {simulate} from '../software/sim/world.ts';
 import {segmentFree} from '../software/server/planning.ts';
@@ -40,8 +40,23 @@ test('real navigation pairs a stopped image with the next fix and tolerates a ca
   const outage=await simulate('free',42,'retry',0,1,true,'bridge',undefined,async()=>{attempts++;throw new Error('offline');});
   assert.ok(attempts>0);assert.equal(outage.error,'');assert.ok(outage.stopped&&!outage.collision);
 });
-test('local model adapter rejects non-label output',async t=>{
-  const fake=t.mock.method(globalThis,'fetch',async()=>Response.json({response:'{"surface":"drive"}'}));
-  assert.equal(await classifyFloor(Buffer.from('fixture'),'vision',new AbortController().signal),'unknown');
-  assert.equal(fake.mock.calls[0].arguments[0],'http://127.0.0.1:11434/api/generate');
+test('overlapping patches merge without spanning gaps',()=>{
+  const areas=learnedCarpets([0,.2,1].map(x=>({x,y:1,slip:true,votes:2,time:0,trip:'a'})));
+  assert.equal(areas.length,2);
+  assert.equal(Math.max(...areas[0].vertices.map(v=>v.x)),.32);
+});
+test('invalid image fails closed',async()=>{
+  assert.equal(await classifyFloor(Buffer.from('fixture'),new AbortController().signal),'unknown');
+});
+test('a hanging camera does not block navigation',async()=>{
+  const run=await simulate('free',42,'retry',0,1,true,'bridge',undefined,()=>new Promise(()=>{}));
+  assert.equal(run.error,'');assert.ok(run.stopped&&!run.collision);
+});
+test('four consistent textures can confirm without slip',async()=>{
+  const db=memory(),path=[{...start,x:3.5}];
+  for(const texture of [.2,.45,.46,.44,.47]){
+    assert.equal(avoidPatches(map,start,path,patches(db,'a')),path);
+    await floorTrip(db,map,.4)(start,encoder,encoder,Promise.resolve({surface:'rug',texture}));
+  }
+  assert.notEqual(avoidPatches(map,start,path,patches(db,'a')),path);
 });
