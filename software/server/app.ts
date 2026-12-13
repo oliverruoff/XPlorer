@@ -17,6 +17,7 @@ import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
+import {avoidPatches,classifyFloor,floorTrip,patches,forget} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
@@ -103,13 +104,34 @@ export async function createApp(options:Options) {
     const family=isIP(peer);
     return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
   };
+  const floorModel=process.env.XPLORER_FLOOR_MODEL;
+  const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
+  const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorModel&&
+    /^[a-z0-9._:-]+$/i.test(floorModel)&&!/cloud/i.test(floorModel)&&floorRange>=.2&&floorRange<=.6;
+  let floorBusy=false,floorGeneration=0;
   if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
+    const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
+    const areas=learnFloor?patches(robot.store,map.id):[];
     let commandedMotion=false;
     try {
       return await driveRoute(map,start,path,signal,{
         failure,
+        avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
+        floorPhoto:learnFloor?async()=>{
+          if(floorBusy||closing||generation!==floorGeneration)return null;
+          const jpeg=await camera.snapshot(AbortSignal.any([signal,AbortSignal.timeout(900)]));
+          signal.throwIfAborted();
+          if(closing||robot.job?.status!=='running')return null;
+          floorBusy=true;
+          const photo=classifyFloor(jpeg,floorModel!,AbortSignal.any([signal,AbortSignal.timeout(12000)]))
+            .catch(()=>'unknown' as const).finally(()=>{floorBusy=false;});
+          return {observe:async(start,encoder,fix)=>{
+            const surface=await photo;
+            if(!closing&&!signal.aborted&&generation===floorGeneration)await observe(start,encoder,fix,Promise.resolve(surface));
+          }};
+        }:undefined,
         help:process.env.XPLORER_AGENT_RECOVERY==='1'?async(event,abort)=>{
           navigationDuty=[0,0];
           const job=robot.job;
@@ -421,6 +443,12 @@ export async function createApp(options:Options) {
     await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true),closeEnough,recovery);
   }
   app.get('/api/floors',()=>robot.store.floors());
+  app.get('/api/floor-learning',()=>({enabled:!!learnFloor&&!options.simulated&&!!options.rosSocket,
+    revision:robot.revision,areas:robot.revision?patches(robot.store,robot.revision):[]}));
+  app.post('/api/floor-learning/reset',()=>{
+    if(robot.navigating||!robot.revision)throw new Error('Stop navigation and select a map first');
+    floorGeneration++;forget(robot.store,robot.revision);return {ok:true};
+  });
   app.post('/api/floors',req=>{robot.store.createFloor(z.object({floor:name}).parse(req.body).floor);return robot.store.floors();});
   app.get('/api/revisions',req=>robot.store.revisions(z.object({floor:name}).parse(req.query).floor));
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));

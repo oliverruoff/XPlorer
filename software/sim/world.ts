@@ -47,7 +47,7 @@ function laboratory(){
   return {map,start,goal,targets:[goal]};
 }
 export type Timing='ideal'|'bridge'|'slow'|'rough';
-export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision='retry',from=0,to=1,marked=true,timing:Timing='ideal',destination?:Pose){
+export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision='retry',from=0,to=1,marked=true,timing:Timing='ideal',destination?:Pose,floorPhoto?:Parameters<typeof driveRoute>[4]['floorPhoto']){
   const delayed=timing!=='ideal',samplePeriod=timing==='slow'?200:100;
   const rough=timing==='rough',dropout=rough?.05:.003,noise=rough?.016:.006;
   let motorLeft=0,motorRight=0,nextWrite=35,observed=0;
@@ -145,6 +145,10 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
   let error='';
   try{
     await driveRoute(marked?map:base,start,targets,controller.signal,{
+      floorPhoto:floorPhoto?async()=>{
+        if(left||right)throw new Error('Photo during motion');
+        return floorPhoto();
+      }:undefined,
       clock,read:async()=>({scan:reportedScan??scan(),wheels:{left:0,right:0,observedAt:(delayed?observed:t)+1,pose:{...(delayed?reported:odom),track,calibrated:true,segment:scenario==='reset'&&t>=900?'reset':'one'}}}),
       drive:(l,r)=>{left=l;right=r;reverse||=l<0&&r<0;},pose:p=>{estimate=p;},route:points=>{path=points;replans++;},
       help:async(event,signal)=>{

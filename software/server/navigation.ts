@@ -80,6 +80,8 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 type NavigationIO={
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
+  avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
+  floorPhoto?:()=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
   read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
   drive:(left:number,right:number)=>void;
@@ -174,7 +176,9 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   };
   const rugs=map.annotations.filter(a=>a.kind==='carpet');
   const shortcuts:Revision=rugs.length?{...map,annotations:map.annotations.map(a=>a.kind==='carpet'?{...a,kind:'keep-out' as const}:a)}:map;
-  let targets=carpetPlan(map,start,path);
+  let floorFrame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>=null;
+  const plan=(at:Pose,steps:Pose[])=>carpetPlan(map,at,io.avoid?.(map,at,steps)??steps);
+  let targets=plan(start,path);
   let protectedPath=targets!==path;
   if(protectedPath)io.route?.([start,...targets]);
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
@@ -197,6 +201,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let local=localSpace(map,start);
   const drive=(left:number,right:number)=>{
     if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
+    if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
     forwardDuty=left===right?Math.max(0,left):0;
     io.drive(left,right);
   };
@@ -270,7 +275,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         // arc until the LiDAR has seen the far side, without banning narrow paths.
         const planned=goal&&corridor(map,pose,goal,.32);
         if(planned) {
-          targets=carpetPlan(map,pose,planned);
+          targets=plan(pose,planned);
           protectedPath=targets!==planned;
           index=0;
           replanSince=null;
@@ -357,6 +362,9 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
           candidate=fix;
         }
         if(!confirmed) throw new Error('LiDAR konnte die Radposition nicht bestätigen');
+        if(floorFrame&&previousStop)void floorFrame.observe(anchor,previousStop,confirmed).catch(()=>{});
+        floorFrame=io.floorPhoto&&distance(confirmed,targets[index])>=.8?await io.floorPhoto().catch(()=>null):null;
+        signal.throwIfAborted();
         anchor=pose=confirmed;
         lastFix=displacement;
         lastProgress=performance.now();
