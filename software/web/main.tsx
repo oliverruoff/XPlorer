@@ -22,6 +22,7 @@ import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
 import {OverviewMap} from './overview-map.tsx';
+const RobotPreview=React.lazy(()=>import('./robot-preview.tsx'));
 import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
@@ -126,6 +127,7 @@ function App() {
   const [wakeFeedback,setWakeFeedback]=useState<{text:string;error?:boolean}|null>(null);
   const [companion,setCompanion]=useState<CompanionSettings>(defaultCompanion);
   const [camera,setCamera]=useState(true);
+  const [showRobot,setShowRobot]=useState(false);
   const [cameraReady,setCameraReady]=useState(false);
   const [scan,setScan]=useState<ScanSample|null>(null);
   const [theme,setTheme]=useState(readTheme);
@@ -403,10 +405,14 @@ function App() {
         <section className="overview-content" aria-label="Live overview">
           <div className="card-title overview-title"><h1>Overview</h1></div>
       <div className="overview">
-        <div className="sensor-pane overview-camera"><div className="card-title"><h2>Camera</h2><span>{connected&&cameraReady?'Live':camera?'Connecting':'Offline'}</span></div>
+        <div className="sensor-pane overview-camera"><div className="card-title"><h2>Camera</h2><span>{showRobot?'3D':connected&&cameraReady?'Live':camera?'Connecting':''}</span>
+          {camera&&<button onClick={()=>{setCameraReady(false);setShowRobot(!showRobot);}}>{showRobot?'Kamera':'3D-Modell'}</button>}</div>
           <div className="sensor-frame">
-            {camera?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
-              <div className="sensor-placeholder"><p>Camera unavailable</p><button onClick={()=>setCamera(true)}>Reconnect camera</button></div>}
+            {camera&&!showRobot?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
+              <div className="sensor-placeholder robot-placeholder">
+                <React.Suspense fallback={<span>3D …</span>}><RobotPreview/></React.Suspense>
+                {!camera&&<div>Kamera offline <button onClick={()=>{setShowRobot(false);setCamera(true);}}>Verbinden</button></div>}
+              </div>}
           </div>
            <DriveKeypad {...keypadProps} enabled={canDrive&&!(overviewIsCompact&&mobileChat)}/>
         </div>

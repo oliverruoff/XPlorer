@@ -455,6 +455,11 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .overview-camera { display: grid; grid-template-rows: auto minmax(0, 2fr) minmax(0, 1fr); row-gap: 8px; }
 .overview-camera .card-title { margin-bottom: 0; }
 .overview-camera .sensor-frame { align-self: stretch; }
+.robot-placeholder { position:absolute; inset:0; display:grid; grid-template-rows:minmax(0,1fr) auto; padding:6px; }
+.robot-preview { position:relative; min-height:0; cursor:grab; background:radial-gradient(ellipse 32% 5% at 50% 88%,#0002,transparent); }
+.robot-preview:active { cursor:grabbing; }
+.robot-preview canvas { position:absolute; inset:0; }
+.overview-camera .card-title span { margin-right:auto; }
 .camera-keypad {
   position: relative; container-type: size; display: grid; grid-template-rows: minmax(0, 1fr);
   min-height: 0; padding: clamp(4px, 1vw, 11px); border: 1px solid #c3c3c3; border-radius: 16px;

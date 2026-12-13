@@ -1,18 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
 import * as T from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {loadXPlorer} from './xplorer-model.ts';
 import {ribbon,walls} from './map-mesh.ts';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import type {Pose,Revision} from '../server/schema.ts';
 
 type Point={x:number;y:number};
-type Props={overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+type Props={light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
-function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean){
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
-  scene.background=new T.Color(0x101a2b);
+  scene.background=new T.Color(light?0xf4f5f7:0x101a2b);
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
   host.append(renderer.domElement);
   const controls=new OrbitControls(camera,renderer.domElement);
@@ -26,7 +26,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
   const bounds=new T.Box3();
   // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
-  scene.add(walls(map.grid));
+  scene.add(walls(map.grid,light));
   {
     const runs:T.Matrix4[]=[];
     for(let j=0;j<height;j++) for(let i=0;i<width;){
@@ -37,7 +37,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       bounds.expandByPoint(new T.Vector3(x,0,z));bounds.expandByPoint(new T.Vector3(x+w,0,z-r));
       if(value===0)runs.push(new T.Matrix4().makeScale(w,1,r).setPosition(x+w/2,0,z-r/2));
     }
-    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:0x233349}),runs.length);
+    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:light?0xbcc5d1:0x233349}),runs.length);
     runs.forEach((m,i)=>mesh.setMatrixAt(i,m));scene.add(mesh);
   }
   // Frame the annotated home rather than distant stray LiDAR returns in a replay.
@@ -53,16 +53,16 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     zone.rotation.x=-Math.PI/2;zone.position.y=learned?.004:a.kind==='carpet'?.003:.006;scene.add(zone);
   }
   const bot=new T.Group();scene.add(bot);
-  const marker=new T.Mesh(new T.RingGeometry(.157,.162,64),new T.MeshBasicMaterial({color:0x56e5ff,transparent:true,opacity:.65}));
+  const marker=new T.Mesh(new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:light?0x2675de:0x56e5ff}));
   marker.rotation.x=-Math.PI/2;marker.position.y=.006;bot.add(marker);
   let disposed=false;
   function release(o:T.Object3D){
     if(o instanceof T.InstancedMesh)o.dispose();
     if(o instanceof T.Mesh){o.geometry.dispose();o.material.dispose();}
   }
-  void new GLTFLoader().loadAsync(new URL('./assets/xplorer.glb',import.meta.url).href).then(model=>{
-    if(disposed){model.scene.traverse(release);return;}
-    bot.add(model.scene);render();host.dataset.robot='loaded';
+  void loadXPlorer().then(model=>{
+    if(disposed){model.traverse(release);return;}
+    bot.add(model);render();host.dataset.robot='loaded';
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
   const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
   let following=false,pose:Pose|null=null,previous='';
@@ -75,9 +75,12 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     }else{
       bounds.getCenter(controls.target);
       const size=bounds.getSize(new T.Vector3());
-      const distance=Math.max(1,size.x/camera.aspect,size.z)*(overview?1.26:1.62);
+      const yaw=light?.32:0;
+      const width=size.x*Math.cos(yaw)+size.z*Math.sin(yaw);
+      const depth=size.z*Math.cos(yaw)+size.x*Math.sin(yaw);
+      const distance=Math.max(1,width/camera.aspect,depth)*(overview?1.26:1.62);
       camera.far=Math.max(500,distance*3);camera.updateProjectionMatrix();
-      camera.position.copy(controls.target).add(new T.Vector3(0,distance,distance*.53));
+      camera.position.copy(controls.target).add(new T.Vector3(distance*.53*Math.sin(yaw),distance,distance*.53*Math.cos(yaw)));
     }
     controls.update();render();
   }
@@ -109,17 +112,17 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overview=false}:Props){
+export default function Map3D({map,pose,route,trail,overview=false,light=false}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
-    const current=create(host.current!,map,renderer,overview);scene.current=current;
+    const current=create(host.current!,map,renderer,overview,light);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
-  },[map,overview]);
-  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview]);
-  return <div style={{position:'relative',flex:1,minHeight:240,background:'#101a2b',overflow:'hidden'}}>
+  },[map,overview,light]);
+  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light]);
+  return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
       {failed?'WebGL nicht verfügbar – bitte 2D wählen.':<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>

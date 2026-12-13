@@ -4,9 +4,9 @@ import type {Grid} from '../server/schema.ts';
 type Point={x:number;y:number};
 // Only the outside boundary is drawn. Interior faces between occupied cells
 // would be visible through transparent surfaces, even with perfectly aligned cells.
-export function walls({width,height,resolution:r,origin,cells}:Grid){
+export function walls({width,height,resolution:r,origin,cells}:Grid,light=false){
   const positions:number[]=[],colors:number[]=[],indices:number[]=[];
-  const base=new T.Color(0x263e5c),edge=new T.Color(0x759ac3),cap=new T.Color(0xc8e3f9);
+  const base=new T.Color(light?0x8791a0:0x263e5c),edge=new T.Color(light?0xd4dae2:0x759ac3),cap=new T.Color(light?0xffffff:0xc8e3f9);
   function pair(x:number,z:number,y:number,top:number,lo:T.Color,hi:T.Color){
     positions.push(x,y,z,x,top,z);colors.push(...lo.toArray(),...hi.toArray());
   }

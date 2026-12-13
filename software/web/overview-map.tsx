@@ -90,7 +90,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
       {active.map(row=><option key={row.name}>{row.name}</option>)}
     </select>}
     {visibleMap&&<div className="overview-map-actions"><CarpetKey count={areas.length}/><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
-    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={visibleMap} pose={pose}
+    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview light={theme==='light'} map={visibleMap} pose={pose}
       route={shownRoute?.revision===revision?shownRoute.points:undefined}
       trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
         grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
