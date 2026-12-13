@@ -3,6 +3,7 @@ const Map3D=lazy(()=>import('./map-3d.tsx'));
 import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
 import type {MapPoint} from './map-canvas.tsx';
+import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {OverviewMapCanvas,type MapMode} from './overview-map-canvas.tsx';
 
 type State=ReturnType<Robot['state']>;
@@ -33,7 +34,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const active=floors.filter(floor=>floor.active);
   const floor=active.find(floor=>floor.name===selected)??active.find(floor=>floor.name===state?.floor)??active[0];
   const revision=floor?.name===state?.floor?state?.revision??floor?.active:floor?.active;
-  const visibleMap=map?.id===revision?map:null;
+  const {display:visibleMap,areas}=useCarpets(map?.id===revision?map:null,api,connected);
   const pose=visibleMap&&state?.revision===visibleMap.id&&connected?state.pose:null;
   const marker=pose??(lastPose?.revision===revision?lastPose?.pose:null);
   const job=state?.job;
@@ -88,7 +89,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     {active.length>1&&<select aria-label="Kartenetage" value={floor?.name??''} onChange={event=>setSelected(event.target.value)}>
       {active.map(row=><option key={row.name}>{row.name}</option>)}
     </select>}
-    {visibleMap&&<div className="overview-map-actions"><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
+    {visibleMap&&<div className="overview-map-actions"><CarpetKey count={areas.length}/><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
     {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={visibleMap} pose={pose}
       route={shownRoute?.revision===revision?shownRoute.points:undefined}
       trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}

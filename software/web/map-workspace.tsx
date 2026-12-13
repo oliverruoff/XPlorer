@@ -6,6 +6,7 @@ import {corridor} from '../server/corridor.ts';
 import {carpetPlan} from '../server/carpet.ts';
 import type {Robot} from '../server/robot.ts';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
+import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
 import {paintGrid} from './grid-brush.ts';
@@ -74,6 +75,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
+  const {areas,display}=useCarpets(map,api,connected);
   const step=editor?.step??0;
   const stageKind=step>=1&&step<=3?stageKinds[step-1]:null;
   const robot=map?.id===state.revision?state.pose:null;
@@ -406,9 +408,9 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </div>}
           {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
             <summary>3D-Vorschau der gespeicherten Karte</summary>
-            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={map} pose={robot}/></Suspense>
+            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={display??map} pose={robot}/></Suspense>
           </details>}
-          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas grid={editor?.grid??map.grid} theme={theme} annotations={entries.filter((_,index)=>index!==drawing?.index)}
+          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas grid={editor?.grid??map.grid} theme={theme} annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
             cellPixels={editor&&step===5?cellPixels:undefined}
             marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}
             onPoint={drawing||testing?putPoint:undefined}
@@ -420,6 +422,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             onPaintStart={()=>{if(editor) {setUndo(current=>[...current.slice(-29),editor.grid]);setRedo([]);previousPaint.current=null;}}}
             onPaintEnd={()=>{previousPaint.current=null;}}/></div>
           <div className="map-legend" aria-label="Kartenlegende">
+            <span style={{color:`var(${mapColors.carpet})`}}>● Teppich · manuell</span><CarpetKey count={areas.length}/>
             <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
             <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>

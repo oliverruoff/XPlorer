@@ -15,9 +15,12 @@ export function forget(store:Memory,id:string){store.set(key(id),[]);}
 
 // Only a short detour is permitted. Never use inferred floor type to increase
 // motor duty, align to a fictitious edge or override the original map.
-export function avoidPatches(map:Revision,start:Pose,path:Pose[],areas:Patch[]){
-  const learned=areas.filter(p=>p.votes>=2&&p.slip).map(({x,y})=>({kind:'carpet' as const,name:'Bodenhinweis',
+export function learnedCarpets(areas:Patch[]){
+  return areas.filter(p=>p.votes>=2&&p.slip).map(({x,y})=>({kind:'carpet' as const,name:'Teppich · gelernt',learned:true,
     vertices:[{x:x-.12,y:y-.12},{x:x+.12,y:y-.12},{x:x+.12,y:y+.12},{x:x-.12,y:y+.12}]}));
+}
+export function avoidPatches(map:Revision,start:Pose,path:Pose[],areas:Patch[]){
+  const learned=learnedCarpets(areas);
   if(!learned.length)return path;
   const dry={...map,annotations:[...map.annotations,...learned.map(p=>({...p,kind:'keep-out' as const}))]};
   const clear=(steps:Pose[])=>steps.every((p,i)=>segmentFree(dry,i?steps[i-1]:start,p));

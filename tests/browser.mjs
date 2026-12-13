@@ -201,8 +201,19 @@ try {
   await waitUntil(()=>robot.state().lease);
   await page.mouse.up();
   await waitUntil(()=>!robot.state().lease);
+  const revision=robot.state().revision;
+  assert.ok(revision);
+  const saved=robot.store.revision(revision).annotations;
+  robot.store.set('floor-learning:'+revision,[{x:0,y:0,votes:2,slip:true,time:Date.now()},
+    {x:1,y:0,votes:1,slip:true,time:Date.now()},{x:2,y:0,votes:3,slip:false,time:Date.now()}]);
   await open('Overview');
-  await page.getByRole('region',{name:'Karte und Navigation'}).locator('[data-robot="loaded"]').waitFor();
+  const overview=page.getByRole('region',{name:'Karte und Navigation'});
+  await overview.getByText('Gelernte Teppichstellen: 1',{exact:false}).waitFor();
+  await overview.locator('[data-robot="loaded"]').waitFor();
+  await overview.getByText('2D · Ziel wählen').click();
+  await overview.locator('canvas').first().waitFor();
+  await overview.getByText('3D-Ansicht').click();
+  assert.deepEqual(robot.store.revision(revision).annotations,saved);
   await page.getByLabel('Message',{exact:true}).fill('battery status');
   await page.getByRole('button',{name:'Send',exact:true}).click();
   await page.getByText(/Simulated battery 78%/).waitFor();

@@ -17,7 +17,7 @@ import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
-import {avoidPatches,classifyFloor,floorTrip,patches,forget} from './floor-learning.ts';
+import {avoidPatches,classifyFloor,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
@@ -443,6 +443,10 @@ export async function createApp(options:Options) {
     await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true),closeEnough,recovery);
   }
   app.get('/api/floors',()=>robot.store.floors());
+  app.get('/api/floor-learning/:id',req=>{
+    const {id}=z.object({id:z.uuid()}).parse(req.params);
+    return learnedCarpets(patches(robot.store,id));
+  });
   app.get('/api/floor-learning',()=>({enabled:!!learnFloor&&!options.simulated&&!!options.rosSocket,
     revision:robot.revision,areas:robot.revision?patches(robot.store,robot.revision):[]}));
   app.post('/api/floor-learning/reset',()=>{

@@ -89,14 +89,16 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
       context.fillText(name,labelX,labelY);
     };
     for(const entry of annotations) {
-      const color=colorToken(mapColors[entry.kind]);
+      const learned=entry.kind==='carpet'&&'learned' in entry&&entry.learned===true;
+      const color=colorToken(learned?'--map-learned':mapColors[entry.kind]);
       if(entry.kind==='room'||entry.kind==='keep-out'||entry.kind==='carpet') line(entry.vertices,color,true);
       if(entry.kind==='poi') dot(entry.center,color,entry.radius/resolution*scale,color+'36');
       const point=entry.kind==='room'?entry.arrival:entry.kind==='poi'?entry.center:entry.kind==='pose'?entry.pose:
         entry.kind==='dock'?entry.approach:{x:entry.vertices.reduce((sum,p)=>sum+p.x,0)/entry.vertices.length,
           y:entry.vertices.reduce((sum,p)=>sum+p.y,0)/entry.vertices.length};
       if(entry.kind!=='keep-out'&&entry.kind!=='carpet') dot(point,color,thumbnail?2:4);
-      label(point,entry.name,color);
+      if(learned)dot(point,color,thumbnail?2:4);
+      else label(point,entry.name,color);
     }
     if(drawing) {
       const color=colorToken(mapColors[drawing]);
