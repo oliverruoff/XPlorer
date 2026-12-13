@@ -500,6 +500,8 @@ function App() {
         <form onSubmit={event=>{event.preventDefault();void run(async()=>{setCompanion(await api<CompanionSettings>('companion',companion));setNotice('Companion settings saved');});}}>
           <label>Response style <input value={companion.personality} maxLength={500} onChange={event=>setCompanion({...companion,personality:event.target.value})}/></label>
           <label><input type="checkbox" checked={companion.greeting} onChange={event=>setCompanion({...companion,greeting:event.target.checked})}/> Idle greeting in simulator</label>
+          <label>Abstand zu Bewegung (cm) <input type="number" required min={30} max={120} step={1} value={companion.motionDistanceCm||''} onChange={event=>setCompanion({...companion,motionDistanceCm:Number(event.target.value)})}/></label>
+          <small className="muted">30–120 cm ab LiDAR · Standard 40 cm. Der Kollisionsschutz bleibt aktiv.</small>
           <label>Low battery (%) <input type="number" min={5} max={40} value={companion.lowBattery} onChange={event=>setCompanion({...companion,lowBattery:Number(event.target.value)})}/></label>
           <button>Save settings</button>
         </form>

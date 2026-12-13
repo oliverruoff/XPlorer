@@ -1,10 +1,12 @@
 import type {Pose,Revision} from './schema.ts';
 import type {ScanSample} from './hardware.ts';
-import {inChassis} from './chassis.ts';
+import {inChassis,chassisRadius,clearance} from './chassis.ts';
 
 // Session-local evidence: never overwrite the learned map or its keep-out zones.
 export type Observe=(hits:Set<number>,free:Set<number>,now:number)=>void;
-export function liveMap(base:Revision,observe?:Observe) {
+export type MovingBuffer=()=>{ids:number[];distance:number};
+export function liveMap(base:Revision,observe?:Observe,movingBuffer?:MovingBuffer) {
+  const padding:number[]=[];
   const map:Revision={...base,grid:{...base.grid,cells:[...base.grid.cells]}};
   const evidence=new Map<number,number>();
   let observedAt=-1;
@@ -12,6 +14,9 @@ export function liveMap(base:Revision,observe?:Observe) {
     if(scan.observedAt<=observedAt||scan.yaw===null) return false;
     observedAt=scan.observedAt;
     const {width,height,resolution,origin,cells}=map.grid;
+    // Undo only the temporary planning margin, never actual occupied cells.
+    for(const id of padding)cells[id]=0;
+    padding.length=0;
     const cell=(x:number,y:number)=>{
       const col=Math.floor((x-origin.x)/resolution),row=Math.floor((y-origin.y)/resolution);
       return col>=0&&row>=0&&col<width&&row<height?row*width+col:-1;
@@ -57,6 +62,21 @@ export function liveMap(base:Revision,observe?:Observe) {
     for(const id of hits) {
       evidence.set(id,2);
       if(cells[id]!==100) { cells[id]=100; changed=true; }
+    }
+    // The planner already expands obstacles by chassis radius and clearance.
+    // Add the remaining distance around moving returns before checking the route.
+    if(movingBuffer){
+      const {ids,distance}=movingBuffer();
+      const radius=Math.max(0,distance-chassisRadius-clearance)/resolution;
+      const n=Math.floor(radius);
+      for(const id of ids){
+        const x=id%width,y=Math.floor(id/width);
+        for(let dy=-n;dy<=n;dy++)for(let dx=-n;dx<=n;dx++){
+          if(dx*dx+dy*dy>radius*radius||x+dx<0||x+dx>=width||y+dy<0||y+dy>=height)continue;
+          const i=id+dy*width+dx;
+          if(cells[i]===0){padding.push(i);cells[i]=100;}
+        }
+      }
     }
     return changed;
   }};

@@ -5,7 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {changes} from '../software/server/changes.ts';
 import {createApp} from '../software/server/app.ts';
-import {driveRoute} from '../software/server/navigation.ts';
+import {driveRoute,quickBypass} from '../software/server/navigation.ts';
+import {liveMap} from '../software/server/live-map.ts';
+import {segmentFree} from '../software/server/planning.ts';
+import type {ScanSample} from '../software/server/hardware.ts';
 import type {Revision} from '../software/server/schema.ts';
 
 const grid={width:40,height:40,resolution:.1,origin:{x:-2,y:-2},cells:Array(1600).fill(0)};
@@ -18,6 +21,8 @@ test('motion follows displaced returns, expires, and never clears occluded walls
   c.observe(new Set([823]),new Set(),1100,true);
   assert.deepEqual(c.overlay(1100).moving,[823]);
   assert.ok(c.movingNearby(0,0));
+  assert.ok(!c.movingNearby(-.1,0));
+  assert.ok(c.movingNearby(-.1,0,.5));
   assert.ok(!c.movingNearby(-1,-1));
   assert.deepEqual(c.overlay(3000).moving,[]);
   for(let n=0;n<=60;n++)c.observe(new Set([823]),new Set(),4000+n*1000,true);
@@ -28,6 +33,28 @@ test('motion follows displaced returns, expires, and never clears occluded walls
   assert.deepEqual(c.overlay(125000).stable,[]);
   c.observe(new Set([830]),new Set([830]),126000,true);
   assert.deepEqual(c.overlay(126000).cleared,[]);
+});
+test('temporary standoff triggers a detour and does not erase real obstacles',()=>{
+  let ids=[830];
+  const live=liveMap(base,undefined,()=>({ids,distance:.4}));
+  const pose={x:0,y:0,heading:0};
+  const scan=(observedAt:number)=>({ranges:Array(360).fill(null),yaw:0,observedAt}) as ScanSample;
+  live.update(scan(1),pose);
+  assert.equal(live.map.grid.cells[832],100);
+  assert.equal(live.map.grid.cells[833],0);
+  ids=[];live.update(scan(2),pose);
+  assert.equal(live.map.grid.cells[832],0);
+  assert.equal(live.map.grid.cells[830],100);
+  assert.equal(base.grid.cells[832],0);
+});
+test('quick bypass validates both legs and refuses a blocked approach',()=>{
+  const start={x:-.5,y:.05,heading:0},target={...start,x:1.65};
+  const clock={now:()=>0};
+  const via=quickBypass(base,start,target,clock);
+  assert.ok(via&&segmentFree(base,start,via)&&segmentFree(base,via,target));
+  assert.equal(quickBypass(base,{...start,x:.55},target,clock),undefined);
+  let ms=0;
+  assert.equal(quickBypass(base,start,target,{now:()=>ms+=7}),undefined);
 });
 test('in-motion scans are not eligible for automatic map changes',()=>{
   const c=changes(base);

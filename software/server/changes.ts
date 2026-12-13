@@ -53,13 +53,16 @@ export function changes(base:Revision){
     for(const [id,t] of tracks)if(now-t.last>1500)tracks.delete(id);
     previous=current;
   }
-  function movingNearby(x:number,y:number){
+  function movingCells(){
+    return [...previous].filter(id=>(tracks.get(id)?.movingUntil??-Infinity)>=last);
+  }
+  function movingNearby(x:number,y:number,distance=.40){
     const {origin}=base.grid;
     for(const id of previous){
       const t=tracks.get(id);
-      if(t&&t.movingUntil>=last&&Math.hypot(origin.x+(id%width+.5)*resolution-x,origin.y+(Math.floor(id/width)+.5)*resolution-y)<.75)return true;
+      if(t&&t.movingUntil>=last&&Math.hypot(origin.x+(id%width+.5)*resolution-x,origin.y+(Math.floor(id/width)+.5)*resolution-y)<=distance)return true;
     }
     return false;
   }
-  return {observe,overlay,movingNearby};
+  return {observe,overlay,movingNearby,movingCells};
 }

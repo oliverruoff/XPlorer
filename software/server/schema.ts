@@ -49,7 +49,8 @@ export type Revision = {id:string;floor:string;grid:Grid;annotations:Annotation[
 export const companionSettings=z.object({
   personality:z.string().trim().max(500),
   greeting:z.boolean(),
-  lowBattery:z.number().int().min(5).max(40)
+  lowBattery:z.number().int().min(5).max(40),
+  motionDistanceCm:z.number().int().min(30).max(120).default(40)
 });
 export type CompanionSettings=z.infer<typeof companionSettings>;
-export const defaultCompanion:CompanionSettings={personality:'Friendly and brief.',greeting:false,lowBattery:20};
+export const defaultCompanion:CompanionSettings={personality:'Friendly and brief.',greeting:false,lowBattery:20,motionDistanceCm:40};

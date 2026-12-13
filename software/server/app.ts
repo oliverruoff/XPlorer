@@ -44,6 +44,7 @@ export async function createApp(options:Options) {
   const app=Fastify({bodyLimit:256_000});
   const imuRest=z.tuple([z.number(),z.number(),z.number()]).safeParse(options.imuRest?.split(',').map(Number)).data;
   const robot=new Robot(new Store(options.directory),options.simulated);
+  let motionDistance=companionSettings.parse(robot.store.setting('companion',defaultCompanion)).motionDistanceCm/100;
   if(options.simulated&&!robot.store.floors().length) robot.store.createFloor('Ground Floor');
   let imu:ImuSample|null=null;
   let wheels:WheelSample|null=null;
@@ -169,7 +170,8 @@ export async function createApp(options:Options) {
         },
         pose:pose=>{robot.pose=pose;},
         observe:(hits,free,now)=>robot.observeRoute(hits,free,now),
-        motionNear:pose=>robot.motionNear(pose),
+        motionNear:pose=>robot.motionNear(pose,motionDistance),
+        movingBuffer:()=>({ids:robot.movingCells(),distance:motionDistance}),
         route:points=>{
           if(robot.job) robot.job.route={revision:map.id,points};
           robot.emit('change');
@@ -668,10 +670,11 @@ export async function createApp(options:Options) {
       return reply.code(400).send({error:message});
     }
   });
-  app.get('/api/companion',()=>robot.store.setting('companion',defaultCompanion));
+  app.get('/api/companion',()=>companionSettings.parse(robot.store.setting('companion',defaultCompanion)));
   app.post('/api/companion',req=>{
     const settings=companionSettings.parse(req.body);
     robot.store.set('companion',settings);
+    motionDistance=settings.motionDistanceCm/100;
     return settings;
   });
   app.get('/api/voice',voiceState);

@@ -67,7 +67,8 @@ export class Robot extends EventEmitter {
   reviewMap?: (patch:string)=>Promise<boolean>;
   private reviewing=false;
   private nextReview=0;
-  motionNear(pose:Pose){return this.observations?.movingNearby(pose.x,pose.y)??false;}
+  motionNear(pose:Pose,distance:number){return this.observations?.movingNearby(pose.x,pose.y,distance)??false;}
+  movingCells(){return this.observations?.movingCells()??[];}
   observeRoute(hits:Set<number>,free:Set<number>,now:number){
     this.observations?.observe(hits,free,now,false);
   }

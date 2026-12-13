@@ -5,11 +5,11 @@ import type {Grid,Pose,Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
 import {corridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
-import {inside,route,segmentFree} from './planning.ts';
+import {inside,route,segmentFree,navigationGrid} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
 import {scanMatcher} from './scan-map.ts';
 import {chassisRadius,clearance,inChassis,lidarBehindAxle} from './chassis.ts';
-import {liveMap,type Observe} from './live-map.ts';
+import {liveMap,type Observe,type MovingBuffer} from './live-map.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const distance=(a:Pick<Pose,'x'|'y'>,b:Pick<Pose,'x'|'y'>)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -47,6 +47,21 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
   }
   const covered=turn===null?(direction===1?[4,5,6,7]:[10,11,0,1]).every(sector=>sectors.has(sector)):sectors.size>=10;
   return covered?null:'LiDAR: Fahrbereich nicht ausreichend sichtbar';
+}
+
+export function quickBypass(map:Revision,start:Pose,target:Pose,clock:Pick<Performance,'now'>=performance){
+  const len=distance(start,target);
+  if(len<.9||len>5)return;
+  const until=clock.now()+6;
+  const {segment}=navigationGrid(map,.08);
+  if(!segment(start,{x:start.x+.55*Math.cos(start.heading),y:start.y+.55*Math.sin(start.heading)}))return;
+  const dx=target.x-start.x,dy=target.y-start.y;
+  for(const offset of [.42,.65,.9])for(const fraction of [.5,.3,.7])for(const sign of [-1,1]){
+    if(clock.now()>until)return;
+    const side=sign*offset/len;
+    const via={x:start.x+fraction*dx-side*dy,y:start.y+fraction*dy+side*dx,heading:0};
+    if(segment(start,via)&&segment(via,target)&&clock.now()<=until)return via;
+  }
 }
 
 const reverseDistance=.15;
@@ -88,6 +103,7 @@ type NavigationIO={
   pose:(pose:Pose)=>void;
   observe?:Observe;
   motionNear?:(pose:Pose)=>boolean;
+  movingBuffer?:MovingBuffer;
   route?:(points:Pose[])=>void;
   waitForResume?:()=>Promise<number>;
 };
@@ -157,7 +173,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const performance=io.clock??globalThis.performance;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
-  const live=liveMap(map,io.observe);
+  const live=liveMap(map,io.observe,io.movingBuffer);
   map=live.map;
   const goal=path.at(-1);
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
@@ -197,7 +213,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let pivotRecovery:{from:Pose;ahead:Pick<Pose,'x'|'y'>;until:number;duty:number}|null=null;
   let lastPivotRecovery=-Infinity;
   let retry:{until:number;distance:number}|null=null;
-  let yieldingSince:number|null=null,holdUntil=-Infinity;
+  let yieldingSince:number|null=null;
   let replanSince:number|null=null;
   let replanScan:number|null=null,lastPlan=-Infinity;
   let forwardDuty=0,settling=false,aligning=false;
@@ -252,8 +268,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       // Additional conservative pause. Static obstacles and all raw LiDAR
       // interlocks still apply independently of the motion estimate.
       const at=performance.now();
-      if(io.motionNear?.(pose))holdUntil=at+750;
-      if(at<holdUntil){
+      if(io.motionNear?.(pose)){
         drive(0,0);motion=null;assist=null;forwardDuty=0;
         yieldingSince??=at;
         if(at-yieldingSince>=15000)throw Error('Bewegung im Nahbereich: Fahrt gestoppt');
@@ -269,20 +284,28 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       } else if(performance.now()-lastTravel>=22_000) {
         throw new Error('Seit 22 Sekunden kein Fahrfortschritt; Route und Ausweichmanöver führen nicht weiter');
       }
-      if(!pivotRecovery&&!reversing&&!segmentFree(map,pose,targets[index])) {
+      let blocked=!pivotRecovery&&!reversing&&!segmentFree(map,pose,targets[index]);
+      // A clear approach allows a bounded local dog-leg on this same control
+      // tick. Never roll through a raw obstruction or skip protected waypoints.
+      if(blocked&&motion==='forward'&&forwardDuty>0&&!protectedPath&&!rugs.length&&!io.avoid&&
+        !rescanTurn&&blockedSince===null&&!scanObstruction(scan,null,forwardDuty)){
+        const via=quickBypass(map,pose,targets[index]);
+        if(via){
+          targets=[...targets.slice(0,index),via,...targets.slice(index)];
+          blocked=false;assist=null;
+          io.route?.([pose,...targets.slice(index)]);
+        }
+      }
+      if(blocked) {
         drive(0,0);
         motion=null;
         assist=null;
         rescanTurn=null;
         const now=performance.now();
-        if(replanSince===null) {
-          replanSince=now;
-          replanScan=scan.observedAt;
-        }
+        replanSince??=now;
         if(now-replanSince>=15_000) throw new Error('Live-Karte: kein sicherer Weg zum Ziel; Hindernis bleibt bestehen');
-        // Brake immediately, but wait for a fresh scan before committing to
-        // a detour. A single changing map cell should not trigger a pivot.
-        if(scan.observedAt===replanScan||now-lastPlan<300) {
+        // Plan on the first blocked scan; only throttle repeated attempts.
+        if(scan.observedAt===replanScan||now-lastPlan<120) {
           await delay(50,undefined,{signal});
           continue;
         }

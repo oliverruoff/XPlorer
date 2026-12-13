@@ -318,7 +318,11 @@ test('LAN flow covers map revisions, motion ownership and provider failure',asyn
       listen();
     });
     assert.equal((await ok('job/'+job.id)).status,'completed');
-    await ok('companion',{personality:'Quiet',greeting:false,lowBattery:20});
+    const settings=await ok('companion',{personality:'Quiet',greeting:false,lowBattery:20});
+    assert.equal(settings.motionDistanceCm,40);
+    await ok('companion',{...settings,motionDistanceCm:55});
+    assert.equal((await ok('companion')).motionDistanceCm,55);
+    assert.equal((await request('companion',{...settings,motionDistanceCm:10})).statusCode,400);
     robot.simulatedBattery=15;
     robot.companionTick();
     assert.equal(robot.state().batteryHelp,true);
