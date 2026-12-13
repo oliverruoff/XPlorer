@@ -1,7 +1,9 @@
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
-import {inside,route} from '../server/planning.ts';
+import {inside} from '../server/planning.ts';
+import {corridor} from '../server/corridor.ts';
+import {carpetPlan} from '../server/carpet.ts';
 import type {Robot} from '../server/robot.ts';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
@@ -190,11 +192,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     } else if(testing&&map) {
       if(!start) {setStart(point);return;}
       setGoal(point);
-      const {resolution,origin}=map.grid;
-      const column=(x:number)=>Math.floor((x-origin.x)/resolution);
-      const row=(y:number)=>Math.floor((y-origin.y)/resolution);
-      const result=route(map,heading(start),candidate=>column(candidate.x)===column(point.x)&&row(candidate.y)===row(point.y));
-      setPath(result?[start,...result,point]:null);
+      const result=corridor(map,heading(start),heading(point));
+      setPath(result?[start,...carpetPlan(map,heading(start),result)]:null);
     }
   }
 

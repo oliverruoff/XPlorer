@@ -53,7 +53,7 @@ try {
     if(name==='Wohnzimmer') await screenshot('02-raum-dreieck');
     await mark(.09,.79);
     if(name==='Wohnzimmer') await screenshot('03-raum-viereck');
-    await button('Umriss übernehmen').click();
+    await button('Weiter: Navigationsziel wählen').click();
     await mark(.25,.48);
     await button('Raum übernehmen').click();
     await button('Weiter').click();
@@ -84,12 +84,16 @@ try {
   await startMap('Erdgeschoss');
   await room('Wohnzimmer');
   await button('+ No-Go-Zone hinzufügen').click();
-  await page.getByLabel('Name für No-Go-Zone').fill('Teppich');
+  await page.getByLabel('Name für No-Go-Zone').fill('Treppe');
   await mark(.33,.31);
   await mark(.49,.31);
   await mark(.49,.44);
   await mark(.33,.44);
   await button('No-Go-Zone übernehmen').click();
+  await button('+ Teppich hinzufügen').click();
+  await page.getByLabel('Name für Teppich').fill('Teppich');
+  await mark(.35,.52);await mark(.48,.52);await mark(.48,.64);await mark(.35,.64);
+  await button('Teppich übernehmen').click();
   await button('Weiter').click();
   await button('+ Interessanter Ort hinzufügen').click();
   await page.getByLabel('Name für Interessanter Ort').fill('Lesesessel');
@@ -98,7 +102,8 @@ try {
   await button('Interessanter Ort übernehmen').click();
   await button('Weiter').click();
   await button('Karte speichern').click();
-  await page.getByText('Karte gespeichert.').waitFor();
+  await page.getByText(/Karte als neue Version gespeichert/).waitFor();
+  assert.ok(robot.store.mapLibrary().find(entry=>entry.map.floor==='Erdgeschoss').map.annotations.some(entry=>entry.kind==='carpet'));
   await button('Testnavigation').click();
   await mark(.17,.58);
   await mark(.83,.45);
@@ -146,7 +151,7 @@ try {
   await button('Bearbeiten').click();
   await page.getByRole('listitem').filter({hasText:'Wohnzimmer'}).getByRole('button',{name:'Bearbeiten'}).click();
   await page.getByLabel('Name für Raum').fill('Wohnbereich');
-  await button('Umriss übernehmen').click();
+  await button('Weiter: Navigationsziel wählen').click();
   await button('Raum übernehmen').click();
   await button('Karte speichern').click();
   await page.reload();
@@ -178,15 +183,16 @@ try {
   const keypad=page.getByRole('group',{name:'Drive controls'});
   const forward=keypad.getByRole('button',{name:'Forward'});
   const rightKey=keypad.getByRole('button',{name:'Right'});
-  const initialHeading=robot.pose.heading;
+  const initialHeading=robot.pose.heading,initialX=robot.pose.x;
   await page.keyboard.down('w');
   await forward.and(page.locator('[data-pressed=true]')).waitFor();
-  await waitUntil(()=>robot.state().lease&&robot.pose.heading<initialHeading);
+  await waitUntil(()=>robot.state().lease&&robot.pose.x>initialX);
+  assert.equal(robot.pose.heading,initialHeading);
   await page.keyboard.up('w');
   await waitUntil(()=>!robot.state().lease);
   await page.keyboard.down('ArrowRight');
   await rightKey.and(page.locator('[data-pressed=true]')).waitFor();
-  await waitUntil(()=>robot.state().lease);
+  await waitUntil(()=>robot.state().lease&&robot.pose.heading<initialHeading);
   await page.keyboard.up('ArrowRight');
   await waitUntil(()=>!robot.state().lease);
   await forward.hover();
@@ -195,6 +201,8 @@ try {
   await waitUntil(()=>robot.state().lease);
   await page.mouse.up();
   await waitUntil(()=>!robot.state().lease);
+  await open('Overview');
+  await page.getByRole('region',{name:'Karte und Navigation'}).locator('[data-robot="loaded"]').waitFor();
   await page.getByLabel('Message',{exact:true}).fill('battery status');
   await page.getByRole('button',{name:'Send',exact:true}).click();
   await page.getByText(/Simulated battery 78%/).waitFor();
@@ -209,7 +217,7 @@ try {
   const messages=page.getByRole('log');
   await page.getByLabel('Message',{exact:true}).fill('battery status '.repeat(180));
   await page.getByRole('button',{name:'Send',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelectorAll('.messages p').length===4);
+  await messages.getByText(/Simulated battery 78%/).nth(1).waitFor();
   assert.ok(await messages.evaluate(list=>list.scrollHeight>list.clientHeight&&
     Math.abs(list.scrollHeight-list.clientHeight-list.scrollTop)<2));
 

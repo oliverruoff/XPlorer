@@ -8,6 +8,47 @@ Node 24+, `npm ci`. Ohne ROS, Roboter oder Modellzugang:
 
 `software/sim/world.ts` speist den produktiven `driveRoute` mit 360 Strahlen, Radodometrie und virtueller Uhr. 10-ms-Integration, getrennte tatsächliche und geschätzte Position, Motorträgheit, Schlupf, Messrauschen und Strahlausfälle. Reproduzierbar über `simulate(szenario, seed, entscheidung)`. Der Replay zeigt die tatsächliche simulierte Pose und die Welt inklusive zunächst unbekannter Hindernisse; der Planer erhält nur Basiskarte und simulierte Messungen. Der Kollisionscheck nutzt einen konservativen Chassis-Kreis. Parameter sind Näherungen, nicht am Gerät kalibriert. Kein 3D-Physikmodell, keine Kamerasimulation, kein ROS-Timing und keine echte Modellentscheidung. Der Testagent antwortet nach 4,5 virtuellen Sekunden. Separater Loopback-Test mit echter Terminal-Extension und nachgebildeter HTTP-Gegenstelle.
 
+## Fahrvergleich auf der gespeicherten Karte
+
+Der Benchmark fährt alle gerichteten Raumpaare mit dem produktiven Regler ab. Das Labor bietet Raumziele mit abschließender Drehung oder reproduzierbare Kartenpunkte ohne vorgegebene Blickrichtung an. `clickTarget` wählt vor dem Start einen anderen, statisch planbaren Punkt im Zielraum; mehrere Versuche können denselben Punkt treffen. Es sind keine beliebigen Klicks auf Wände oder gesperrte Zellen.
+
+- `ideal`: unmittelbare Messwerte und Befehle, weiterhin mit Motorträgheit und Rauschen. Nur dieses Profil direkt mit dem alten Stand vergleichen.
+- `bridge` (Standard im Raum-Replay): Messwerte alle 100 ms, Motorbefehle im 35-ms-Takt auf dem 10-ms-Simulationsraster. Die letzten 250 ms nach dem Stoppbefehl zählen mit. `slow`: Messwerte alle 200 ms.
+- `rough`: wie `bridge`, aber mit 5 % fehlenden Einzelstrahlen statt 0,3 %, bis 16 statt 6 mm zusätzlicher Reichweite und asymmetrischem Schlupf. Kein Modell kompletter Sensorausfälle. Diese werden im Szenario `blind` getestet.
+
+Beispiel für einen vollständigen Vergleich ab Repository-Wurzel, mit eigenen Ausgabeverzeichnissen pro Lauf. Der alte Stand braucht nur das aktuelle Messskript; beim Vergleich keine neuen Profile im alten Simulator verwenden. Die Ausgaben enthalten private Kartendaten und gehören nicht ins Git. Ein Build leert `dist/`.
+
+```sh
+export WORKERS=5
+OUT=$(mktemp -d)
+mkdir -p "$OUT/base/scripts"
+git archive eb9a932 | tar -x -C "$OUT/base"
+ln -s "$PWD/node_modules" "$OUT/base/node_modules"
+cp scripts/benchmark.mjs "$OUT/base/scripts/"
+node "$OUT/base/scripts/benchmark.mjs" "$OUT/before" 42
+node scripts/benchmark.mjs "$OUT/rooms" 42,7,91
+TIMING=bridge node scripts/benchmark.mjs "$OUT/bridge" 42,7,91
+TIMING=bridge CLICKS=1 node scripts/benchmark.mjs "$OUT/points" 42,7,91
+TIMING=rough node scripts/benchmark.mjs "$OUT/stress" 137,2026
+node scripts/navigation-report.mjs "$OUT"
+echo "$OUT/report"
+```
+
+Optional nach den Seeds z. B. `01,10` für Büro → Flur und zurück. Die Ergebnisdatei enthält pro Fahrt den Stoppbefehl, Zeit, Ziel- und Winkelfehler, Kollision, Neuplanungen und Anfragen. `gapCm: null` bedeutet, dass im begrenzten Prüfumfeld kein Hindernis gemessen wurde. Rohdaten je Fahrt: Zeit in ms, tatsächliche x/y/Richtung, geschätzte x/y/Richtung, linke und rechte Motoranforderung. Der Bericht erzeugt PNGs, CSV und JSON aus diesen Daten. Erfolg erfordert keinen Fehler, keine Kollision, beide Motoranforderungen null, unter 10 cm Restabstand und bei Raumzielen unter 12° Richtungsfehler. Alle Zeiten sind virtuelle Fahrzeiten, keine Rechenzeitmessung. Der Testagent antwortet mit `retry`; das ersetzt weder eine reale Agentenentscheidung noch den Nachweis, dass jede Fahrt ohne Hilfe funktioniert.
+
+### Messstand mit den obigen Seeds
+
+Seed 42, direkt: 16/56 → 56/56 erreicht, 7 → 0 Kollisionen, 41 → 0 Agentenanfragen. Auf den 16 beiderseits erfolgreichen Strecken sank die Gesamtfahrzeit von 482,35 auf 352,75 s (−26,9 %). Alle 16 waren schneller. Abgebrochene Fahrten zählen nicht zum Zeitvergleich.
+
+| Profil | Erreicht | Agentenanfragen | Kollisionen |
+| --- | ---: | ---: | ---: |
+| Raumziele, direkt (inkl. Seed 42) | 168/168 | 1 | 0 |
+| Raumziele, Bridge | 168/168 | 0 | 0 |
+| Kartenpunkte, Bridge | 168/168 | 1 | 0 |
+| Stresstest | 110/112 | 17 | 0 |
+
+597 von 616 Fahrten schafften es ohne Rückfrage, 17 nach simuliertem Retry. Zwei Stopps bei Stress-Seed 2026: Küche → Büro (zu eng) und Küche → Abstellkammer (Position nicht bestätigt). Kleinster gemessener Abstand im Modell: 1,21 cm. Das ist keine garantierte Sicherheitsreserve am Gerät. Gleiche Karte und teils gleiche Seeds wie bei der Entwicklung, kein unabhängiger Nachweis für andere Wohnungen.
+
 ## Teppichversuche
 
 Im Szenariomenü stehen schräge Anfahrt, Wenden, Umweg, eine unüberwindbare Kante und ein **synthetischer** Teppich auf der Strecke Wohnzimmer → Esszimmer zur Wahl. „Ohne Teppichmarkierung vergleichen“ lässt die Physik unverändert und entfernt nur die Information für den Planer. Die violette Fläche bleibt zur Kontrolle sichtbar. `node --test tests/carpet.test.ts` prüft unter anderem fünf Rausch-Seeds. Eine Blockade zählt einen Übergang in Stillstand, nicht zwingend einen fehlgeschlagenen Fahrversuch.

@@ -1,3 +1,4 @@
+import {corridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
@@ -468,7 +469,10 @@ export class Robot extends EventEmitter {
   }
 
   private navigationPath(map:Revision,origin:Pose,exact:Pose|null,poi:Extract<Annotation,{kind:'poi'}>|null) {
-    if(!this.simulated&&exact&&segmentFree(map,origin,exact)) return [exact];
+    if(!this.simulated&&exact){
+      const preferred=corridor(map,origin,exact);
+      if(preferred)return preferred;
+    }
     const path=route(map,origin,p=>poi?Math.hypot(p.x-poi.center.x,p.y-poi.center.y)<=poi.radius:
       Math.hypot(p.x-exact!.x,p.y-exact!.y)<=map.grid.resolution*Math.SQRT1_2);
     if(!path) throw new Error('Kein erreichbarer Weg zum Ziel');

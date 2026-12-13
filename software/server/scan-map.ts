@@ -30,7 +30,7 @@ export function stationaryGrid(scan:ScanSample):Grid|null {
   return {width,height,resolution,origin:{x:minX*resolution,y:minY*resolution},cells};
 }
 
-export function scanMatcher(grid:Grid) {
+export function scanMatcher(grid:Grid,stationaryRecovery=false) {
   const {width,height,cells,resolution:step,origin}=grid;
   if(width*height>200_000) {
     const factor=Math.ceil(Math.sqrt(width*height/200_000));
@@ -40,7 +40,7 @@ export function scanMatcher(grid:Grid) {
       const index=Math.floor(Math.floor(i/width)/factor)*cols+Math.floor((i%width)/factor);
       coarse[index]=Math.max(coarse[index],cells[i]);
     }
-    return scanMatcher({width:cols,height:rows,origin,resolution:step*factor,cells:coarse});
+    return scanMatcher({width:cols,height:rows,origin,resolution:step*factor,cells:coarse},stationaryRecovery);
   }
   const weights=new Float32Array(cells.length);
   for(let i=0;i<cells.length;i++) {
@@ -57,7 +57,9 @@ export function scanMatcher(grid:Grid) {
   return (scan:ScanSample,estimate?:Pose):{pose:Pose;score:number}|null=>{
     const hits=returns(scan);
     if(hits.length<90) return null;
-    const points=hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
+    // Once stopped for recovery, use all beams, including the close sides of
+    // narrow openings. During normal navigation bound the work per scan.
+    const points=stationaryRecovery&&estimate?hits:hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
     const candidates:{pose:Pose;score:number}[]=[];
     const evaluate=(x:number,y:number,heading:number,offsets:{x:number;y:number}[])=>{
       let score=0;
@@ -87,7 +89,27 @@ export function scanMatcher(grid:Grid) {
           }
         }
       }
-      return best&&best.score>=.68?best:null;
+      // Avoid snapping every local correction to the centre of a 5 cm cell.
+      // Compare the continuous odometry estimate and refine the best grid pose.
+      if(!best)return null;
+      const predicted=evaluate(x,y,estimate.heading,rotated(estimate.heading));
+      const seed=best.pose;
+      const residual=(p:Pose)=>Math.hypot(p.x-estimate.x,p.y-estimate.y)+Math.abs(Math.atan2(Math.sin(p.heading-estimate.heading),Math.cos(p.heading-estimate.heading)));
+      // Long parallel walls often admit multiple almost equivalent positions.
+      // A 10 cm correction must improve the match by more than 8 points.
+      const prior=stationaryRecovery?.25:.8;
+      let quality=best.score-prior*residual(seed);
+      for(let angle=-2;angle<=2;angle++){
+        const heading=seed.heading+angle*Math.PI/360,offsets=rotated(heading);
+        for(let dx=-2;dx<=2;dx++)for(let dy=-2;dy<=2;dy++){
+          const u=(seed.x-origin.x)/step+dx*.25,v=(seed.y-origin.y)/step+dy*.25;
+          if(u<0||u>=width||v<0||v>=height||cells[Math.floor(v)*width+Math.floor(u)]!==0||Math.hypot(u-x,v-y)>radius)continue;
+          const candidate=evaluate(u,v,heading,offsets),score=candidate.score-prior*residual(candidate.pose);
+          if(score>quality){quality=score;best=candidate;}
+        }
+      }
+      if(predicted.score>=.68&&predicted.score>=quality-.012&&x>=0&&y>=0&&x<width&&y<height&&cells[Math.floor(y)*width+Math.floor(x)]===0)return predicted;
+      return best.score>=.68?best:null;
     }
     for(let angle=0;angle<36;angle++) {
       const heading=angle*Math.PI/18, offsets=rotated(heading);

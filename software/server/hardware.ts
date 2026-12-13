@@ -25,6 +25,15 @@ const wheelSample=z.object({
 });
 export type WheelSample=z.infer<typeof wheelSample>;
 
+// Check on both the navigation read and the independent motor refresh timer.
+export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now=Date.now()){
+  if(!wheels?.pose||wheels.observedAt>now||now-wheels.observedAt>250)return 'No fresh wheel odometry';
+  if(!wheels.pose.calibrated)return 'Wheel odometry is not calibrated';
+  if(!scan||scan.observedAt>now||now-scan.observedAt>300)return 'No fresh LiDAR measurement';
+  if(scan.yaw===null)return 'LiDAR-Ausrichtung fehlt';
+  return null;
+}
+
 const slamMap=z.object({
   session:z.uuid(),
   grid:z.object({
@@ -78,11 +87,14 @@ export function writeManualDrive(socketPath:string,left:number,right:number,done
   request.end(body);
 }
 
-export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean,mappingReady?:boolean)=>void) {
-  let pending=false;
+export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean,mappingReady?:boolean)=>void,navigating:()=>boolean=()=>false) {
+  let pending=false,last=-Infinity;
+  // ESP32 telemetry runs at 10 Hz. During motion sample often enough to
+  // catch each report, while retaining the idle 5 Hz rate and one request in flight.
   const timer=setInterval(()=>{
-    if(pending) return;
-    pending=true;
+    const now=performance.now();
+    if(pending||(!navigating()&&now-last<190)) return;
+    pending=true;last=now;
     const request=get({socketPath,path:'/state',timeout:450},response=>{
       let text='';
       response.setEncoding('utf8');
@@ -103,6 +115,6 @@ export function pollHardware(socketPath:string,update:(power:PowerSample|null,im
     request.on('timeout',()=>request.destroy());
     request.on('error',()=>update(null,null,null,null));
     request.on('close',()=>{pending=false;});
-  },200);
+  },50);
   return ()=>clearInterval(timer);
 }

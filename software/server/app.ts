@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {legacyDriveLimit,limitWheelDuty,mappingRequest,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
@@ -87,7 +87,7 @@ export async function createApp(options:Options) {
     }
     robot.updateScan(scan,moving||wasDriving);
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
-  }):()=>{};
+  },()=>robot.navigating):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
   const voiceSockets=new Set<string>();
@@ -125,11 +125,7 @@ export async function createApp(options:Options) {
             if(robot.job?.status==='paused') deadline+=await robot.waitForNavigation(signal);
             if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
             const scan=robot.liveScan;
-            const now=Date.now();
-            const problem=!driveReady?'No motor controller response':
-              wheels?.pose&&!wheels.pose.calibrated?'Wheel odometry is not calibrated':
-              !wheels?.pose||now-wheels.observedAt>450?'No fresh wheel odometry':
-              !scan||now-scan.observedAt>450?'No fresh LiDAR measurement':null;
+            const problem=!driveReady?'No motor controller response':navigationFault(wheels,scan);
             if(!problem&&scan&&wheels) return {scan,wheels};
             navigationDuty=[0,0];
             if(performance.now()>=deadline) throw new Error(problem??'Navigation telemetry unavailable');
@@ -775,8 +771,12 @@ export async function createApp(options:Options) {
     if(!options.rosSocket||options.simulated||drivePending) return;
     if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
+    // A recovered connection must not replay the last nonzero drive command.
+    if(robot.navigating&&(robot.job?.status!=='running'||!driveReady||closing||rosRestarting()||navigationFault(wheels,robot.liveScan))){
+      navigationDuty=[0,0];
+    }
     let [left,right]=robot.navigating
-      ?robot.job?.status==='running'&&driveReady&&!closing&&!rosRestarting()?navigationDuty:[0,0]
+      ?navigationDuty
       :[manualLease?.left??0,manualLease?.right??0];
     if(legacyDrive) {
       // Older bridges use different commands for encoder-balanced straight driving.

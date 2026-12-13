@@ -26,7 +26,23 @@ export function liveMap(base:Revision) {
         const id=cell(pose.x+d*dx,pose.y+d*dy);
         if(id>=0) free.add(id);
       }
-      const id=cell(pose.x+range*dx,pose.y+range*dy);
+      const x=pose.x+range*dx,y=pose.y+range*dy;
+      let id=cell(x,y);
+      // Sub-cell registration jitter at grazing incidence can duplicate a
+      // learned wall. Associate returns only within the smaller of half a
+      // cell and 25 mm, never with a cleared wall. Safety uses the raw scan.
+      if(id>=0&&base.grid.cells[id]===0){
+        const col=id%width,row=Math.floor(id/width);
+        let best=Math.min(.025,resolution*.5)**2;
+        for(let v=Math.max(0,row-1);v<=Math.min(height-1,row+1);v++)for(let u=Math.max(0,col-1);u<=Math.min(width-1,col+1);u++){
+          const wall=v*width+u;
+          if(base.grid.cells[wall]!==100||cells[wall]!==100)continue;
+          const sx=Math.max(0,Math.abs(origin.x+(u+.5)*resolution-x)-resolution/2);
+          const sy=Math.max(0,Math.abs(origin.y+(v+.5)*resolution-y)-resolution/2);
+          const d=sx*sx+sy*sy;
+          if(d<best){best=d;id=wall;}
+        }
+      }
       if(id>=0) hits.add(id);
     }
     let changed=false;

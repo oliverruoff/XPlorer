@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {corridor} from '../software/server/corridor.ts';
+import {localSpace} from '../software/server/steering.ts';
+import {segmentFree} from '../software/server/planning.ts';
+import {navigationFault} from '../software/server/hardware.ts';
+import {liveMap} from '../software/server/live-map.ts';
+import type {Revision} from '../software/server/schema.ts';
+import {clickTarget,simulate} from '../software/sim/world.ts';
+
+const start={x:.425,y:1.025,heading:0},goal={...start,x:2.575};
+function fixture():Revision{
+  const width=60,height=40;
+  return {floor:'test',id:'1',annotations:[],grid:{origin:{x:0,y:0},width,height,resolution:.05,cells:Array(width*height).fill(0)}};
+}
+
+test('straight corridor keeps exact goal and a blocked map is not crossed',()=>{
+  const map=fixture();
+  assert.deepEqual(corridor(map,start,goal),[goal]);
+  for(let j=0;j<40;j++)map.grid.cells[j*60+30]=-1;
+  assert.equal(corridor(map,start,goal),undefined);
+  assert.equal(corridor(map,start,{...goal,x:-1}),undefined);
+  assert.equal(corridor(map,start,{...goal,x:4}),undefined);
+});
+test('choose a wider passage, never cross the keep-out strip, allow narrow fallback',()=>{
+  const map=fixture();
+  for(let j=0;j<40;j++)if(j<13||j>=21&&j<24||j>=38)map.grid.cells[60*j+30]=100;
+  const path=corridor(map,start,goal)!;
+  assert.deepEqual(path.at(-1),goal);
+  assert.ok(path.some(p=>p.y>1.4));
+  map.annotations.push({kind:'keep-out',name:'Treppe',vertices:[{x:1.45,y:1.2},{x:1.6,y:1.2},{x:1.6,y:2},{x:1.45,y:2}]});
+  const narrow=corridor(map,start,goal)!;
+  assert.deepEqual(narrow.at(-1),goal);
+  assert.ok(narrow.every((p,i)=>segmentFree(map,i?narrow[i-1]:start,p)));
+  assert.ok(narrow.some(p=>p.y<.92));
+});
+test('sub-cell jitter does not grow a learned wall, a nearer obstacle still blocks immediately',()=>{
+  const map=fixture();map.grid.cells[60*20+30]=100;
+  const local=liveMap(map);
+  const scan=(x:number,t:number)=>({ranges:Array.from({length:360},(_,i)=>i===180?x-start.x:null),observedAt:t,yaw:0});
+  local.update(scan(1.492,1),start);
+  assert.equal(local.map.grid.cells[60*20+29],0);
+  local.update(scan(1.459,2),start);
+  assert.equal(local.map.grid.cells[60*20+29],100);
+  assert.equal(map.grid.cells[60*20+29],0);
+});
+test('swept footprint rejects a pivot into a wall while allowing a stop',()=>{
+  const map=fixture();map.grid.cells[16*60+8]=100;
+  const local=localSpace(map,start);
+  assert.equal(local.clear(0,0),true);
+  assert.equal(local.clear(-132,132),false);
+  assert.equal(local.clear(132,-132),true);
+});
+test('motor refresh rejects stale, future, uncalibrated or misaligned samples',()=>{
+  const wheels={left:0,right:0,observedAt:1000,pose:{x:0,y:0,yaw:0,segment:'s',track:.187,calibrated:true}};
+  const scan={yaw:0,ranges:Array(360).fill(2),observedAt:1000};
+  assert.equal(navigationFault(wheels,scan,1250),null);
+  assert.match(navigationFault(wheels,scan,1251)!,/odometry/);
+  assert.match(navigationFault({...wheels,observedAt:1300},scan,1301)!,/LiDAR/);
+  assert.match(navigationFault(wheels,scan,999)!,/odometry/);
+  assert.match(navigationFault({...wheels,pose:{...wheels.pose,calibrated:false}},scan,1000)!,/calibrated/);
+  assert.match(navigationFault(wheels,{...scan,yaw:null},1000)!,/LiDAR/);
+});
+test('100 ms feedback: Bürotür and terminal pivot with motor lag',async()=>{
+  const r=await simulate('home',42,'retry',0,1,true,'bridge');
+  assert.equal(r.error,'');assert.ok(r.stopped&&!r.collision&&r.minGap>0&&r.miss<.1);
+  const yaw=r.frames.at(-1)!.pose.heading-r.goal.heading;
+  assert.ok(Math.abs(Math.atan2(Math.sin(yaw),Math.cos(yaw)))<Math.PI/15);
+  assert.ok(r.elapsed<35000);
+});
+test('click target without prescribed final yaw remains reachable near a wall',async()=>{
+  const r=await simulate('home',42,'retry',3,7,true,'bridge',clickTarget(3,7,42));
+  assert.equal(r.error,'');assert.ok(r.stopped&&!r.collision&&r.miss<.1);
+});
