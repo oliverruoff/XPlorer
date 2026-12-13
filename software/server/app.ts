@@ -8,6 +8,7 @@ import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {Skills} from './skills.ts';
+import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
@@ -376,7 +377,7 @@ export async function createApp(options:Options) {
     }
     const path=req.routeOptions.url;
     const piConversation=options.provider==='pi'&&(path==='/api/chat'||path==='/api/logs/voice');
-    if(options.openDashboard&&(path.startsWith('/api/skills')||piConversation)&&!canReadVoice(req)) {
+    if(options.openDashboard&&(path.startsWith('/api/skills')||path==='/api/cron'||piConversation)&&!canReadVoice(req)) {
       return reply.code(403).send({error:'Use a trusted Pi terminal client.'});
     }
     if(options.openDashboard||(path==='/api/login'&&req.method==='POST')) return;
@@ -614,6 +615,27 @@ export async function createApp(options:Options) {
     const job=robot.jobs.get(z.object({id:z.uuid()}).parse(req.params).id);
     return job??reply.code(404).send({error:'Unknown job'});
   });
+  const cron=new Cron(robot.store);
+  const routines=()=>({jobs:cron.list(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone,provider:options.provider,active:cron.active});
+  app.get('/api/cron',(_,reply)=>reply.header('Cache-Control','no-store').send(routines()));
+  app.post('/api/cron',(req,reply)=>{
+    try{cron.update(req.body);return routines();}
+    catch(e){return reply.code(400).send({error:e instanceof z.ZodError?'Invalid schedule or prompt':String(e)});}
+  });
+  const scheduler=setInterval(()=>{
+    if(closing)return;
+    const busy=Boolean(pendingText||pendingVoice||manualLease||mappingBusy||robot.setupFloor||robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused'||robot.state().lease);
+    void cron.tick(Date.now(),busy,prompt=>{
+      const task=chatQueue.then(async()=>{
+        if(closing||options.provider==='off')throw Error('Chat unavailable');
+        await chat('[Scheduled robot task. Execute only this request. Wait for navigation to succeed before continuing. Stop on failure.]\n'+prompt,
+          (type,data)=>{if(!closing&&type.startsWith('chat-'))broadcast(type,data,true);});
+      });
+      chatQueue=task.catch(()=>{});
+      return task;
+    },()=>closing).catch(err=>app.log.error({err},'Cron failed'));
+  },5000);
+  app.addHook('preClose',async()=>{clearInterval(scheduler);});
   const skills=new Skills(options.directory);
   app.post('/api/skills/home-assistant/test',async(_,reply)=>{
     const result=await skills.invoke({action:'run',name:'home-assistant',args:['health']});

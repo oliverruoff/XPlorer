@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import type {CompanionSettings,Mode} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
+import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
 import {defaultCompanion} from '../server/schema.ts';
 import '@fontsource-variable/roboto/wght.css';
@@ -503,6 +504,7 @@ function App() {
           <button>Save settings</button>
         </form>
       </section>
+      <CronSettings api={api}/>
       <SkillSettings api={api}/>
       <section className="workspace"><h2>Voice</h2>
         <label className="setting-row"><span>Local speech model</span>
