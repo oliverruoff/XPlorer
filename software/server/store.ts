@@ -35,15 +35,29 @@ export class Store {
   }
 
   floors() { return this.db.prepare('SELECT * FROM floor ORDER BY name').all() as {name:string;active:string|null}[]; }
-  revisions(floor:string) { return this.db.prepare('SELECT r.id, r.created, d.added, d.cleared FROM revision r LEFT JOIN lidar_draft d ON d.id=r.id WHERE r.floor=? ORDER BY r.created DESC, r.rowid DESC').all(floor); }
+  revisions(floor:string) { return this.db.prepare(`SELECT r.id, r.created, d.added, d.cleared, json_extract(s.value,'$.status') AS review FROM revision r LEFT JOIN lidar_draft d ON d.id=r.id LEFT JOIN setting s ON s.name='review:'||r.id WHERE r.floor=? ORDER BY r.created DESC, r.rowid DESC`).all(floor); }
+  pendingDraft(base:string){
+    const row=this.db.prepare(`SELECT d.id FROM lidar_draft d LEFT JOIN setting s ON s.name='review:'||d.id WHERE d.base=? AND (s.value IS NULL OR json_extract(s.value,'$.status')='Zweitprüfung') LIMIT 1`).get(base);
+    return row?.id as string|undefined;
+  }
   deleteRevision(floor:string,id:string){
     const row=this.floors().find(f=>f.name===floor);
     if(!row||row.active===id||this.revisions(floor).length<=1||this.revision(id).floor!==floor)throw Error('Aktive, letzte oder fremde Version kann nicht gelöscht werden.');
     this.db.prepare('DELETE FROM revision WHERE id=? AND floor=?').run(id,floor);
+    this.db.prepare('DELETE FROM setting WHERE name IN (?,?)').run('review:'+id,'learned:'+id);
     unlinkSync(join(this.directory,'maps',id+'.json'));
   }
   lidarDraft(id:string,added:number[],cleared:number[]){
-    if(!this.floors().some(f=>f.active===id)||this.db.prepare('SELECT 1 FROM lidar_draft WHERE base=?').get(id))return;
+    if(!this.floors().some(f=>f.active===id)||this.pendingDraft(id))return;
+    // Do not repeatedly submit rejected or manually rolled-back observations.
+    const previous=this.db.prepare(`SELECT s.value FROM lidar_draft d JOIN setting s ON s.name='review:'||d.id WHERE d.base=? LIMIT 8`).all(id);
+    if(previous.length>=8)return;
+    const plus=new Set(added),minus=new Set(cleared);
+    for(const row of previous){
+      const old=JSON.parse(String(row.value)) as {added:number[];cleared:number[]};
+      const overlap=old.added.filter(i=>plus.has(i)).length+old.cleared.filter(i=>minus.has(i)).length;
+      if(overlap>=.7*Math.max(added.length+cleared.length,old.added.length+old.cleared.length))return;
+    }
     const base=this.revision(id);
     for(const i of added)if(base.grid.cells[i]===0)base.grid.cells[i]=100;
     for(const i of cleared)if(base.grid.cells[i]===100)base.grid.cells[i]=0;

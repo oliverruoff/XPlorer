@@ -64,7 +64,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [start,setStart]=useState<MapPoint|null>(null);
   const [goal,setGoal]=useState<MapPoint|null>(null);
   const [path,setPath]=useState<MapPoint[]|null>(null);
-  const [revisions,setRevisions]=useState<{id:string;created:number;added:number|null;cleared:number|null}[]|null>(null);
+  const [revisions,setRevisions]=useState<{id:string;created:number;added:number|null;cleared:number|null;review:string|null}[]|null>(null);
   const [error,setError]=useState('');
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
@@ -457,7 +457,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             <div className="map-actions">
               {revisions&&<select aria-label="Kartenversion" value={map.id} disabled={busy} onChange={event=>{
                 const id=event.target.value;void run(async()=>{setSelected(await api('revision/'+id));resetRoute();setStatus('');});
-              }}>{revisions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString('de-DE')} · {item.id.slice(0,6)}{item.added!=null?` · LiDAR +${item.added} −${item.cleared}`:''}{item.id===active?' · Aktiv':''}</option>)}</select>}
+              }}>{revisions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString('de-DE')} · {item.id.slice(0,6)}{item.added!=null?` · LiDAR +${item.added} −${item.cleared}`:''}{item.review?' · '+item.review:''}{item.id===active?' · Aktiv':''}</option>)}</select>}
               <button disabled={busy||map.id===active} onClick={()=>void run(async()=>{
                 onState(await api<State>('map/activate',{floor:map.floor,id:map.id}));await load();setStatus('Kartenversion aktiviert.');
               })}>Version aktivieren</button>

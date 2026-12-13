@@ -7,6 +7,7 @@ import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,t
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
 import {changes} from './changes.ts';
+import {confirmed,reviewPatch,type Review} from './map-review.ts';
 import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
@@ -63,7 +64,9 @@ export class Robot extends EventEmitter {
   private navigationLive:ReturnType<typeof liveMap>|null=null;
   private navigationLivePose:Pose|null=null;
   private observations:ReturnType<typeof changes>|null=null;
-  private proposed=false;
+  reviewMap?: (patch:string)=>Promise<boolean>;
+  private reviewing=false;
+  private nextReview=0;
   motionNear(pose:Pose){return this.observations?.movingNearby(pose.x,pose.y)??false;}
   observeRoute(hits:Set<number>,free:Set<number>,now:number){
     this.observations?.observe(hits,free,now,false);
@@ -72,15 +75,52 @@ export class Robot extends EventEmitter {
     if(!this.pose||!this.liveScan||this.mode==='setup'||this.navigationLive?.map.id!==this.revision)return null;
     return this.observations?.overlay(now)??null;
   }
-  proposeChanges(){
-    if(this.proposed||this.work||this.lease||this.simulated)return;
+  async proposeChanges(blocked:()=>boolean){
+    const now=Date.now();
+    const idle=()=>!blocked()&&!this.work&&!this.lease&&!this.navigating&&this.mode==='remote'&&!this.setupFloor;
+    if(this.reviewing||now<this.nextReview||this.simulated||!idle()||!this.pose)return;
     const layer=this.overlay();
-    if(!layer)return;
+    if(!layer||layer.moving.length)return;
     const {stable,cleared,revision}=layer;
     if(stable.length+cleared.length<3)return;
-    const draft=this.store.lidarDraft(revision,stable,cleared);
-    this.proposed=true;
-    if(draft)this.mapUpdates++;
+    this.nextReview=now+30000;
+    const pending=this.store.pendingDraft(revision);
+    const learned=this.store.setting<number[]>('learned:'+revision,[]);
+    if(!pending){
+      const base=this.store.revision(revision);
+      // Do not turn a closed passage into a lasting map change. Structural
+      // removals can still be proposed for manual review, never auto-applied.
+      if(stable.length>=3&&!reviewPatch(base,stable,[],learned,this.pose))return;
+      const draft=this.store.lidarDraft(revision,stable,cleared);
+      if(!draft)return;
+      const status=cleared.every(i=>learned.includes(i))?'Zweitprüfung':'Nur manuell';
+      this.store.set('review:'+draft.id,{id:draft.id,first:now,x:this.pose.x,y:this.pose.y,added:stable,cleared,status});
+      this.mapUpdates++;return;
+    }
+    const key='review:'+pending;
+    const review=this.store.setting<Review|null>(key,null);
+    if(!review||!this.reviewMap)return;
+    if(now-review.first>7*86400000){this.store.set(key,{...review,status:'Abgelaufen'});this.mapUpdates++;return;}
+    if(!confirmed(review,this.pose,stable,cleared,now))return;
+    const base=this.store.revision(revision);
+    const patch=reviewPatch(base,review.added,review.cleared,learned,this.pose);
+    if(!patch)return;
+    this.reviewing=true;
+    const tracker=this.observations;
+    try{
+      this.nextReview=now+15*60000;
+      const accepted=await this.reviewMap(patch);
+      if(!idle()||this.observations!==tracker||!this.pose||this.revision!==revision||
+        this.store.pendingDraft(revision)!==pending||!this.store.floors().some(f=>f.active===revision))return;
+      const current=this.overlay();
+      if(!current||current.moving.length||!confirmed(review,this.pose,current.stable,current.cleared,Date.now()))return;
+      if(!accepted){this.store.set(key,{...review,status:'Agent: nicht übernommen'});this.mapUpdates++;return;}
+      if(!reviewPatch(base,review.added,review.cleared,learned,this.pose))return;
+      this.store.set('learned:'+pending,[...learned.filter(i=>!review.cleared.includes(i)),...review.added]);
+      this.store.set(key,{...review,status:'Agent: übernommen'});
+      this.store.activate(base.floor,pending);
+      this.select(base.floor);this.emit('change');
+    }finally{this.reviewing=false;}
   }
   private lastMatch=0;
   private lastMotion=0;
@@ -145,7 +185,7 @@ export class Robot extends EventEmitter {
     }
     if(!this.navigationLive){
       const tracker=this.observations=changes(base);
-      this.proposed=false;
+      this.nextReview=0;
       this.navigationLive=liveMap(base,(hits,free,now)=>tracker.observe(hits,free,now,!this.navigating));
     }
     if(pose&&this.liveScan) {

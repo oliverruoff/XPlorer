@@ -14,7 +14,7 @@ export function inside(p:Point,vertices:Point[]) {
   return matches;
 }
 
-function navigationGrid(map:Revision,extra=0) {
+export function navigationGrid(map:Revision,extra=0) {
   const {width,height,resolution,origin,cells}=map.grid;
   const cell=({x,y}:Point)=>{
     const col=Math.floor((x-origin.x)/resolution),row=Math.floor((y-origin.y)/resolution);

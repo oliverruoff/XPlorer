@@ -78,6 +78,18 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   const {session}=await createAgentSession({cwd,agentDir,resourceLoader,customTools,tools:customTools.map(tool=>tool.name),
     sessionManager:SessionManager.inMemory(),settingsManager:SettingsManager.inMemory()});
   supportsVision=()=>session.model?.input.includes('image')===true;
+  // Isolated, tool-free review. Never feed an unattended map decision into
+  // the conversational session or grant the classifier movement tools.
+  robot.reviewMap=async patch=>{
+    const model=session.model;
+    if(!model)throw Error('No map review model');
+    const reply=await session.modelRuntime.completeSimple(model,{
+      systemPrompt:'Review a local robot occupancy map. Changes were observed for at least 60 seconds from two viewpoints at least 30 minutes apart. Return exactly ACCEPT only if the pattern clearly suggests a durable furniture change or removal. Return KEEP for doors (open or closed), passages, gates, thresholds, people, pets, transient clutter, wall drift, ambiguous shapes or any uncertainty. Never sacrifice access to an area.',
+      messages:[{role:'user',content:patch,timestamp:Date.now()}]
+    },{signal:AbortSignal.timeout(30000)});
+    if(reply.stopReason!=='stop')throw Error('Map review incomplete');
+    return reply.content.filter(c=>c.type==='text').map(c=>c.text).join('').trim()==='ACCEPT';
+  };
   let failed=false;
   let notify=emit;
   let interrupted=false;

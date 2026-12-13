@@ -915,7 +915,8 @@ export async function createApp(options:Options) {
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{
     robot.companionTick();media.expire();
-    if(!closing&&!manualLease&&!mappingBusy)try{robot.proposeChanges();}catch(err){app.log.error({err},'LiDAR draft failed');}
+    void robot.proposeChanges(()=>closing||!!manualLease||mappingBusy||rosRestarting()||!!pendingText||!!pendingVoice||!!cron.active)
+      .catch(err=>app.log.error({err},'LiDAR review failed'));
   },1000);
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
   app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
