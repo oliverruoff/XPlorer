@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {transcribeCommand} from '../software/server/voice.ts';
+import {probeTranscription,transcribeCommand} from '../software/server/voice.ts';
+
+test('online probe requires the expected phrase, never a fallback',async context=>{
+  let response=Response.json({text:'Der Himmel ist blau.'});
+  context.mock.method(globalThis,'fetch',async()=>response);
+  const check=(lang:'de'|'en')=>probeTranscription(lang,'whisper-1','fixture',new AbortController().signal);
+  assert.equal(await check('de'),null);
+  response=Response.json({text:'The sky is blue.'});
+  assert.equal(await check('en'),null);
+  response=Response.json({text:'Something else'});
+  assert.match(await check('en')??'',/misheard/);
+  response=new Response(null,{status:401});
+  assert.equal(await check('de'),'API key rejected');
+});
 
 test('cloud transcription sends bounded WAV and preserves the local result on failure',async context=>{
   const original=process.env.XPLORER_TRANSCRIPTION_API_KEY;

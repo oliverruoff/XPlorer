@@ -35,7 +35,7 @@ export type TranscriptionLanguage=z.infer<typeof transcriptionLanguages>;
 export const defaultTranscriptionModel:TranscriptionModel='gpt-transcribe';
 
 export async function transcribeCommand({text,pcm}:Transcript,language:VoiceLanguage|undefined,signal:AbortSignal,
-  {key,model}:{key?:string;model:TranscriptionModel}={key:transcriptionKey(),model:defaultTranscriptionModel}) {
+  {key,model,onError}:{key?:string;model:TranscriptionModel;onError?:(reason:string)=>void}={key:transcriptionKey(),model:defaultTranscriptionModel}) {
   if(!pcm||!key||signal.aborted) return {text,source:'local' as const};
   const samples=Buffer.from(pcm,'base64');
   if(samples.length<1600||samples.length>256_000||samples.length%2) return {text,source:'local' as const};
@@ -50,15 +50,28 @@ export async function transcribeCommand({text,pcm}:Transcript,language:VoiceLang
       signal:AbortSignal.any([signal,AbortSignal.timeout(6000)])
     });
     if(!response.ok) {
+      onError?.(response.status===401?'API key rejected':response.status===429?'Rate limit or quota exceeded':`OpenAI error (HTTP ${response.status})`);
       await response.body?.cancel();
       return {text,source:'fallback' as const};
     }
     const result=z.object({text:z.string().trim().min(1).max(4000)}).safeParse(await response.json());
     if(result.success&&!signal.aborted) return {text:result.data.text,source:'openai' as const};
-  } catch {
-    // The local recognizer already processed this exact recording.
+    onError?.('No usable transcript');
+  } catch(error) {
+    onError?.(error instanceof Error&&error.name==='TimeoutError'?'Timed out after 6 seconds':'Could not reach OpenAI');
   }
   return {text,source:'fallback' as const};
+}
+
+export async function probeTranscription(language:VoiceLanguage|undefined,model:TranscriptionModel,key:string,signal:AbortSignal) {
+  // Synthetic eSpeak clips, 16 kHz mono signed PCM. Never use a user's recording.
+  const {readFileSync}=await import('node:fs');
+  const pcm=readFileSync(new URL(`./probe-${language??'en'}.pcm`,import.meta.url)).toString('base64');
+  let error='No online transcript';
+  const result=await transcribeCommand({type:'transcript',text:'',pcm},language,signal,{key,model,onError:reason=>{error=reason;}});
+  if(result.source!=='openai') return error;
+  const words=result.text.toLowerCase().replace(/[^a-z]+/g,' ').trim();
+  return words===(language==='de'?'der himmel ist blau':'the sky is blue')?null:'OpenAI responded but misheard the test phrase';
 }
 
 function hasSpeechEnergy(samples:Buffer) {

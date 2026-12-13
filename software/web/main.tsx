@@ -106,6 +106,7 @@ function App() {
   const [chatThinking,setChatThinking]=useState(false);
   const [voice,setVoice]=useState<VoiceSettings|null>(null);
   const [voicePending,setVoicePending]=useState(false);
+  const [testingCloud,setTestingCloud]=useState(false);
   const [view,setView]=useState(()=>dashboardView(window.location.pathname));
   const [mobileChat,setMobileChat]=useState(false);
   const overviewIsCompact=useSyncExternalStore(watchCompactOverview,()=>compactOverview.matches);
@@ -534,11 +535,24 @@ function App() {
           </select>
         </label>
         <p id="transcription-help" className="muted">
-          {voice?.cloudAvailable
-            ?'OpenAI receives the recorded command after the wake word. Wake-word detection stays local.'
-            :'Add an OpenAI API key below to enable cloud transcription on the robot. Local transcription works offline.'}
-          {voice?.lastEvent?.source==='fallback'&&' The last command used local fallback.'}
+          Wake words always stay local. {voice?.transcriptionMode==='openai'&&voice.cloudAvailable
+            ?`Commands: OpenAI (${voice.cloudModel}) with local fallback.`
+            :'Commands: local. OpenAI is not active.'}
+          {voice?.lastEvent?.source&&<><br/>Last command: {{local:'Local',openai:'OpenAI',fallback:'Local fallback'}[voice.lastEvent.source]} · {new Date(voice.lastEvent.at).toLocaleTimeString()}</>}
         </p>
+        {voice?.transcriptionMode==='openai'&&voice.cloudAvailable&&<div>
+          <button type="button" disabled={voicePending||testingCloud} onClick={()=>{
+            setTestingCloud(true);
+            void run(async()=>{
+              try {setVoice(await api<VoiceSettings>('voice/openai/test',{}));}
+              finally {setTestingCloud(false);}
+            });
+          }}>{testingCloud?'Testing…':'Test OpenAI'}</button>
+          <p className="muted">Uses saved settings and a short synthetic clip. No microphone or robot actions. API charges may apply.</p>
+          <p role="status">{testingCloud?'Checking transcription…':voice.cloudTest
+            ?<><strong>{voice.cloudTest.error?`Test failed: ${voice.cloudTest.error}`:'Test passed: phrase recognized'}</strong> · {new Date(voice.cloudTest.at).toLocaleString()}</>
+            :'Not tested yet.'}</p>
+        </div>}
         {voice&&<form className="openai-settings" onSubmit={event=>{
           event.preventDefault();
           const form=event.currentTarget;

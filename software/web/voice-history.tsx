@@ -3,6 +3,7 @@ import type {VoiceTurn} from '../server/voice-log.ts';
 import type {TranscriptionLanguage,TranscriptionMode,TranscriptionModel,VoiceLanguage} from '../server/voice.ts';
 
 export type VoiceStatus={
+  cloudTest?:{at:number;error:string|null}|null;
   enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing';
   language:VoiceLanguage;languages:VoiceLanguage[];
   transcriptionMode:TranscriptionMode;cloudAvailable:boolean;

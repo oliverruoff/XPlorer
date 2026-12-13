@@ -8,7 +8,7 @@ import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
+import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
@@ -282,7 +282,11 @@ export async function createApp(options:Options) {
   const wakeWordsKey=(language:VoiceLanguage)=>language==='en'?'wakeWords':'wakeWordsDe';
   const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
     [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
-  const voiceState=()=>({enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
+  let probe:AbortController|null=null, nextProbe=0;
+  let cloudTest:{at:number;error:string|null}|null=null;
+  const resetProbe=()=>{probe?.abort();cloudTest=null;};
+  const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
+  const voiceState=()=>({cloudTest,enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
     cloudModel:cloudConfig.model,cloudLanguage:cloudConfig.language,
@@ -324,8 +328,7 @@ export async function createApp(options:Options) {
         voicePhase='transcribing';
         publishVoiceState();
         try {
-          const cloudLanguage=cloudConfig.language;
-          ({text,source}=await transcribeCommand(result,cloudLanguage==='match'?language:cloudLanguage==='auto'?undefined:cloudLanguage,
+          ({text,source}=await transcribeCommand(result,commandLanguage(),
             request.signal,{key:cloudKey(),model:cloudConfig.model}));
         } finally {cloudRequest=null;}
         if(closing||!listening()||language!==voiceLanguage()) return;
@@ -645,9 +648,24 @@ export async function createApp(options:Options) {
   app.post('/api/voice/transcription',req=>{
     const {mode}=z.object({mode:transcriptionModes}).parse(req.body);
     if(mode==='openai'&&!cloudAvailable()) throw new Error('OpenAI transcription is not configured on the robot');
+    resetProbe();
     robot.store.set('transcriptionMode',mode);
     if(mode==='local') cloudRequest?.abort();
     publishVoiceState();
+    return voiceState();
+  });
+  app.post('/api/voice/openai/test',async (_,reply)=>{
+    const key=cloudKey();
+    if(!key||!cloudAvailable()||transcriptionMode()!=='openai') return reply.code(409).send({error:'Enable OpenAI first.'});
+    if(probe||Date.now()<nextProbe) return reply.code(429).send({error:'Wait a few seconds before testing again.'});
+    nextProbe=Date.now()+5000;
+    const request=probe=new AbortController();
+    cloudTest=null;
+    publishVoiceState();
+    try {
+      const error=await probeTranscription(commandLanguage(),cloudConfig.model,key,request.signal);
+      if(!request.signal.aborted) cloudTest={at:Date.now(),error};
+    } finally {probe=null;publishVoiceState();}
     return voiceState();
   });
   app.post('/api/voice/openai',(req,reply)=>{
@@ -660,6 +678,7 @@ export async function createApp(options:Options) {
       writeFileSync(tempPath,JSON.stringify(next),{flag:'wx',mode:0o600,flush:true});
       renameSync(tempPath,configPath);
     } finally {rmSync(tempPath,{force:true});}
+    resetProbe();
     cloudConfig=next;
     if(!cloudKey()&&transcriptionMode()==='openai') robot.store.set('transcriptionMode','local');
     cloudRequest?.abort();
@@ -672,6 +691,7 @@ export async function createApp(options:Options) {
     await updateVoice(async()=>{
       if(language===voiceLanguage()) return;
       if(!robot.simulated) await checkWakeWord('',language);
+      resetProbe();
       robot.store.set('voiceLanguage',language);
       cloudRequest?.abort();
       robot.store.set('wakeCandidate',null);
