@@ -6,7 +6,9 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import type {Pose,Revision} from '../server/schema.ts';
 
 type Point={x:number;y:number};
-type Props={light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+import type {Overlay} from '../server/changes.ts';
+import {keys,layers} from './live-overlay.tsx';
+type Props={overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean){
@@ -91,7 +93,21 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
     if(initial){initial=false;view(!overview&&!!pose);}else render();
   });resize.observe(host);
-  return {view,update(p:Pose|null,route:Point[]=[],trail:Point[]=[]){
+  const markers=new T.Group();scene.add(markers);
+  let lastLayer='';
+  return {view,show(layer?:Overlay|null){
+    const signature=JSON.stringify(layer??null);
+    if(signature===lastLayer)return;
+    lastLayer=signature;markers.traverse(release);markers.clear();
+    if(layer)for(const key of keys){
+      const ids=layer[key];if(!ids.length)continue;
+      const mesh=new T.InstancedMesh(new T.BoxGeometry(r,.16,r),new T.MeshBasicMaterial({color:layers[key][0],depthTest:false,depthWrite:false}),ids.length);
+      mesh.renderOrder=10;
+      ids.forEach((i,n)=>mesh.setMatrixAt(n,new T.Matrix4().makeTranslation(origin.x+(i%width+.5)*r,.09,-origin.y-(Math.floor(i/width)+.5)*r)));
+      markers.add(mesh);
+    }
+    render();
+  },update(p:Pose|null,route:Point[]=[],trail:Point[]=[]){
     const key=JSON.stringify([p,route,trail]);if(key===previous)return;previous=key;
     pose=p;bot.visible=!!p;
     if(p){bot.position.copy(world(p));bot.rotation.y=p.heading;}
@@ -112,7 +128,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overview=false,light=false}:Props){
+export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -121,6 +137,7 @@ export default function Map3D({map,pose,route,trail,overview=false,light=false}:
     const current=create(host.current!,map,renderer,overview,light);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
   },[map,overview,light]);
+  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
   useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light]);
   return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>

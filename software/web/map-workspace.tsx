@@ -5,6 +5,7 @@ import {inside} from '../server/planning.ts';
 import {corridor} from '../server/corridor.ts';
 import {carpetPlan} from '../server/carpet.ts';
 import type {Robot} from '../server/robot.ts';
+import {LiveKey,useOverlay} from './live-overlay.tsx';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
@@ -63,7 +64,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [start,setStart]=useState<MapPoint|null>(null);
   const [goal,setGoal]=useState<MapPoint|null>(null);
   const [path,setPath]=useState<MapPoint[]|null>(null);
-  const [revisions,setRevisions]=useState<{id:string;created:number}[]|null>(null);
+  const [revisions,setRevisions]=useState<{id:string;created:number;added:number|null;cleared:number|null}[]|null>(null);
   const [error,setError]=useState('');
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
@@ -79,6 +80,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const step=editor?.step??0;
   const stageKind=step>=1&&step<=3?stageKinds[step-1]:null;
   const robot=map?.id===state.revision?state.pose:null;
+  const overlay=useOverlay(api,visible&&connected&&robot&&!editor?map?.id:undefined);
   const entries=editor?.entries??map?.annotations??[];
 
   async function run(action:()=>Promise<void>) {
@@ -101,6 +103,12 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   useEffect(()=>{
     if(visible&&!loaded) void run(load);
   },[visible,loaded]);
+  useEffect(()=>{
+    if(!visible||!map||!revisions)return;
+    let live=true;
+    void api<NonNullable<typeof revisions>>('revisions?floor='+encodeURIComponent(map.floor)).then(rows=>{if(live)setRevisions(rows);}).catch(()=>{});
+    return ()=>{live=false;};
+  },[visible,state.mapUpdates,map?.floor]);
 
   useEffect(()=>{
     setGrid(null);
@@ -408,9 +416,10 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </div>}
           {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
             <summary>3D-Vorschau der gespeicherten Karte</summary>
-            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={display??map} pose={robot}/></Suspense>
+            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map} pose={robot}/></Suspense>
           </details>}
-          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas grid={editor?.grid??map.grid} theme={theme} annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
+          {overlay&&<LiveKey/>}
+          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas overlay={overlay} grid={editor?.grid??map.grid} theme={theme} annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
             cellPixels={editor&&step===5?cellPixels:undefined}
             marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}
             onPoint={drawing||testing?putPoint:undefined}
@@ -442,16 +451,27 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                 step===3&&!entries.some(entry=>entry.kind==='poi')?'Überspringen':'Weiter'}</button>:
               <button className="map-primary" disabled={Boolean(drawing)||busy} onClick={save}>Karte speichern</button>}
           </footer>:!testing&&<details key={map.floor} className="map-details" onToggle={event=>{
-            if(event.currentTarget.open&&!revisions) void run(async()=>setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor))));
+            if(event.currentTarget.open) void run(async()=>setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor))));
           }}>
             <summary>Versionen und Roboter</summary>
             <div className="map-actions">
               {revisions&&<select aria-label="Kartenversion" value={map.id} disabled={busy} onChange={event=>{
                 const id=event.target.value;void run(async()=>{setSelected(await api('revision/'+id));resetRoute();setStatus('');});
-              }}>{revisions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString('de-DE')} · {item.id.slice(0,6)}{item.id===active?' · Aktiv':''}</option>)}</select>}
+              }}>{revisions.map(item=><option key={item.id} value={item.id}>{new Date(item.created).toLocaleString('de-DE')} · {item.id.slice(0,6)}{item.added!=null?` · LiDAR +${item.added} −${item.cleared}`:''}{item.id===active?' · Aktiv':''}</option>)}</select>}
               <button disabled={busy||map.id===active} onClick={()=>void run(async()=>{
                 onState(await api<State>('map/activate',{floor:map.floor,id:map.id}));await load();setStatus('Kartenversion aktiviert.');
               })}>Version aktivieren</button>
+              <button disabled={busy||map.id===active} onClick={()=>void run(async()=>{
+                if(!confirm('Diese Version als neue Kopie wiederherstellen und aktivieren?'))return;
+                const result=await api<{map:Revision;state:State}>('map/restore',{floor:map.floor,id:map.id});
+                onState(result.state);select(result.map);await load();setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor)));setStatus('Kopie wiederhergestellt und aktiviert.');
+              })}>Wiederherstellen</button>
+              <button disabled={busy||map.id===active||!revisions||revisions.length<2} onClick={()=>void run(async()=>{
+                if(!confirm('Diese Kartenversion endgültig löschen?'))return;
+                await api('map/delete-version',{floor:map.floor,id:map.id});
+                const rows=await api<NonNullable<typeof revisions>>('revisions?floor='+encodeURIComponent(map.floor));
+                select(await api('revision/'+(active??rows[0].id)));setRevisions(rows);await load();setStatus('Version gelöscht.');
+              })}>Version löschen</button>
               <button disabled={busy||!active} onClick={()=>void run(async()=>{
                 await api('command/relocalize',{floor:map.floor});setStatus('Lokalisierung angefragt.');
               })}>Roboter lokalisieren</button>

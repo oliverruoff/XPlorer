@@ -6,8 +6,10 @@ export const mapColors={carpet:'--map-carpet',room:'--map-room','keep-out':'--ma
 const noPoints:MapPoint[]=[];
 const noAnnotations:Annotation[]=[];
 
-export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,fit=false,marks=noPoints,drawing,path,drivingRoute=false,start,goal,arrival,robot,lastKnown=false,onPoint,onPaint,onPaintStart,onPaintEnd,cellPixels,view}:{
-  grid:Grid;annotations?:Annotation[];theme:string|null;thumbnail?:boolean;fit?:boolean;
+import type {Overlay} from '../server/changes.ts';
+import {keys,layers} from './live-overlay.tsx';
+export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnail=false,fit=false,marks=noPoints,drawing,path,drivingRoute=false,start,goal,arrival,robot,lastKnown=false,onPoint,onPaint,onPaintStart,onPaintEnd,cellPixels,view}:{
+  grid:Grid;overlay?:Overlay|null;annotations?:Annotation[];theme:string|null;thumbnail?:boolean;fit?:boolean;
   view?:{zoom:number;x:number;y:number};
   marks?:MapPoint[];drawing?:Annotation['kind'];path?:MapPoint[]|null;drivingRoute?:boolean;
   start?:MapPoint|null;goal?:MapPoint|null;arrival?:MapPoint|null;robot?:Pose|null;lastKnown?:boolean;onPoint?:(point:MapPoint)=>void;
@@ -52,6 +54,10 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
     const routeColor=drivingRoute?'#e33545':colorToken('--map-route');
     const paper=colorToken('--map-free');
     context.drawImage(background.current!,0,0);
+    if(overlay)for(const key of keys){
+      context.fillStyle=layers[key][0];
+      for(const i of overlay[key])context.fillRect(i%width*scale,(height-1-Math.floor(i/width))*scale,scale,scale);
+    }
     context.lineJoin='round';
     context.lineCap='round';
     const line=(points:MapPoint[],color:string,closed=false,weight=3)=>{
@@ -146,7 +152,7 @@ export function MapCanvas({grid,annotations=noAnnotations,theme,thumbnail=false,
       context.stroke();
       context.restore();
     }
-  },[grid,scale,theme,annotations,thumbnail,marks,drawing,path,drivingRoute,start,goal,arrival,robot,lastKnown,displayWidth,view?.zoom]);
+  },[grid,overlay,scale,theme,annotations,thumbnail,marks,drawing,path,drivingRoute,start,goal,arrival,robot,lastKnown,displayWidth,view?.zoom]);
 
   const pointerPoint=(event:React.PointerEvent<HTMLCanvasElement>)=>{
     const rect=event.currentTarget.getBoundingClientRect();

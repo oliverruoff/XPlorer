@@ -9,7 +9,7 @@ import {inside,route,segmentFree} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
 import {scanMatcher} from './scan-map.ts';
 import {chassisRadius,clearance,inChassis,lidarBehindAxle} from './chassis.ts';
-import {liveMap} from './live-map.ts';
+import {liveMap,type Observe} from './live-map.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const distance=(a:Pick<Pose,'x'|'y'>,b:Pick<Pose,'x'|'y'>)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -86,6 +86,8 @@ type NavigationIO={
   read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
+  observe?:Observe;
+  motionNear?:(pose:Pose)=>boolean;
   route?:(points:Pose[])=>void;
   waitForResume?:()=>Promise<number>;
 };
@@ -155,7 +157,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const performance=io.clock??globalThis.performance;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
-  const live=liveMap(map);
+  const live=liveMap(map,io.observe);
   map=live.map;
   const goal=path.at(-1);
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
@@ -195,6 +197,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let pivotRecovery:{from:Pose;ahead:Pick<Pose,'x'|'y'>;until:number;duty:number}|null=null;
   let lastPivotRecovery=-Infinity;
   let retry:{until:number;distance:number}|null=null;
+  let yieldingSince:number|null=null,holdUntil=-Infinity;
   let replanSince:number|null=null;
   let replanScan:number|null=null,lastPlan=-Infinity;
   let forwardDuty=0,settling=false,aligning=false;
@@ -246,6 +249,20 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       displacement+=distance(pose,next);
       pose=next;
       io.pose(pose);
+      // Additional conservative pause. Static obstacles and all raw LiDAR
+      // interlocks still apply independently of the motion estimate.
+      const at=performance.now();
+      if(io.motionNear?.(pose))holdUntil=at+750;
+      if(at<holdUntil){
+        drive(0,0);motion=null;assist=null;forwardDuty=0;
+        yieldingSince??=at;
+        if(at-yieldingSince>=15000)throw Error('Bewegung im Nahbereich: Fahrt gestoppt');
+        await delay(50,undefined,{signal});continue;
+      }
+      if(yieldingSince!==null){
+        yieldingSince=null;lastProgress=lastTravel=at;progressPose=travelCheckpoint=pose;
+        reversing=null;pivotRecovery=null;retry=null;rescanTurn=null;blockedSince=null;
+      }
       if(distance(pose,travelCheckpoint)>=.12) {
         travelCheckpoint=pose;
         lastTravel=performance.now();

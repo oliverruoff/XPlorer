@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
+import {changes} from './changes.ts';
 import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
@@ -61,6 +62,26 @@ export class Robot extends EventEmitter {
   private locationMap:Revision|null=null;
   private navigationLive:ReturnType<typeof liveMap>|null=null;
   private navigationLivePose:Pose|null=null;
+  private observations:ReturnType<typeof changes>|null=null;
+  private proposed=false;
+  motionNear(pose:Pose){return this.observations?.movingNearby(pose.x,pose.y)??false;}
+  observeRoute(hits:Set<number>,free:Set<number>,now:number){
+    this.observations?.observe(hits,free,now,false);
+  }
+  overlay(now=Date.now()){
+    if(!this.pose||!this.liveScan||this.mode==='setup'||this.navigationLive?.map.id!==this.revision)return null;
+    return this.observations?.overlay(now)??null;
+  }
+  proposeChanges(){
+    if(this.proposed||this.work||this.lease||this.simulated)return;
+    const layer=this.overlay();
+    if(!layer)return;
+    const {stable,cleared,revision}=layer;
+    if(stable.length+cleared.length<3)return;
+    const draft=this.store.lidarDraft(revision,stable,cleared);
+    this.proposed=true;
+    if(draft)this.mapUpdates++;
+  }
   private lastMatch=0;
   private lastMotion=0;
   private setupSimulation:{world:Grid;grid:Grid;pose:Pose;lastScan:number}|null=null;
@@ -122,7 +143,11 @@ export class Robot extends EventEmitter {
       (Math.hypot(pose.x-previous.x,pose.y-previous.y)>.25||Math.abs(wrap(pose.heading-previous.heading))>.25)) {
       this.navigationLive=null;
     }
-    this.navigationLive??=liveMap(base);
+    if(!this.navigationLive){
+      const tracker=this.observations=changes(base);
+      this.proposed=false;
+      this.navigationLive=liveMap(base,(hits,free,now)=>tracker.observe(hits,free,now,!this.navigating));
+    }
     if(pose&&this.liveScan) {
       this.navigationLive.update(this.liveScan,pose);
       this.navigationLivePose={...pose};

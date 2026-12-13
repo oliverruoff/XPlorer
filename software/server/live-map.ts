@@ -3,12 +3,13 @@ import type {ScanSample} from './hardware.ts';
 import {inChassis} from './chassis.ts';
 
 // Session-local evidence: never overwrite the learned map or its keep-out zones.
-export function liveMap(base:Revision) {
+export type Observe=(hits:Set<number>,free:Set<number>,now:number)=>void;
+export function liveMap(base:Revision,observe?:Observe) {
   const map:Revision={...base,grid:{...base.grid,cells:[...base.grid.cells]}};
   const evidence=new Map<number,number>();
   let observedAt=-1;
   return {map,update(scan:ScanSample,pose:Pose) {
-    if(scan.observedAt===observedAt||scan.yaw===null) return false;
+    if(scan.observedAt<=observedAt||scan.yaw===null) return false;
     observedAt=scan.observedAt;
     const {width,height,resolution,origin,cells}=map.grid;
     const cell=(x:number,y:number)=>{
@@ -45,6 +46,7 @@ export function liveMap(base:Revision) {
       }
       if(id>=0) hits.add(id);
     }
+    observe?.(hits,free,observedAt);
     let changed=false;
     for(const id of free) {
       if(hits.has(id)) continue;

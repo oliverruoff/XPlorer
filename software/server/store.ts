@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {voltageHistoryWindow} from './battery.ts';
@@ -18,6 +18,7 @@ export class Store {
       PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS floor(name TEXT PRIMARY KEY, active TEXT);
       CREATE TABLE IF NOT EXISTS revision(id TEXT PRIMARY KEY, floor TEXT NOT NULL REFERENCES floor(name), annotations TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS lidar_draft(id TEXT PRIMARY KEY REFERENCES revision(id) ON DELETE CASCADE, base TEXT NOT NULL, added INTEGER, cleared INTEGER);
       CREATE TABLE IF NOT EXISTS movement(name TEXT PRIMARY KEY, segments TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS battery_voltage(observedAt INTEGER PRIMARY KEY, voltage REAL NOT NULL, current REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -34,7 +35,22 @@ export class Store {
   }
 
   floors() { return this.db.prepare('SELECT * FROM floor ORDER BY name').all() as {name:string;active:string|null}[]; }
-  revisions(floor:string) { return this.db.prepare('SELECT id, created FROM revision WHERE floor=? ORDER BY created DESC, rowid DESC').all(floor); }
+  revisions(floor:string) { return this.db.prepare('SELECT r.id, r.created, d.added, d.cleared FROM revision r LEFT JOIN lidar_draft d ON d.id=r.id WHERE r.floor=? ORDER BY r.created DESC, r.rowid DESC').all(floor); }
+  deleteRevision(floor:string,id:string){
+    const row=this.floors().find(f=>f.name===floor);
+    if(!row||row.active===id||this.revisions(floor).length<=1||this.revision(id).floor!==floor)throw Error('Aktive, letzte oder fremde Version kann nicht gelöscht werden.');
+    this.db.prepare('DELETE FROM revision WHERE id=? AND floor=?').run(id,floor);
+    unlinkSync(join(this.directory,'maps',id+'.json'));
+  }
+  lidarDraft(id:string,added:number[],cleared:number[]){
+    if(!this.floors().some(f=>f.active===id)||this.db.prepare('SELECT 1 FROM lidar_draft WHERE base=?').get(id))return;
+    const base=this.revision(id);
+    for(const i of added)if(base.grid.cells[i]===0)base.grid.cells[i]=100;
+    for(const i of cleared)if(base.grid.cells[i]===100)base.grid.cells[i]=0;
+    const draft=this.saveDraft(base.floor,base.grid,base.annotations);
+    this.db.prepare('INSERT INTO lidar_draft VALUES (?,?,?,?)').run(draft.id,id,added.length,cleared.length);
+    return draft;
+  }
   mapLibrary() {
     const rows = this.db.prepare(`
       SELECT floor.active, (

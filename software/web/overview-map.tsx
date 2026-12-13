@@ -4,6 +4,7 @@ import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
 import type {MapPoint} from './map-canvas.tsx';
 import {CarpetKey,useCarpets} from './learned-carpets.tsx';
+import {LiveKey,useOverlay} from './live-overlay.tsx';
 import {OverviewMapCanvas,type MapMode} from './overview-map-canvas.tsx';
 
 type State=ReturnType<Robot['state']>;
@@ -36,6 +37,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const revision=floor?.name===state?.floor?state?.revision??floor?.active:floor?.active;
   const {display:visibleMap,areas}=useCarpets(map?.id===revision?map:null,api,connected);
   const pose=visibleMap&&state?.revision===visibleMap.id&&connected?state.pose:null;
+  const overlay=useOverlay(api,pose?visibleMap?.id:undefined);
   const marker=pose??(lastPose?.revision===revision?lastPose?.pose:null);
   const job=state?.job;
   const navigation=job&&['navigate-to','navigate-point'].includes(job.action)?job:null;
@@ -90,10 +92,11 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
       {active.map(row=><option key={row.name}>{row.name}</option>)}
     </select>}
     {visibleMap&&<div className="overview-map-actions"><CarpetKey count={areas.length}/><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
-    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview light={theme==='light'} map={visibleMap} pose={pose}
+    {overlay&&<LiveKey/>}
+    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview overlay={overlay} light={theme==='light'} map={visibleMap} pose={pose}
       route={shownRoute?.revision===revision?shownRoute.points:undefined}
       trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
-        grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
+        overlay={overlay} grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
         goal={goal?.revision===revision?goal:shownRoute?.revision===revision?shownRoute.points.at(-1):null}
         path={shownRoute?.revision===revision?shownRoute.points:null} drivingRoute
         onPoint={pose&&canNavigate&&!activeNavigation&&!pending?point=>{

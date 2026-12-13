@@ -168,6 +168,8 @@ export async function createApp(options:Options) {
           navigationDuty=[left,right];
         },
         pose:pose=>{robot.pose=pose;},
+        observe:(hits,free,now)=>robot.observeRoute(hits,free,now),
+        motionNear:pose=>robot.motionNear(pose),
         route:points=>{
           if(robot.job) robot.job.route={revision:map.id,points};
           robot.emit('change');
@@ -552,6 +554,21 @@ export async function createApp(options:Options) {
     return {map,state:dashboardState()};
   });
   app.post('/api/map/save',()=>finishMapping(true));
+  app.get('/api/map/overlay',(_,reply)=>reply.header('Cache-Control','no-store').send(robot.overlay()));
+  app.post('/api/map/delete-version',req=>{
+    const {floor,id}=pair.parse(req.body);
+    if(robot.setupFloor||robot.navigating||robot.revision===id)throw Error('Kartenversion wird verwendet');
+    robot.store.deleteRevision(floor,id);
+    return {ok:true};
+  });
+  app.post('/api/map/restore',req=>{
+    const {floor,id}=pair.parse(req.body);
+    const source=robot.store.revision(id);
+    if(source.floor!==floor||robot.setupFloor||robot.navigating||manualLease||robot.state().lease)throw Error('Karte oder Fahrzustand prüfen');
+    const copy=robot.store.saveDraft(floor,source.grid,source.annotations);
+    robot.setMode('remote');robot.store.activate(floor,copy.id);robot.select(floor);
+    return {map:copy,state:robot.state()};
+  });
   app.post('/api/map/activate',req=>{
     const {floor,id}=pair.parse(req.body);
     robot.setMode('remote');
@@ -896,7 +913,10 @@ export async function createApp(options:Options) {
     });
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
-  const companion=setInterval(()=>{robot.companionTick();media.expire();},1000);
+  const companion=setInterval(()=>{
+    robot.companionTick();media.expire();
+    if(!closing&&!manualLease&&!mappingBusy)try{robot.proposeChanges();}catch(err){app.log.error({err},'LiDAR draft failed');}
+  },1000);
   const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
   app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
