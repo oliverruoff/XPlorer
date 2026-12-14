@@ -342,13 +342,8 @@ function App() {
     changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
     start:hold,stop:release
   };
-  if(view==='Easy') return <Easy key={state?.revision??'none'} state={state} connected={connected} api={api}
-    exit={()=>{release();navigate('Overview');}} ready={state?.simulated?state.mode==='autonomous':canDrive}
-    controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
-  return <>
-    <header className="top-bar">
-      <div className="identity">
-        <details ref={menu} className="view-menu">
+  const battery=<BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>;
+  const viewMenu=<details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
           <nav aria-label="Dashboard views">{(['Overview','Easy','Map','Drive','Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
             <div className="theme-picker" role="group" aria-label="Color theme">
@@ -356,7 +351,14 @@ function App() {
                 onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}
             </div>
           </nav>
-        </details>
+        </details>;
+  if(view==='Easy') return <Easy key={state?.revision??'none'} state={state} connected={connected} api={api}
+    menu={viewMenu} battery={battery} ready={state?.simulated?state.mode==='autonomous':canDrive}
+    controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
+  return <>
+    <header className="top-bar">
+      <div className="identity">
+        {viewMenu}
         <button className="brand" onClick={()=>navigate('Overview')} aria-label="XPlorer overview"><img className="brand-icon" src={mascot} alt=""/><span>XPlorer</span></button>
       </div>
       <div className="header-controls">
@@ -370,7 +372,7 @@ function App() {
             disabled={speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>
-        <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>
+        {battery}
         <button type="button" className="icon-button theme-toggle" role="switch" aria-label="Dark mode"
           aria-checked={resolvedTheme==='dark'} title={resolvedTheme==='dark'?'Switch to light mode':'Switch to dark mode'}
           onClick={()=>setTheme(resolvedTheme==='dark'?'light':'dark')}>
