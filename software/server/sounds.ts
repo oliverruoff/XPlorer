@@ -44,8 +44,8 @@ const phrases:Record<SoundCue,Call[]>={
     {pitches:[448,473,526,560,532],ms:540,level:.85}
   ],
   'wake-acknowledged':[
-    {pitches:[820,850,870],ms:105,level:1.55,gap:35},
-    {pitches:[1100,1140,1170],ms:145,level:1.65,gap:45}
+    {pitches:[408,452,437],ms:110,level:.95,gap:24},
+    {pitches:[510,585,573,536],ms:168,level:.88,gap:28}
   ]
 };
 
@@ -70,9 +70,9 @@ export function wav(pcm:Buffer) {
 
 export function robotSound(cue:SoundCue) {
   const wake=cue==='wake-acknowledged';
-  const attack=wake?.006:cue==='angry'?.026:.038;
-  const release=wake?.024:cue==='angry'?.055:.115;
-  const body=cue==='angry'?.12:cue==='annoyed'?.06:0;
+  const attack=wake?.019:cue==='angry'?.026:.038;
+  const release=wake?.065:cue==='angry'?.055:.115;
+  const body=wake?-.14:cue==='angry'?.12:cue==='annoyed'?.06:0;
   const samplesPerMs=audioRate/1000;
   const leadingSamples=wake?90*samplesPerMs:0;
   const calls=phrases[cue].map(({pitches,ms,gap=0,level=1})=>({
