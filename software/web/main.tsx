@@ -352,7 +352,7 @@ function App() {
             </div>
           </nav>
         </details>;
-  if(view==='Easy') return <Easy key={state?.revision??'none'} state={state} connected={connected} api={api}
+  if(view==='Easy') return <Easy lowBattery={companion.lowBattery} key={state?.revision??'none'} state={state} connected={connected} api={api}
     menu={viewMenu} battery={battery} ready={state?.simulated?state.mode==='autonomous':canDrive}
     controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
   return <>

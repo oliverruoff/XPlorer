@@ -33,6 +33,7 @@ import getMap from './tools/get-map.ts';
 import createPoi from './tools/create-poi.ts';
 import deletePoi from './tools/delete-poi.ts';
 
+import {mood} from '../mood.ts';
 const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'utf8').trim();
 
 export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
@@ -126,7 +127,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
         await session.sendCustomMessage({customType:'xplorer-skills',content:'Current robot_skill catalog (replaces previous list): '+catalog,display:false});
         previousCatalog=catalog;
       }
-      const style=robot.store.setting('companion',defaultCompanion).personality;
+      const settings=robot.store.setting('companion',defaultCompanion);
+      const style=settings.personality+'\nCurrent expressive mood (tone only, not a status report): '+mood(robot.state(),settings.lowBattery);
       if(previousStyle!==style) {
         await session.sendCustomMessage({customType:'xplorer-personality',content:'Operator-selected response style: '+style,display:false});
         previousStyle=style;
