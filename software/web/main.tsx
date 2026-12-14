@@ -23,6 +23,7 @@ import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
+import {Easy} from './easy.tsx';
 import {OverviewMap} from './overview-map.tsx';
 const RobotPreview=React.lazy(()=>import('./robot-preview.tsx'));
 import {WakeWordDialog} from './wake-word-dialog.tsx';
@@ -341,12 +342,15 @@ function App() {
     changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
     start:hold,stop:release
   };
+  if(view==='Easy') return <Easy key={state?.revision??'none'} state={state} connected={connected} api={api}
+    exit={()=>{release();navigate('Overview');}} ready={state?.simulated?state.mode==='autonomous':canDrive}
+    controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
   return <>
     <header className="top-bar">
       <div className="identity">
         <details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
-          <nav aria-label="Dashboard views">{(['Overview','Map','Drive','Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
+          <nav aria-label="Dashboard views">{(['Overview','Easy','Map','Drive','Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
             <div className="theme-picker" role="group" aria-label="Color theme">
               {themes.map(option=><button type="button" key={option} aria-pressed={theme===option}
                 onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}

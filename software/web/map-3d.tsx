@@ -8,10 +8,10 @@ import type {Pose,Revision} from '../server/schema.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+type Props={compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
-function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean){
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
   scene.background=new T.Color(light?0xf4f5f7:0x101a2b);
@@ -56,6 +56,12 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }
   const bot=new T.Group();scene.add(bot);
   const marker=new T.Mesh(new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:light?0x2675de:0x56e5ff}));
+  if(compact){
+    marker.geometry.dispose();
+    marker.geometry=new T.RingGeometry(.33,.48,64);
+    marker.material.depthTest=false;
+    marker.renderOrder=10;
+  }
   marker.rotation.x=-Math.PI/2;marker.position.y=.006;bot.add(marker);
   let disposed=false;
   function release(o:T.Object3D){
@@ -80,7 +86,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       const yaw=light?.32:0;
       const width=size.x*Math.cos(yaw)+size.z*Math.sin(yaw);
       const depth=size.z*Math.cos(yaw)+size.x*Math.sin(yaw);
-      const distance=Math.max(1,width/camera.aspect,depth)*(overview?1.26:1.62);
+      const distance=Math.max(1,width/camera.aspect,depth)*(compact?1.09:overview?1.26:1.62);
       camera.far=Math.max(500,distance*3);camera.updateProjectionMatrix();
       camera.position.copy(controls.target).add(new T.Vector3(distance*.53*Math.sin(yaw),distance,distance*.53*Math.cos(yaw)));
     }
@@ -128,17 +134,17 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false}:Props){
+export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false,compact=false}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
-    const current=create(host.current!,map,renderer,overview,light);scene.current=current;
+    const current=create(host.current!,map,renderer,overview,light,compact);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
-  },[map,overview,light]);
+  },[map,overview,light,compact]);
   useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
-  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light]);
+  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light,compact]);
   return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>

@@ -1,0 +1,22 @@
+.easy{position:fixed;inset:0;overflow:auto;background:linear-gradient(155deg,#e1edf9,#f4f5f8 53%,#eaeef6);color:#182337;font:15px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+.easy-shell{max-width:540px;margin:auto;padding:28px 18px 115px}
+.easy button{color:inherit;font:inherit;border:0;background:#ffffffdc;border-radius:20px;box-shadow:0 3px 12px #264e7910;min-height:44px}
+.easy-head,.easy-rooms button,.easy-tabs,.easy-tabs button{display:flex;align-items:center;gap:10px}
+.easy-head{justify-content:space-between;margin:0 4px 21px;color:#51627a;font-size:13px}
+.easy-head strong{display:block;color:#142137;font-size:31px;letter-spacing:-1.3px;margin-bottom:5px}
+.easy-head i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.easy-head button{padding:0 13px;background:#ffffff80}
+.easy-stage{height:clamp(240px,34dvh,350px);position:relative;display:grid;place-items:center;background:#f4f5f7;border-radius:28px;overflow:hidden;box-shadow:0 12px 32px #24446612;border:1px solid white}
+.easy-stage img{width:100%;height:100%;object-fit:contain;position:absolute;background:#152034}
+.easy-map{position:absolute;inset:0;display:flex;align-items:stretch;justify-content:center}
+.easy-map.mini{inset:auto 10px 10px auto;width:300px;height:240px;transform:scale(.37);transform-origin:bottom right;pointer-events:none;border-radius:32px;overflow:hidden}
+.easy-map>div>small,.easy-map>div>div:nth-child(2){display:none!important}
+.easy h2{font-size:21px;letter-spacing:-.65px;color:inherit;margin:25px 3px 14px}
+.easy-rooms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.easy-rooms button{min-height:62px;padding:12px;font-size:14px;font-weight:600;overflow-wrap:anywhere;text-align:left}
+.easy-rooms svg{color:#2375db;flex:none}
+.easy-tabs{position:fixed;bottom:max(15px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(92%,500px);background:#ffffffc9;backdrop-filter:blur(20px);padding:6px;border-radius:34px;box-shadow:0 8px 35px #182f5525;border:1px solid white}
+.easy-tabs button{flex:1;background:none;box-shadow:none;flex-direction:column;justify-content:center;gap:3px;font-size:12px;height:55px;border-radius:28px;color:#536178}
+.easy-tabs button[aria-pressed=true]{color:#0764cf;background:#dfedff}
+.easy .easy-stop{width:100%;background:#c82738;color:white;margin-bottom:12px;position:sticky;top:6px;z-index:2}
+.easy button:active{transform:scale(.97)}
