@@ -2,6 +2,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import type {Grid,Pose,Revision} from './schema.ts';
+import {bend,doorway,preview,wheelFault} from './adaptive.ts';
 import {localSpace} from './steering.ts';
 import {corridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
@@ -93,6 +94,8 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 }
 
 type NavigationIO={
+  adaptive?:boolean; learned?:boolean; room?:(p:Pose)=>boolean;
+  sample?:(p:Pose,t:number,blocked?:boolean)=>void;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
@@ -122,7 +125,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   }
   catch(error){
     // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
-    if(!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
+    if(!io.help||!goal||signal.aborted||!(error instanceof Error)||error.message.startsWith('Kurvenfahrt gestoppt'))throw error;
     const decision=await io.help({error:error.message,pose,goal,revision:map.id},signal);
     signal.throwIfAborted();
     if(decision==='stop'||!/^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Seit 22 Sekunden|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message))throw error;
@@ -176,6 +179,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const live=liveMap(map,io.observe,io.movingBuffer);
   map=live.map;
   const goal=path.at(-1);
+  const room=io.adaptive&&io.room;
+  if(room)alignAtGoal=false;
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
   const {wheels}=await io.read();
   let origin=wheels.pose!,anchor=start;
@@ -197,7 +202,11 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let floorFrame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>=null;
   const plan=(at:Pose,steps:Pose[])=>carpetPlan(map,at,io.avoid?.(map,at,steps)??steps);
   let targets=plan(start,path);
-  let protectedPath=targets!==path;
+  if(io.adaptive&&targets===path&&!rugs.length){
+    const expanded=path.flatMap((p,i)=>[...doorway(map,path[i-1]??start,p),p]);
+    if(expanded.length>path.length)targets=expanded;
+  }
+  let protectedPath=targets!==path||!!io.learned;
   if(protectedPath)io.route?.([start,...targets]);
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
   let travelCheckpoint=start,lastTravel=lastProgress;
@@ -218,10 +227,15 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let replanScan:number|null=null,lastPlan=-Infinity;
   let forwardDuty=0,settling=false,aligning=false;
   let local=localSpace(map,start);
+  let curve:WheelSample|undefined,rollingScan=-1,rollingFix=0,consistent=0,lastBypass=-Infinity;
+  let correction:Pose|undefined,forwardSince=Infinity;
   const drive=(left:number,right:number)=>{
     if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
     if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
-    forwardDuty=left===right?Math.max(0,left):0;
+    if(left===right||left*right<=0)curve=undefined;
+    if(left<=0||right<=0)forwardSince=Infinity;
+    else if(!forwardDuty)forwardSince=performance.now();
+    forwardDuty=left>0&&right>0?Math.max(left,right):0;
     io.drive(left,right);
   };
   const forwardRecovery=(pose:Pose,target:Pose,scan:ScanSample,now:number,boost=false)=>{
@@ -259,7 +273,26 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       }
       const {scan,wheels}=await io.read();
       if(performance.now()>deadline) throw new Error('Maximum navigation time exceeded');
-      const next=wheelPose(wheels.pose!);
+      if(curve&&wheels.observedAt-curve.observedAt>=100){
+        if(wheelFault(curve,wheels))throw Error('Kurvenfahrt gestoppt: ungleicher Radfortschritt');
+        curve=wheels;
+      }
+      let next=wheelPose(wheels.pose!);
+      // Compare independent scan corrections in the same odometry frame. Never
+      // defer a stationary fix indefinitely, or lose floor-learning checkpoints.
+      if(io.adaptive&&!io.floorPhoto&&motion==='forward'&&!curve&&forwardDuty&&
+        displacement-lastFix>.43&&scan.observedAt!==rollingScan&&Math.abs(scan.observedAt-wheels.observedAt)<=80){
+        rollingScan=scan.observedAt;
+        const fix=match(scan,next);
+        if(fix&&fix.score>=.82&&distance(next,fix.pose)<.035&&Math.abs(wrap(next.heading-fix.pose.heading))<.04){
+          const diff={x:fix.pose.x-next.x,y:fix.pose.y-next.y,heading:wrap(fix.pose.heading-next.heading)};
+          consistent=correction&&distance(diff,correction)<.02&&Math.abs(diff.heading-correction.heading)<.025?consistent+1:1;
+          correction=diff;
+          if(consistent>=3&&rollingFix<2&&displacement-lastFix>.65&&segmentFree(map,next,fix.pose,.1)){
+            origin=wheels.pose!;anchor=next=fix.pose;lastFix=displacement;rollingFix++;consistent=0;
+          }
+        }else consistent=0;
+      }else if(!forwardDuty||curve)consistent=0;
       live.update(scan,next);
       local=localSpace(map,next);
       displacement+=distance(pose,next);
@@ -287,8 +320,12 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       let blocked=!pivotRecovery&&!reversing&&!segmentFree(map,pose,targets[index]);
       // A clear approach allows a bounded local dog-leg on this same control
       // tick. Never roll through a raw obstruction or skip protected waypoints.
-      if(blocked&&motion==='forward'&&forwardDuty>0&&!protectedPath&&!rugs.length&&!io.avoid&&
+      if(motion==='forward')io.sample?.(pose,at,blocked);
+      const early=io.adaptive&&!blocked&&at-lastBypass>900&&distance(pose,targets[index])>.9&&
+        !segmentFree(map,pose,targets[index],.08)&&segmentFree(map,pose,pose,.08);
+      if((blocked||early)&&motion==='forward'&&forwardDuty>0&&!protectedPath&&!rugs.length&&!io.avoid&&
         !rescanTurn&&blockedSince===null&&!scanObstruction(scan,null,forwardDuty)){
+        lastBypass=at;
         const via=quickBypass(map,pose,targets[index]);
         if(via){
           targets=[...targets.slice(0,index),via,...targets.slice(index)];
@@ -413,6 +450,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         if(floorFrame&&previousStop)void floorFrame.observe(anchor,previousStop,confirmed).catch(()=>{});
         floorFrame=distance(confirmed,targets[index])>=.8?capture.frame:null;
         signal.throwIfAborted();
+        rollingFix=consistent=0;
         anchor=pose=confirmed;
         lastFix=displacement;
         lastProgress=performance.now();
@@ -443,11 +481,16 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       const aim=final&&terminal?terminal:target;
       const align=final&&alignAtGoal;
       const remaining=align?distance(aim,axle):distance(target,pose);
-      const clearNext=!final&&remaining<.10&&segmentFree(map,pose,targets[index+1]);
+      // Leave space for the rear swing before a tight corner. Never cut a
+      // protected approach, and require extra clearance on the entire new leg.
+      const earlyCorner=io.adaptive&&!protectedPath&&!final&&remaining<.18&&
+        !segmentFree(map,pose,target,.09)&&segmentFree(map,pose,targets[index+1],.025);
+      const clearNext=earlyCorner||!final&&remaining<.10&&segmentFree(map,pose,targets[index+1]);
       // Hysteresis: a small localization correction during the final pivot
       // must not send us back toward a point only centimetres away.
       aligning=align&&remaining<=Math.min(positionTolerance,aligning?.039:.024);
-      const arrived=align?aligning:final?remaining<=positionTolerance:clearNext||remaining<.022;
+      const inRoom=room&&final&&remaining<=.22&&room(pose)&&segmentFree(map,pose,pose,.08);
+      const arrived=align?aligning:final?inRoom||remaining<=positionTolerance:clearNext||remaining<.022;
       const reference=!align&&remaining<.19?pose:axle;
       const bearing=Math.atan2(aim.y-reference.y,aim.x-reference.x);
       // Avoid pivoting into a wall to correct a few millimetres of lateral
@@ -521,6 +564,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
           remaining>.75||remaining>.30&&forwardDuty===driveSpeeds.normal.maxDuty?driveSpeeds.normal.maxDuty:0;
         if(heldDuty>duty&&!scanObstruction(scan,null,heldDuty)) duty=heldDuty;
       }
+      const view=io.adaptive&&!turning?preview(map,pose,target,targets[index+1]):null;
+      if(view?.brake&&!assist&&!retry&&stalledFor<400)duty=Math.min(duty,driveSpeeds.normal.maxDuty);
       // When reducing speed, still protect the stopping distance of the last command.
       const safeCommand=turning?local.clear(...pivotWheelDuty(error)):local.clear(duty,duty);
       const obstruction=!safeCommand?'Bewegungsbereich zu eng: Abstand zum Hindernis':turning
@@ -629,8 +674,14 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         if(progressed&&recoveryDuty>(assist?.duty??driveSpeeds.slow.maxDuty)) {
           assist={duty:recoveryDuty,until:now+1200,distance:displacement+.12};
         }
-        // Equal profile commands engage the bridge's calibrated wheel-speed balance.
-        drive(duty,duty);
+        // Only bend from settled forward motion. A higher raw left PWM does
+        // not imply a faster left wheel. Check both sweep directions below.
+        const arc=view&&now-forwardSince>=250&&!view.brake&&!view.narrow&&!protectedPath&&!retry&&!assist&&stalledFor<300&&
+          remaining>.65&&Math.abs(error)>.055&&Math.abs(error)<.14&&forwardDuty>0&&
+          segmentFree(shortcuts,pose,view.ahead,.18)&&!scanObstruction(scan,null,180)&&
+          !scanObstruction(scan,Math.sign(error)*.35)&&local.clear(...pivotWheelDuty(error));
+        if(arc){curve??=wheels;drive(...bend(error));}
+        else drive(duty,duty);
       }
       await delay(50,undefined,{signal});
     }

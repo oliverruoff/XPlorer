@@ -130,7 +130,7 @@ export class Robot extends EventEmitter {
   private previousMatch:{id:string;pose:Pose}|null=null;
   private localizationFloor:string|null=null;
   readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
-  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error})=>Promise<number>)|null=null;
+  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error},room?:(p:Pose)=>boolean)=>Promise<number>)|null=null;
   get navigating() {
     return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point'].includes(this.job.action);
   }
@@ -761,7 +761,7 @@ export class Robot extends EventEmitter {
         this.emit('change');
       }
       if(hardware) {
-        return {displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
+        return {displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi',undefined,target.kind==='room'?p=>inside(p,target.vertices):undefined)};
       }
       const displacement=await this.follow(current,path,signal);
       if(tool==='dock'&&!signal.aborted) { this.charging=true; return {detail:'Simulated charging confirmed',displacement}; }

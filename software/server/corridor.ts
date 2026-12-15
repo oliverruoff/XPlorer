@@ -4,9 +4,9 @@ import type {Pose,Revision} from './schema.ts';
 
 // Search the safe cells, but prefer the middle of openings over grazing corners.
 // A second pass prices straight lines and stops, not just the grid step count.
-export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|undefined {
+export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22,penalty?:(p:Pose)=>number):Pose[]|undefined {
   const {cells,width:w,height:h,resolution:r,origin:o}=map.grid;
-  if(segmentFree(map,start,goal,.16))return [goal];
+  if(!penalty&&segmentFree(map,start,goal,.16))return [goal];
   const cell=(p:Pose)=>{
     const x=Math.floor((p.x-o.x)/r),y=Math.floor((p.y-o.y)/r);
     return x<0||x>=w||y<0||y>=h?-1:y*w+x;
@@ -33,15 +33,16 @@ export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|u
   const cost=(i:number)=>{
     if(i<0||i>=cells.length)return Infinity;
     if(costs[i])return costs[i];
+    const extra=penalty?.(center(i))??0;
     const x=i%w,y=Math.floor(i/w);
     for(const d of offsets){
       const j=i+d.x+w*d.y;
       if(x+d.x<0||y+d.y<0||x+d.x>=w||y+d.y>=h||cells[j]!==0||zoneMask[j]){
         const free=d.gap-margin;
-        return costs[i]=free<=0?Infinity:1+5*(1-free/reserve)**3;
+        return costs[i]=free<=0?Infinity:1+extra+5*(1-free/reserve)**3;
       }
     }
-    return costs[i]=1;
+    return costs[i]=1+extra;
   };
   if(!Number.isFinite(cost(first)+cost(last)))return;
   const g=new Float64Array(cells.length).fill(Infinity),parent=new Int32Array(cells.length).fill(-1);

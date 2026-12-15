@@ -8,6 +8,20 @@ Node 24+, `npm ci`. Ohne ROS, Roboter oder Modellzugang:
 
 `software/sim/world.ts` speist den produktiven `driveRoute` mit 360 Strahlen, Radodometrie und virtueller Uhr. 10-ms-Integration, getrennte tatsächliche und geschätzte Position, Motorträgheit, Schlupf, Messrauschen und Strahlausfälle. Reproduzierbar über `simulate(szenario, seed, entscheidung)`. Der Replay zeigt die tatsächliche simulierte Pose und die Welt inklusive zunächst unbekannter Hindernisse; der Planer erhält nur Basiskarte und simulierte Messungen. Der Kollisionscheck nutzt einen konservativen Chassis-Kreis. Parameter sind Näherungen, nicht am Gerät kalibriert. Kein 3D-Physikmodell, keine Kamerasimulation, kein ROS-Timing und keine echte Modellentscheidung. Der Testagent antwortet nach 4,5 virtuellen Sekunden. Separater Loopback-Test mit echter Terminal-Extension und nachgebildeter HTTP-Gegenstelle.
 
+## Adaptive Navigation (experimentell, standardmäßig aus)
+
+`XPLORER_ADAPTIVE_NAV=1` beim Benchmark oder Dashboard-Dienst. Weglassen und Dienst neu starten für den bisherigen Regler. Nur beaufsichtigt mit aktueller Bridge, kalibrierten Encodern und erreichbarem Not-Aus testen. Kein automatischer Rollout. Erst auf freier ebener Fläche beide Kurvenrichtungen testen, dann Engstellen und markierte Teppiche. Die PWM-Werte stammen aus Geradeausprofilen, nicht aus belasteten Kurvenversuchen. Sie garantieren kein Drehmoment.
+
+- Nach mindestens 250 ms Vorwärtsfahrt sind kleine Lenkkorrekturen bei freier Strecke erlaubt. Links/rechts als rohe PWM: 163/133 für links, 176/113 für rechts (innen normal, außen schnell). Bei zu geringer Encoderbewegung oder einem Verhältnis unter 45 % während der Kurve: Stopp, kein automatisches Wiederanfahren. Keine Bögen auf geschützten Routen. Vor engen Kurven bleibt die bestehende Drehung auf der Stelle erhalten.
+- Drei konsistente LiDAR-Abgleiche können einen Halt ersetzen, maximal zweimal hintereinander. Bei aktiver Bodenaufnahme bleiben die Halte bestehen. Der Planer prüft Türöffnungen, freie Einfahrt, frühe Umwege und den Platz zum Drehen. Raumziele dürfen innerhalb des Raums bis 22 cm vor dem Ankunftspunkt enden, ohne Enddrehung. Dock und Kartenpunkte behalten ihre Vorgaben.
+- `travel:<Revision>` enthält maximal 256 lokale Zeit-/Blockadehinweise, nach 30 Tagen ignoriert. Diese verändern nur die Routenkosten, keine Sperrflächen. Bei deaktivierter Option werden sie nicht verwendet. Lernwerte und flexible Ankunft sind nicht Teil des strengen Vergleichs.
+
+```sh
+XPLORER_ADAPTIVE_NAV=1 TIMING=bridge node scripts/benchmark.mjs /tmp/xp-bridge 42
+XPLORER_ADAPTIVE_NAV=1 TIMING=rough node scripts/benchmark.mjs /tmp/xp-rough 2026
+node --test tests/adaptive.test.ts
+```
+
 ## Fahrvergleich auf der gespeicherten Karte
 
 Der Benchmark fährt alle gerichteten Raumpaare mit dem produktiven Regler ab. Das Labor bietet Raumziele mit abschließender Drehung oder reproduzierbare Kartenpunkte ohne vorgegebene Blickrichtung an. `clickTarget` wählt vor dem Start einen anderen, statisch planbaren Punkt im Zielraum; mehrere Versuche können denselben Punkt treffen. Es sind keine beliebigen Klicks auf Wände oder gesperrte Zellen.

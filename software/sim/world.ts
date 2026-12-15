@@ -47,7 +47,8 @@ function laboratory(){
   return {map,start,goal,targets:[goal]};
 }
 export type Timing='ideal'|'bridge'|'slow'|'rough';
-export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision='retry',from=0,to=1,marked=true,timing:Timing='ideal',destination?:Pose,floorPhoto?:Parameters<typeof driveRoute>[4]['floorPhoto']){
+export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision='retry',from=0,to=1,marked=true,timing:Timing='ideal',destination?:Pose,floorPhoto?:Parameters<typeof driveRoute>[4]['floorPhoto'],adaptive=false,flexibleRoom=false,lockInside=false){
+  let ticksL=0,ticksR=0,reportedL=0,reportedR=0;
   const delayed=timing!=='ideal',samplePeriod=timing==='slow'?200:100;
   const rough=timing==='rough',dropout=rough?.05:.003,noise=rough?.016:.006;
   let motorLeft=0,motorRight=0,nextWrite=35,observed=0;
@@ -126,7 +127,13 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
         if(stuck||locked){gain=0;vl=vr=0;}
         else if(contact)gain*=turning?.63:.78;
       }
-      vl+=(motorLeft*gain-vl)*.25;vr+=(motorRight*gain-vr)*.25;
+      // Raw curve PWM corresponds to measured 2040/2340 ticks per second.
+      const arc=adaptive&&motorLeft>0&&motorRight>0&&motorLeft!==motorRight;
+      const l=arc?(motorLeft===163?157:180):motorLeft,r=arc?(motorRight===113?157:180):motorRight;
+      vl+=(l*gain-vl)*.25;vr+=(r*gain-vr)*.25;
+      if(arc&&lockInside){if(l<r)vl=0;else vr=0;}
+      ticksL+=vl*81.25;ticksR+=vr*81.25;
+      if(!delayed||t%samplePeriod===0){reportedL=Math.round(ticksL);reportedR=Math.round(ticksR);}
       odom=step(odom,vl,vr);
       // Unequal wheel slip is deliberately not reported by the encoders.
       axle=step(axle,vl*((rough?.982:.998)+random()*.01),vr*((rough?.988:.999)+random()*.01));
@@ -149,7 +156,8 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
         if(left||right)throw new Error('Photo during motion');
         return floorPhoto(at,stop);
       }:undefined,
-      clock,read:async()=>({scan:reportedScan??scan(),wheels:{left:0,right:0,observedAt:(delayed?observed:t)+1,pose:{...(delayed?reported:odom),track,calibrated:true,segment:scenario==='reset'&&t>=900?'reset':'one'}}}),
+      adaptive,room:flexibleRoom&&home&&!destination?p=>inside(p,rooms[to].vertices):undefined,
+      clock,read:async()=>({scan:reportedScan??scan(),wheels:{left:reportedL,right:reportedR,observedAt:(delayed?observed:t)+1,pose:{...(delayed?reported:odom),track,calibrated:true,segment:scenario==='reset'&&t>=900?'reset':'one'}}}),
       drive:(l,r)=>{left=l;right=r;reverse||=l<0&&r<0;},pose:p=>{estimate=p;},route:points=>{path=points;replans++;},
       help:async(event,signal)=>{
         if(left||right)throw new Error('Motion during handoff');

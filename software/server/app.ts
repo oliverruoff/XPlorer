@@ -22,6 +22,7 @@ import {Camera} from './camera.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
+import {tripMemory} from './adaptive.ts';
 import {driveRoute} from './navigation.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type Revision,type ToolName} from './schema.ts';
 import {Store} from './store.ts';
@@ -108,18 +109,21 @@ export async function createApp(options:Options) {
     return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
   };
 
+  const adaptive=process.env.XPLORER_ADAPTIVE_NAV==='1';
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
   let floorBusy=false,floorGeneration=0,nextPhoto=0;
-  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
+  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure,room)=>{
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
+    const memory=adaptive?tripMemory(robot.store,map):undefined;
     let commandedMotion=false;
     try {
-      return await driveRoute(map,start,path,signal,{
-        failure,
+      const learned=memory?.plan(start,path)??path;
+      return await driveRoute(map,start,learned,signal,{
+        failure,adaptive,room,sample:memory?.sample,learned:learned!==path,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{
           const now=performance.now();
@@ -165,6 +169,10 @@ export async function createApp(options:Options) {
         },
         drive:(left,right)=>{
           if(signal.aborted||robot.job?.status==='paused') return;
+          if(legacyDrive&&left>0&&right>0&&left!==right){
+            navigationDuty=[0,0];
+            throw Error('Kurvenfahrt gestoppt: aktuelle Motor-Bridge erforderlich');
+          }
           commandedMotion ||= Boolean(left||right);
           navigationDuty=[left,right];
         },
@@ -180,6 +188,9 @@ export async function createApp(options:Options) {
       },alignAtGoal,robot.store.revision(map.id).grid);
     } finally {
       if(commandedMotion) robot.pose=null;
+      if(commandedMotion&&!signal.aborted&&memory){
+        try{memory.save();}catch(error){console.warn('Fahrzeiten nicht gespeichert',error);}
+      }
     }
   };
   const privatePeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);

@@ -44,7 +44,7 @@ export class Store {
     const row=this.floors().find(f=>f.name===floor);
     if(!row||row.active===id||this.revisions(floor).length<=1||this.revision(id).floor!==floor)throw Error('Aktive, letzte oder fremde Version kann nicht gelöscht werden.');
     this.db.prepare('DELETE FROM revision WHERE id=? AND floor=?').run(id,floor);
-    this.db.prepare('DELETE FROM setting WHERE name IN (?,?)').run('review:'+id,'learned:'+id);
+    this.db.prepare('DELETE FROM setting WHERE name IN (?,?,?)').run('review:'+id,'learned:'+id,'travel:'+id);
     unlinkSync(join(this.directory,'maps',id+'.json'));
   }
   lidarDraft(id:string,added:number[],cleared:number[]){

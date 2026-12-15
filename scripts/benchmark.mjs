@@ -35,7 +35,7 @@ if(isMainThread){
     const timing=process.env.TIMING??'ideal';
     if(!['bridge','ideal','slow','rough'].includes(timing))throw new Error('Unknown timing');
     const point=process.env.CLICKS==='1'?clickTarget(from,to,seed):undefined;
-    const run=await simulate('home',seed,'retry',from,to,true,timing,point);
+    const run=await simulate('home',seed,'retry',from,to,true,timing,point,undefined,process.env.XPLORER_ADAPTIVE_NAV==='1');
     const {frames,incidents,miss,elapsed,collision,minGap,error,replans,stopped}=run;
     const round=n=>Math.round(n*100)/100;
     const last=frames.at(-1),yaw=last.pose.heading-run.goal.heading;
