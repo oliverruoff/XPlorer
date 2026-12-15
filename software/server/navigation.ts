@@ -18,6 +18,17 @@ const distance=(a:Pick<Pose,'x'|'y'>,b:Pick<Pose,'x'|'y'>)=>Math.hypot(a.x-b.x,a
 // the four CAD-masked tray supports. These bins contribute no clearance evidence.
 const supportEchoBins=[[29,33],[161,164],[230,233],[318,322]];
 
+export function pursuit(error:number,remaining:number):[number,number] {
+  const halfTrack=.187/2;
+  const curvature=2*Math.sin(Math.abs(error))/Math.min(.55,remaining);
+  const ratio=Math.min(.25,halfTrack*curvature);
+  const outer=driveSpeeds.fast.maxDuty;
+  // Quantize the inside wheel so millimetre pose noise cannot vary PWM
+  // on every tick. Keep at least one step while tracking a bend.
+  const inner=outer-18*Math.max(1,Math.round(outer*2*ratio/(1+ratio)/18));
+  return error>0?[inner,outer]:[outer,inner];
+}
+
 export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:number=driveSpeeds.slow.maxDuty,direction:1|-1=1) {
   if(scan.yaw===null) return 'LiDAR-Ausrichtung fehlt';
   const uncertainty=.02;
@@ -174,6 +185,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   // Experimental timings only under the simulator's virtual clock. Never
   // shorten hardware settling or braking distances based on simulated gains.
   const flow=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_FLOW==='1';
+  const curves=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_CURVES==='1';
   const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
@@ -220,12 +232,14 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let yieldingSince:number|null=null;
   let replanSince:number|null=null;
   let replanScan:number|null=null,lastPlan=-Infinity;
+  let bending=false;
   let forwardDuty=0,settling=false,aligning=false;
   let local=localSpace(map,start);
   const drive=(left:number,right:number)=>{
     if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
     if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
-    forwardDuty=left===right?Math.max(0,left):0;
+    bending=left>0&&right>0&&left!==right;
+    forwardDuty=left>0&&right>0?Math.max(left,right):0;
     io.drive(left,right);
   };
   const forwardRecovery=(pose:Pose,target:Pose,scan:ScanSample,now:number,boost=false)=>{
@@ -501,6 +515,15 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         await delay(50,undefined,{signal});
         continue;
       }
+      // Virtual differential drive only. A free disk covers the axle sweep
+      // between updates; never replace the normal scan or stopping checks.
+      const arc=curves&&!protectedPath&&!rugs.length&&!retry&&!assist&&blockedSince===null&&
+        !arrived&&remaining>.42&&Math.abs(error)>(bending?.045:.115)&&Math.abs(error)<.40&&
+        motion!=='turn'&&now-lastProgress<350&&local.openDisk()&&
+        scan.ranges.every(r=>r===null||r>.36)&&!scanObstruction(scan,error)&&
+        !scanObstruction(scan,null,driveSpeeds.fast.maxDuty)
+        ?pursuit(error,remaining):null;
+      if(arc)turning=false;
       if(turning||motion!=='forward'||(assist&&(now>=assist.until||displacement>=assist.distance))) assist=null;
       const stalledFor=motion==='forward'&&!turning?now-lastProgress:0;
       const recoveryDuty=stalledFor>=850?driveSpeeds.fast.maxDuty:
@@ -526,6 +549,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         if(heldDuty>duty&&!scanObstruction(scan,null,heldDuty)) duty=heldDuty;
       }
       // When reducing speed, still protect the stopping distance of the last command.
+      if(arc)duty=Math.max(...arc);
       const safeCommand=turning?local.clear(...pivotWheelDuty(error)):local.clear(duty,duty);
       const obstruction=!safeCommand?'Bewegungsbereich zu eng: Abstand zum Hindernis':turning
         ?scanObstruction(scan,error)||(forwardDuty?scanObstruction(scan,null,forwardDuty):null)
@@ -634,7 +658,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
           assist={duty:recoveryDuty,until:now+1200,distance:displacement+.12};
         }
         // Equal profile commands engage the bridge's calibrated wheel-speed balance.
-        drive(duty,duty);
+        if(arc)drive(...arc);else drive(duty,duty);
       }
       await delay(50,undefined,{signal});
     }

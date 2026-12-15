@@ -77,5 +77,5 @@ export function localSpace(map:Revision,p:Pose){
     const other=delta-Math.sign(delta)*Math.PI*2;
     return Math.abs(delta)>.12&&sweep(delta)<.035&&sweep(other)>.04?other:delta;
   }
-  return {steering,clear,alignment};
+  return {steering,clear,alignment,openDisk:()=>gap(0,0)+chassisRadius>=.36};
 }

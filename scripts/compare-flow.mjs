@@ -5,14 +5,18 @@ import assert from 'node:assert/strict';
 const read=(dir,key)=>JSON.parse(readFileSync(join(dir,`${key}.json`),'utf8'));
 function load(dir){
   return read(dir,'results').map(row=>{
-    let stops=0,changes=0,last='0,0';
+    let stops=0,changes=0,pivots=0,arcs=0,last='0,0',pivot=false,arc=false;
     for(const frame of read(dir,row.key).trace){
       const command=frame.slice(-2).join(',');
       if(command===last)continue;
+      const [l,r]=frame.slice(-2);
+      if(!pivot&&l*r<0)pivots++;
+      if(!arc&&l>0&&r>0&&l!==r)arcs++;
+      pivot=l*r<0;arc=l>0&&r>0&&l!==r;
       if(command==='0,0')stops++;
       changes++;last=command;
     }
-    return {...row,stops,changes};
+    return {...row,stops,changes,pivots,arcs};
   }).sort((a,b)=>a.key.localeCompare(b.key));
 }
 const [before,after]=process.argv.slice(2).map(load);
@@ -24,7 +28,8 @@ function report(rows){
   return {ok:sum('ok'),collisions:sum('collision'),requests:sum('requests'),
     minGapCm:Math.min(...rows.flatMap(r=>r.gapCm==null?[]:[r.gapCm])),
     paired:paired.filter(Boolean).length,seconds:+sum('seconds',true).toFixed(2),
-    stopCommands:sum('stops',true),changes:sum('changes',true)};
+    stopCommands:sum('stops',true),changes:sum('changes',true),
+    pivots:sum('pivots',true),arcs:sum('arcs',true)};
 }
 console.table({before:report(before),after:report(after)});
 for(const [i,r] of after.entries())if(r.collision||!r.stopped||before[i].ok&&!r.ok){

@@ -20,7 +20,11 @@ for(const seed of [42,1,7,9,66])for(const scenario of ['rugEntry','rugTurn','rug
     }
   });
 }
-for(const scenario of ['rugEntry','rugTurn'] as const)test(`${scenario}: unmarked baseline reproduces stall`,async()=>{
+for(const scenario of ['rugEntry','rugTurn'] as const)test(`${scenario}: unmarked baseline reproduces stall`,async t=>{
+  // Keep the historical failure reproducible even in a curves test run.
+  const old=process.env.XPLORER_SIM_CURVES;
+  t.after(()=>{if(old===undefined)delete process.env.XPLORER_SIM_CURVES;else process.env.XPLORER_SIM_CURVES=old;});
+  process.env.XPLORER_SIM_CURVES='0';
   const r=await simulate(scenario,42,'retry',0,1,false);
   assert.ok(r.stopped&&!r.collision&&r.error&&r.miss>1);
   assert.ok(scenario==='rugEntry'?r.edgeStops>0:r.turnStalls>0);

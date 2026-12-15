@@ -64,6 +64,21 @@ Für Stress beide Male `TIMING=rough` und Seed `2026` verwenden. Nur identische 
 
 Bridge, Seed 42: beide 56/56 ohne Kollision. 1757,4 → 1681,1 s, aber 464 → 465 Stoppbefehle, 3919 → 4112 Befehlswechsel und 3,10 → 2,61 cm kleinster Modellabstand. Keine Freigabe für echte Fahrten.
 
+## Kurvenversuch (virtuelle Uhr, separat von SIM_FLOW)
+
+Im obigen Vergleich `XPLORER_SIM_FLOW` durch `XPLORER_SIM_CURVES` ersetzen, die jeweils andere Option deaktiviert lassen. Der Regler schätzt die Krümmung aus Lenkwinkel und Vorschau (max. 55 cm), mit 187 mm Spurweite. Unterschiedliche Ein- und Austrittswinkel und Stufen von 18 Einheiten am inneren Rad reduzieren Befehlswechsel. Nur in freier Umgebung (36 cm Radius um LiDAR in Karte und Scan), ohne geschützte Route oder markierten Teppich auf der Karte. `pivots` zählt zusammenhängende Gegenlaufphasen, `arcs` ungleich schnelle Vorwärtsphasen. Keine physische Ruckmessung.
+
+Vergleich zu main 5a0c5dd, ohne SIM_FLOW:
+
+| Profil | Erreicht | Zeit (s) | Drehphasen | Befehlswechsel | Min. Abstand (cm) |
+| --- | --- | --- | --- | --- | --- |
+| Bridge 42 | 56 → 56 | 1757,4 → 1684,4 | 869 → 692 | 3919 → 3541 | 3,10 → 2,83 |
+| Rough 2026 | 46 → 50 | 1571,8 → 1453,2 | 803 → 600 | 3493 → 2973 | 2,20 → 2,37 |
+
+Keine Kollisionen und keine neu fehlgeschlagenen Fahrten in diesen beiden Läufen. Sechs Stressfahrten vom gleichen Start bleiben erfolglos. Zeit und Bewegungszahlen jeweils nur für gemeinsame Erfolge. Nicht unabhängig validiert.
+
+`software/ros/curve_lab.py` ist ein separater Offline-Prototyp für unterschiedliche Encoder-Sollwerte mit interpolierter Vorsteuerung. Weder Bridge noch Fahrsimulation verwenden ihn. Die Simulation nimmt ideale Proportionalität der Radgeschwindigkeiten zu den Befehlen an. Die echte Bridge würde ungleiche Werte als rohe PWM behandeln. Nicht so auf Hardware übertragen. Tests: `python3 -B -m unittest discover -s tests -p test_curve_lab.py` und `node --test tests/curve-lab.test.ts`.
+
 ## Teppichversuche
 
 Im Szenariomenü stehen schräge Anfahrt, Wenden, Umweg, eine unüberwindbare Kante und ein **synthetischer** Teppich auf der Strecke Wohnzimmer → Esszimmer zur Wahl. „Ohne Teppichmarkierung vergleichen“ lässt die Physik unverändert und entfernt nur die Information für den Planer. Die violette Fläche bleibt zur Kontrolle sichtbar. `node --test tests/carpet.test.ts` prüft unter anderem fünf Rausch-Seeds. Eine Blockade zählt einen Übergang in Stillstand, nicht zwingend einen fehlgeschlagenen Fahrversuch.
