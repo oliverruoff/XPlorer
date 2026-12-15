@@ -7,6 +7,7 @@ import {corridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
 import {inside,route,segmentFree,navigationGrid} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
+import {RollingFix} from './rolling-fix.ts';
 import {scanMatcher} from './scan-map.ts';
 import {chassisRadius,clearance,inChassis,lidarBehindAxle} from './chassis.ts';
 import {liveMap,type Observe,type MovingBuffer} from './live-map.ts';
@@ -186,6 +187,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   // shorten hardware settling or braking distances based on simulated gains.
   const flow=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_FLOW==='1';
   const curves=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_CURVES==='1';
+  const rollingFix=io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_ROLLING==='1'?new RollingFix():null;
+  let requireStop=false;
   const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
@@ -394,7 +397,25 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         await delay(50,undefined,{signal});
         continue;
       }
+      const sinceFix=displacement-lastFix;
+      if(rollingFix&&!requireStop&&sinceFix>=.76&&motion==='forward'&&forwardDuty&&!bending&&
+        !protectedPath&&!rugs.length&&!io.floorPhoto&&!rescanTurn&&!retry&&!assist&&blockedSince===null&&
+        // Leave two full checkpoint intervals plus braking room before a turn.
+        distance(pose,targets[index])>2.05&&local.openDisk()&&!scanObstruction(scan,null,forwardDuty)){
+        const fix=rollingFix.sample(scan.observedAt,wheels.observedAt,pose,()=>match(scan,pose));
+        if(fix&&sinceFix>=.8&&segmentFree(map,fix,targets[index])&&localSpace(map,fix).openDisk()){
+          origin=wheels.pose!;
+          anchor=pose=fix;
+          local=localSpace(map,pose);
+          lastFix=displacement;
+          requireStop=true;
+          rollingFix.reset();
+          io.pose(pose);
+        }
+      }else rollingFix?.reset();
       if(displacement-lastFix>=.8) {
+        rollingFix?.reset();
+        requireStop=false;
         drive(0,0);
         // Overlap capture with the existing stop. Never await the camera or
         // accept a late frame after the robot resumes moving.

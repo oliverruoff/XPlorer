@@ -79,6 +79,18 @@ Keine Kollisionen und keine neu fehlgeschlagenen Fahrten in diesen beiden Läufe
 
 `software/ros/curve_lab.py` ist ein separater Offline-Prototyp für unterschiedliche Encoder-Sollwerte mit interpolierter Vorsteuerung. Weder Bridge noch Fahrsimulation verwenden ihn. Die Simulation nimmt ideale Proportionalität der Radgeschwindigkeiten zu den Befehlen an. Die echte Bridge würde ungleiche Werte als rohe PWM behandeln. Nicht so auf Hardware übertragen. Tests: `python3 -B -m unittest discover -s tests -p test_curve_lab.py` und `node --test tests/curve-lab.test.ts`.
 
+## Positionskorrektur während der Fahrt (nur Simulation)
+
+Für beide Läufe `XPLORER_SIM_CURVES=1 XPLORER_SIM_FLOW=0` setzen und `XPLORER_SIM_ROLLING=0` mit `XPLORER_SIM_ROLLING=1` vergleichen. Ab 76 cm Wegstrecke werden auf freien Geraden zwei verschiedene Scan-/Encoderpaare verglichen. Maximal 20 ms Zeitversatz pro Paar, höchstens 150 ms zwischen Paaren. Match-Score ab 0,72, Korrektur maximal 25 mm und 0,025 rad, Differenz der Korrekturen maximal 15 mm und 0,015 rad. Bei Übereinstimmung wird am 80-cm-Kontrollpunkt die mittlere Korrektur auf die aktuelle Radpose angewendet. Der nächste Kontrollpunkt verlangt wieder Stillstand. Keine rollende Korrektur bei Bodenaufnahmen, markierten Teppichen oder weniger als 2,05 m freier Reststrecke bis zum Wegpunkt. Der frühere Versuch mit 45 cm verfehlte im Stresslauf Esszimmer → Speisekammer die Zieltoleranz (10,63 cm).
+
+| Profil | Erreicht | Zeit (s) | Stoppbefehle | Kleinster Modellabstand (cm) |
+| --- | --- | --- | --- | --- |
+| Bridge 42 | 56 → 56 | 1684,4 → 1674,4 | 462 → 433 | 2,83 → 2,83 |
+| Rough 2026 | 50 → 50 | 1635,5 → 1627,6 | 435 → 435 | 2,37 → 2,37 |
+| Bridge 313 (Teilmenge) | 16 → 16 | 415,7 → 414,7 | 118 → 110 | 4,00 → 4,00 |
+
+Teilmenge: `01,12,23,34,45,56,67,70,10,21,32,43,54,65,76,07`. Keine neuen Fehlschläge oder Kollisionen. Minima gelten pro Profil, nicht pro Strecke. Kein Hardwarebetrieb: Die virtuelle Uhr modelliert weder Rechenzeit des Scan-Matchings noch die Verzerrung eines während der Fahrt aufgenommenen Laserscans. Tests: `node --test tests/rolling-fix.test.ts`.
+
 ## Teppichversuche
 
 Im Szenariomenü stehen schräge Anfahrt, Wenden, Umweg, eine unüberwindbare Kante und ein **synthetischer** Teppich auf der Strecke Wohnzimmer → Esszimmer zur Wahl. „Ohne Teppichmarkierung vergleichen“ lässt die Physik unverändert und entfernt nur die Information für den Planer. Die violette Fläche bleibt zur Kontrolle sichtbar. `node --test tests/carpet.test.ts` prüft unter anderem fünf Rausch-Seeds. Eine Blockade zählt einen Übergang in Stillstand, nicht zwingend einen fehlgeschlagenen Fahrversuch.
