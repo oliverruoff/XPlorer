@@ -20,12 +20,17 @@ function load(dir){
   }).sort((a,b)=>a.key.localeCompare(b.key));
 }
 const [before,after]=process.argv.slice(2).map(load);
-const ids=rows=>rows.map(({key,timing,from,to})=>[key,timing,from,to]);
+const ids=rows=>rows.map(({key,timing,motor,point,from,to})=>[key,timing,motor,point,from,to]);
 assert.deepEqual(ids(before),ids(after),'different benchmark routes');
 const paired=before.map((r,i)=>r.ok&&after[i].ok);
 function report(rows){
   const sum=(field,matched=false)=>rows.reduce((s,r,i)=>s+(!matched||paired[i]?Number(r[field]):0),0);
-  return {ok:sum('ok'),collisions:sum('collision'),requests:sum('requests'),
+  const dynamics=rows[0]?.motor?{
+    heldSeconds:+(sum('heldMs',true)/1000).toFixed(2),
+    accelCost:+sum('accelerationCost',true).toFixed(2),
+    peak:+Math.max(...rows.filter((_,i)=>paired[i]).map(r=>r.peakAcceleration)).toFixed(2)
+  }:{};
+  return {...dynamics,ok:sum('ok'),collisions:sum('collision'),requests:sum('requests'),
     minGapCm:Math.min(...rows.flatMap(r=>r.gapCm==null?[]:[r.gapCm])),
     paired:paired.filter(Boolean).length,seconds:+sum('seconds',true).toFixed(2),
     stopCommands:sum('stops',true),changes:sum('changes',true),

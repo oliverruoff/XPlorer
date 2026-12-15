@@ -188,6 +188,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const flow=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_FLOW==='1';
   const curves=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_CURVES==='1';
   const rollingFix=io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_ROLLING==='1'?new RollingFix():null;
+  const ramp=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_RAMP==='1';
   let requireStop=false;
   const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
@@ -235,12 +236,15 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   let yieldingSince:number|null=null;
   let replanSince:number|null=null;
   let replanScan:number|null=null,lastPlan=-Infinity;
+  let lastRolling=-Infinity;
+  let straightStart:{pose:Pose;stamp:number}|null=null;
   let bending=false;
   let forwardDuty=0,settling=false,aligning=false;
   let local=localSpace(map,start);
   const drive=(left:number,right:number)=>{
     if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
     if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
+    if(left<=0||left!==right){lastRolling=-Infinity;straightStart=null;}
     bending=left>0&&right>0&&left!==right;
     forwardDuty=left>0&&right>0?Math.max(left,right):0;
     io.drive(left,right);
@@ -562,12 +566,35 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         }
       }
       if(!turning&&!rolling&&Math.abs(error)<=.12) {
-        const fastStart=motion===null&&remaining>1&&segmentFree(map,pose,{
+        // A restart in open space should clear static friction immediately.
+        // Never pulse repeatedly at a blockage or bypass scan/segment checks.
+        const clearStart=ramp&&!protectedPath&&!rugs.length&&!retry&&!assist&&blockedSince===null&&
+          motion===null&&remaining>.60&&local.openDisk();
+        const fastStart=motion===null&&(remaining>1||clearStart)&&segmentFree(map,pose,{
           x:pose.x+.45*Math.cos(pose.heading),y:pose.y+.45*Math.sin(pose.heading)
         })&&!scanObstruction(scan,null,driveSpeeds.fast.maxDuty);
         const heldDuty=fastStart||remaining>fastDistance&&forwardDuty===driveSpeeds.fast.maxDuty?driveSpeeds.fast.maxDuty:
           remaining>.75||remaining>normalDistance&&forwardDuty===driveSpeeds.normal.maxDuty?driveSpeeds.normal.maxDuty:0;
         if(heldDuty>duty&&!scanObstruction(scan,null,heldDuty)) duty=heldDuty;
+      }
+      // Require fresh wheel samples confirming no launch. A stale report,
+      // normal rolling or a known obstacle must not trigger earlier assistance.
+      if(ramp&&!turning&&!arc&&!retry&&!assist&&!protectedPath&&!rugs.length&&blockedSince===null){
+        straightStart??={pose,stamp:wheels.observedAt};
+        const age=wheels.observedAt-straightStart.stamp;
+        if(age>=200&&age<400&&stalledFor>=200&&forwardDuty>0&&
+          duty===driveSpeeds.slow.maxDuty&&distance(pose,straightStart.pose)<.003&&
+          Math.abs(wrap(pose.heading-straightStart.pose.heading))<.015&&remaining>.12&&
+          !scanObstruction(scan,null,driveSpeeds.normal.maxDuty))duty=driveSpeeds.normal.maxDuty;
+      }
+      // Never ramp from rest or weaken breakaway, retry, carpet or safety
+      // commands. Use only profiles understood by the bridge's speed loop.
+      if(rolling&&forwardDuty&&!bending)lastRolling=now;
+      if(ramp&&now-lastRolling<=100&&!turning&&!arc&&!bending&&!retry&&!assist&&!protectedPath&&!rugs.length&&
+        forwardDuty>0&&motion==='forward'&&stalledFor<200&&duty===driveSpeeds.fast.maxDuty){
+        const accelerating=rolling&&forwardDuty===driveSpeeds.slow.maxDuty;
+        const compulsoryStop=(!rollingFix||requireStop)&&sinceFix>=.72;
+        if(accelerating||compulsoryStop)duty=driveSpeeds.normal.maxDuty;
       }
       // When reducing speed, still protect the stopping distance of the last command.
       if(arc)duty=Math.max(...arc);

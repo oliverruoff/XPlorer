@@ -40,7 +40,9 @@ if(isMainThread){
     const round=n=>Math.round(n*100)/100;
     const last=frames.at(-1),yaw=last.pose.heading-run.goal.heading;
     const degrees=round(Math.abs(Math.atan2(Math.sin(yaw),Math.cos(yaw)))*180/Math.PI);
-    const result={key,timing,point,from:rooms[from].name,to:rooms[to].name,seed,ok:!error&&!collision&&stopped&&miss<.1&&(!!point||degrees<12),
+    const motor=process.env.XPLORER_SIM_MOTOR;
+    const dynamics=motor?{motor,heldMs:run.heldMs,peakAcceleration:run.peakAcceleration,accelerationCost:run.accelerationCost}:{};
+    const result={...dynamics,key,timing,point,from:rooms[from].name,to:rooms[to].name,seed,ok:!error&&!collision&&stopped&&miss<.1&&(!!point||degrees<12),
       seconds:elapsed/1000,cm:round(miss*100),degrees,gapCm:Number.isFinite(minGap)?round(minGap*100):null,collision,stopped,error,replans,requests:incidents.length};
     const trace=frames.map(({t,pose:p,estimate:q,left,right})=>[t,p.x,p.y,p.heading,q.x,q.y,q.heading,left,right]);
     writeFileSync(resolve(out,key+'.json'),JSON.stringify({result,trace,route:frames[0].route,incidents}));

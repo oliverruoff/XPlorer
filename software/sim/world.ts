@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {heldByLoad,motorStep,straightSpeed} from './motor-model.ts';
 import {inside,segmentFree} from '../server/planning.ts';
 import {corridor} from '../server/corridor.ts';
 import {driveRoute} from '../server/navigation.ts';
@@ -48,6 +49,10 @@ function laboratory(){
 }
 export type Timing='ideal'|'bridge'|'slow'|'rough';
 export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision='retry',from=0,to=1,marked=true,timing:Timing='ideal',destination?:Pose,floorPhoto?:Parameters<typeof driveRoute>[4]['floorPhoto']){
+  const model=typeof process!=='undefined'?process.env.XPLORER_SIM_MOTOR:undefined;
+  const physical=model==='floor'||model==='resistance'||model==='lip';
+  if(physical&&process.env.XPLORER_SIM_CURVES==='1')throw Error('Unequal wheel PWM is not calibrated for the motor model');
+  let heldMs=0,lipHeldMs=0,peakAcceleration=0,accelerationCost=0;
   const delayed=timing!=='ideal',samplePeriod=timing==='slow'?200:100;
   const rough=timing==='rough',dropout=rough?.05:.003,noise=rough?.016:.006;
   let motorLeft=0,motorRight=0,nextWrite=35,observed=0;
@@ -67,7 +72,7 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
   const zones=map.annotations.filter(a=>a.kind==='keep-out');
   let t=0,left=0,right=0,vl=0,vr=0,collision=false,reverse=false;
   let axle={x:start.x+offset*Math.cos(start.heading),y:start.y+offset*Math.sin(start.heading),yaw:start.heading},odom={...axle};
-  const track=.187,controller=new AbortController(),broker=new Recovery();
+  const track=physical?.180:.187,controller=new AbortController(),broker=new Recovery();
   const truth=()=>({x:axle.x-offset*Math.cos(axle.yaw),y:axle.y-offset*Math.sin(axle.yaw),heading:axle.yaw});
   const incidents:(Incident&{time:number})[]=[];
   const frames:{t:number;pose:Pose;estimate:Pose;route:Pose[];obstacle:boolean;left:number;right:number}[]=[];
@@ -126,7 +131,24 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
         if(stuck||locked){gain=0;vl=vr=0;}
         else if(contact)gain*=turning?.63:.78;
       }
-      vl+=(motorLeft*gain-vl)*.25;vr+=(motorRight*gain-vr)*.25;
+      if(physical){
+        const straight=motorLeft!==0&&motorLeft===motorRight;
+        // Fixed transverse strip on the free test lane, near a restart.
+        const lip=model==='lip'&&scenario==='free'&&axle.x-start.x>=2.53&&axle.x-start.x<2.555;
+        const held=straight&&heldByLoad(lip?'lip':model==='resistance'?'resistance':'floor',Math.abs(motorLeft),Math.abs((vl+vr)/2));
+        if(held){heldMs+=10;if(lip)lipHeldMs+=10;}
+        // Loaded straight profiles only. Pivots retain the legacy gain until
+        // opposite-direction wheel measurements are available.
+        const before=(vl+vr)/2;
+        const speed=straight?straightSpeed(motorLeft)*gain/.0016:0;
+        vl=held?0:motorStep(vl,straight?speed:motorLeft*gain);
+        vr=held?0:motorStep(vr,straight?speed:motorRight*gain);
+        const acceleration=Math.abs((vl+vr)/2-before)/.01;
+        peakAcceleration=Math.max(peakAcceleration,acceleration);
+        accelerationCost+=acceleration**2*.01;
+      }else{
+        vl+=(motorLeft*gain-vl)*.25;vr+=(motorRight*gain-vr)*.25;
+      }
       odom=step(odom,vl,vr);
       // Unequal wheel slip is deliberately not reported by the encoders.
       axle=step(axle,vl*((rough?.982:.998)+random()*.01),vr*((rough?.988:.999)+random()*.01));
@@ -162,5 +184,5 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
   }catch(e){error=String((e as Error).message);}
   const end=truth();
   frames.push({t,pose:end,estimate,route:path,obstacle:obstacle(),left,right});
-  return {scenario,map,goal,from,to,timing,edgeStops,turnStalls,onRug,entries,frames,incidents,error,elapsed:t,replans,reverse,collision,minGap,stopped:!left&&!right,miss:Math.hypot(end.x-goal.x,end.y-goal.y)};
+  return {scenario,map,goal,from,to,timing,heldMs,lipHeldMs,peakAcceleration,accelerationCost,edgeStops,turnStalls,onRug,entries,frames,incidents,error,elapsed:t,replans,reverse,collision,minGap,stopped:!left&&!right,miss:Math.hypot(end.x-goal.x,end.y-goal.y)};
 }

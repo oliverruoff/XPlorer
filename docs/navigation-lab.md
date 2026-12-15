@@ -91,6 +91,31 @@ Für beide Läufe `XPLORER_SIM_CURVES=1 XPLORER_SIM_FLOW=0` setzen und `XPLORER_
 
 Teilmenge: `01,12,23,34,45,56,67,70,10,21,32,43,54,65,76,07`. Keine neuen Fehlschläge oder Kollisionen. Minima gelten pro Profil, nicht pro Strecke. Kein Hardwarebetrieb: Die virtuelle Uhr modelliert weder Rechenzeit des Scan-Matchings noch die Verzerrung eines während der Fahrt aufgenommenen Laserscans. Tests: `node --test tests/rolling-fix.test.ts`.
 
+## Anfahren und Bremsen unter Last (nur virtuelle Uhr)
+
+`XPLORER_SIM_MOTOR=floor` verwendet die drei Geradeausprofile aus `software/ros/drive_balance.py` (1260/2040/2340 Ticks/s unter Last) und die provisorische Kalibrierung aus `docs/setup/software.md` (0,0864/0,0840 mm pro Tick, Spurweite 180 mm). Daraus folgen Sollwerte 10,7/17,4/19,9 cm/s, keine gemessenen Bodengeschwindigkeiten. Drehungen nutzen weiter die alte Verstärkung. Das Modell lehnt `XPLORER_SIM_CURVES=1` ab: Die Bridge behandelt ungleiche Befehle als direkte PWM, für die keine belastbare Kennlinie vorliegt.
+
+Annahmen, keine Hardwaremessungen: 65 ms Zeitkonstante unter Strom, 40 ms Auslauf. `resistance` blockiert die langsame Stufe unter 2,5 cm/s; `lip` legt nur im Szenario `free` einen 25 mm breiten Streifen bei x = Start + 2,53 m, nahe einem Wiederanfahren. Durchfahrt bei mindestens 15,5 cm/s oder höchster Stufe. Modelliert weder den Ton noch tatsächlichen Motorstrom, Radschlupf an einer Kante, Einzelradblockaden oder den vollständigen PI-Regler. `heldSeconds` zählt ausschließlich durch diese Lastannahmen blockierte Zeit mit Fahrbefehl. `accelCost` ist das Zeitintegral der quadrierten Längsbeschleunigung der simulierten Räder, `peak` deren maximaler Betrag in m/s². Keine IMU-Messung, keine Ruckmessung.
+
+`XPLORER_SIM_RAMP=1` nutzt nur bestehende Geschwindigkeitsstufen. Offener Neustart ab über 60 cm Restweg statt 1 m mit der bisherigen hohen Stufe, bei fehlendem Anrollen unter 3 mm nach 200 ms frischen Raddaten früherer Wechsel auf die mittlere Stufe, nur nach Freiraumprüfung. Keine Änderung der Maximalleistung. Erst während der Fahrt Zwischenschritt beim Hochschalten und Abbremsen vor Pflichtstopps. Kein Verzögern von Stoppbefehlen.
+
+```sh
+OUT=$(mktemp -d)
+export TIMING=bridge XPLORER_SIM_CURVES=0 XPLORER_SIM_FLOW=0 XPLORER_SIM_ROLLING=0
+for p in 0 1; do
+  export XPLORER_SIM_RAMP=$p
+  XPLORER_SIM_MOTOR=floor node scripts/benchmark.mjs "$OUT/f$p" 42
+  XPLORER_SIM_MOTOR=resistance node scripts/benchmark.mjs "$OUT/r$p" 313 01,12,23,34,45,56,67,70,10,21,32,43,54,65,76,07
+done
+node scripts/compare-flow.mjs "$OUT/f0" "$OUT/f1"
+node scripts/compare-flow.mjs "$OUT/r0" "$OUT/r1"
+node --test tests/motor-model.test.ts
+```
+
+Vergleich ohne → mit Rampe: `floor` 56/56 in beiden Läufen, 2664,7 → 2648,5 s, `peak` 4,41 → 3,85, kleinster Abstand 2,54 → 2,43 cm. `resistance` 16/16 in beiden Läufen, 645,6 → 639,5 s, blockiert 38,69 → 30,31 s insgesamt (auf vier Strecken länger), Stoppbefehle 119 → 123. Keine Kollision. Entwicklungsdaten, kein unabhängiger Nachweis für die Hardware.
+
+Für einen Hardwareabgleich zuerst vorhandene Fahrten mit Zeitstempeln von Fahrbefehl, tatsächlicher `motorDuty`, linken/rechten Encoderständen, Akkuspannung und unabhängiger Wegmessung vergleichen. Anlaufverzögerung, Auslauf und Losbrechschwelle für beide Räder und Bodenarten getrennt schätzen. Keine Übernahme der angenommenen Lastgrenzen in die Hardwaresteuerung.
+
 ## Teppichversuche
 
 Im Szenariomenü stehen schräge Anfahrt, Wenden, Umweg, eine unüberwindbare Kante und ein **synthetischer** Teppich auf der Strecke Wohnzimmer → Esszimmer zur Wahl. „Ohne Teppichmarkierung vergleichen“ lässt die Physik unverändert und entfernt nur die Information für den Planer. Die violette Fläche bleibt zur Kontrolle sichtbar. `node --test tests/carpet.test.ts` prüft unter anderem fünf Rausch-Seeds. Eine Blockade zählt einen Übergang in Stillstand, nicht zwingend einen fehlgeschlagenen Fahrversuch.
