@@ -149,6 +149,11 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
           confirmation.current?.close();
           void send('command/navigate-point',goal);
         }}>Losfahren</button>
+        {state&&!state.simulated&&<button disabled={!preview||!goal||goal.revision!==revision||!connected||!pose||!canNavigate||Boolean(activeNavigation)||pending} onClick={()=>{
+          if(!goal||!window.confirm('Experimentelle Testfahrt mit Kurven, kürzeren Stopps, Positionskorrektur und Anfahrhilfe. Nur vor Ort auf freier, ebener Fläche mit Abstand zu Treppen, Menschen und Tieren testen. Stopp griffbereit?'))return;
+          confirmation.current?.close();
+          void send('map/test-drive',goal);
+        }}>Testfahrt (einmalig)</button>}
       </div>
     </dialog>
  </section>;

@@ -105,6 +105,7 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 }
 
 type NavigationIO={
+  supervisedTest?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
@@ -183,12 +184,13 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 
 async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid) {
   const performance=io.clock??globalThis.performance;
-  // Experimental timings only under the simulator's virtual clock. Never
-  // shorten hardware settling or braking distances based on simulated gains.
-  const flow=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_FLOW==='1';
-  const curves=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_CURVES==='1';
-  const rollingFix=io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_ROLLING==='1'?new RollingFix():null;
-  const ramp=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_RAMP==='1';
+  // Explicit one-trip opt-in, never enabled on hardware by a simulator flag.
+  const test=io.supervisedTest===true&&!io.clock;
+  const enabled=(name:string)=>test||!!io.clock&&typeof process!=='undefined'&&process.env['XPLORER_SIM_'+name]==='1';
+  const flow=enabled('FLOW');
+  const curves=enabled('CURVES');
+  const rollingFix=enabled('ROLLING')?new RollingFix():null;
+  const ramp=enabled('RAMP');
   let requireStop=false;
   const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
@@ -540,9 +542,9 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         await delay(50,undefined,{signal});
         continue;
       }
-      // Virtual differential drive only. A free disk covers the axle sweep
+      // A free disk covers the axle sweep
       // between updates; never replace the normal scan or stopping checks.
-      const arc=curves&&!protectedPath&&!rugs.length&&!retry&&!assist&&blockedSince===null&&
+      const arc=curves&&(!test||motion==='forward'&&forwardDuty>0&&(bending||distance(pose,progressPose)>.01))&&!protectedPath&&!rugs.length&&!retry&&!assist&&blockedSince===null&&
         !arrived&&remaining>.42&&Math.abs(error)>(bending?.045:.115)&&Math.abs(error)<.40&&
         motion!=='turn'&&now-lastProgress<350&&local.openDisk()&&
         scan.ranges.every(r=>r===null||r>.36)&&!scanObstruction(scan,error)&&

@@ -59,6 +59,31 @@ class RoboticsTests(unittest.TestCase):
                 os.unlink(path)
                 server.server_close()
 
+    def test_curve_endpoint_never_falls_back_to_raw_pwm(self):
+        from local_api import serve
+        calls = []
+        def raw(l, r):
+            calls.append('raw')
+            return True
+        def curve(l, r):
+            calls.append((l, r))
+            return True
+        with tempfile.TemporaryDirectory() as directory:
+            for i, handler in enumerate((None, curve)):
+                path = str(Path(directory) / f'robot{i}.sock')
+                server = serve(path, lambda: {}, raw, curve_drive=handler)
+                try:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(2)
+                        client.connect(path)
+                        client.sendall(b'POST /curve-drive HTTP/1.0\r\nContent-Length: 7\r\n\r\n144 180')
+                        with client.makefile('rb') as response:
+                            self.assertIn(b'204' if handler else b'404', response.read().splitlines()[0])
+                finally:
+                    server.shutdown()
+                    server.server_close()
+        self.assertEqual(calls, [(144, 180)])
+
     def test_poles_match_the_viewer_mesh_at_scan_height(self):
         viewer = Path(__file__).resolve().parents[1] / 'docs/assembly/XPlorer-Konstruktionsverzeichnis.html'
         data = viewer.read_text(encoding='utf-8').split('window.XPLORER_STEP=', 1)[1].lstrip()

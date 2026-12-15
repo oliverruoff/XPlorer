@@ -11,7 +11,7 @@ from uuid import UUID
 from drive_balance import MAX_DUTY
 
 
-def serve(path, snapshot, manual_drive=None, mapping=None):
+def serve(path, snapshot, manual_drive=None, mapping=None, curve_drive=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == '/state':
@@ -44,7 +44,8 @@ def serve(path, snapshot, manual_drive=None, mapping=None):
                 self.send_response(204 if action(session) else 409)
                 self.end_headers()
                 return
-            if self.path != '/manual-drive' or manual_drive is None:
+            drive = {'/manual-drive': manual_drive, '/curve-drive': curve_drive}.get(self.path)
+            if drive is None:
                 self.send_error(404)
                 return
             try:
@@ -57,7 +58,7 @@ def serve(path, snapshot, manual_drive=None, mapping=None):
             except ValueError:
                 self.send_error(400)
                 return
-            self.send_response(204 if manual_drive(left, right) else 409)
+            self.send_response(204 if drive(left, right) else 409)
             self.end_headers()
 
     lock = open(path + '.lock', 'a', encoding='utf-8')

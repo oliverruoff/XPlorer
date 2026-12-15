@@ -17,6 +17,7 @@ from lidar_mask import PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
 from drive_balance import DriveBalance, MAX_DUTY
+from curve_lab import CurveDrive
 
 
 class Bridge(Node):
@@ -46,6 +47,7 @@ class Bridge(Node):
         self.wheel_segment = uuid4().hex
         self.controller_clock = None
         self.drive_command = (0, 0, 0.)
+        self.curve = CurveDrive()
         self.drive_balance = DriveBalance()
         self.drive_telemetry_at = -math.inf
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
@@ -97,9 +99,16 @@ class Bridge(Node):
                     raise serial.SerialException('no valid ESP32 telemetry for 1.5 seconds')
                 if not self.drive_ready():
                     self.drive_command = (0, 0, 0.)
-                left, right, expires = self.drive_command
+                command = self.drive_command
+                left, right, expires = command[:3]
                 active = (left or right) and now < expires
-                left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
+                if active and len(command) == 4:
+                    self.drive_balance.output(0, 0, now)
+                    left, right = self.curve.step((left, right), self.latest_wheels, self.preview.scale, int(time.time()*1000))
+                    active = left and right
+                else:
+                    self.curve.reset()
+                    left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
                 self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:
@@ -116,6 +125,7 @@ class Bridge(Node):
                 self.drive_command = (0, 0, 0.)
                 self.drive_telemetry_at = -math.inf
                 self.drive_balance = DriveBalance()
+                self.curve.reset()
                 self.latest_wheels = None
                 self.serial_line.clear()
                 self.discard_line = False
@@ -213,6 +223,7 @@ class Bridge(Node):
             wheels['channels'] = diagnostics[3:5] + diagnostics[1:3]
         if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= MAX_DUTY:
             wheels['motorDuty'] = motor_duty
+        wheels['curveReady'] = bool(self.wheels and reading and 'motorDuty' in wheels and not self.curve.failed)
         self.latest_wheels = wheels
         self.drive_balance.observe(counts, time.monotonic(), motor_duty, self.preview.scale)
         if self.wheels and reading:
@@ -250,6 +261,14 @@ class Bridge(Node):
     def drive_ready(self):
         return self.esp is not None and time.monotonic() - self.drive_telemetry_at <= .35
 
+    def curve_drive(self, left, right):
+        if (not self.drive_ready() or not self.latest_wheels or not self.latest_wheels.get('curveReady') or
+                self.curve.failed or max(left, right) != MAX_DUTY or min(left, right) not in (108, 126, 144, 162)):
+            self.drive_command = (0, 0, 0.)
+            return False
+        self.drive_command = (left, right, time.monotonic() + .18, 'curve')
+        return True
+
     def manual_drive(self, left, right):
         if not self.drive_ready():
             self.drive_command = (0, 0, 0.)
@@ -265,7 +284,7 @@ def main():
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
                                     'wheels': node.latest_wheels, 'driveReady': node.drive_ready(),
                                     'mappingReady': bool(node.mapping and node.mapping.ready())},
-                    node.manual_drive, node.mapping) if path else None
+                    node.manual_drive, node.mapping, node.curve_drive) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

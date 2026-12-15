@@ -64,6 +64,7 @@ export async function createApp(options:Options) {
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
+  let testRun:{failed:boolean}|null=null;
   let drivePending=false,wasDriving=false;
   let legacyDrive=false;
   let imuObservedAt=0;
@@ -111,15 +112,17 @@ export async function createApp(options:Options) {
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
   let floorBusy=false,floorGeneration=0,nextPhoto=0;
-  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
+  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure,supervisedTest)=>{
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
     let commandedMotion=false;
+    const run=supervisedTest?{failed:false}:null;
+    testRun=run;
     try {
       return await driveRoute(map,start,path,signal,{
-        failure,
+        failure,supervisedTest,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{
           const now=performance.now();
@@ -156,6 +159,10 @@ export async function createApp(options:Options) {
             if(robot.job?.status==='paused') deadline+=await robot.waitForNavigation(signal);
             if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
             const scan=robot.liveScan;
+            if(run&&(run.failed||legacyDrive||!wheels?.curveReady||!driveReady||navigationFault(wheels,scan))){
+              navigationDuty=[0,0];
+              throw Error('Testfahrt gestoppt: ROS-Brücke oder Sensordaten nicht bereit');
+            }
             const problem=!driveReady?'No motor controller response':navigationFault(wheels,scan);
             if(!problem&&scan&&wheels) return {scan,wheels};
             navigationDuty=[0,0];
@@ -179,6 +186,8 @@ export async function createApp(options:Options) {
         waitForResume:()=>robot.waitForNavigation(signal)
       },alignAtGoal,robot.store.revision(map.id).grid);
     } finally {
+      navigationDuty=[0,0];
+      testRun=null;
       if(commandedMotion) robot.pose=null;
     }
   };
@@ -610,6 +619,11 @@ export async function createApp(options:Options) {
     const {id,approve}=z.object({id:z.uuid(),approve:z.boolean()}).parse(req.body);
     return robot.confirmPoiDeletion(id,approve);
   });
+  app.post('/api/map/test-drive',req=>{
+    if(!driveAuthorized(req.raw.socket.remoteAddress)||options.simulated||!options.rosSocket)throw Error('Testfahrt nur am Roboter im freigegebenen Netz');
+    if(!wheels?.curveReady||legacyDrive||!driveReady)throw Error('Neue ROS-Brücke mit kalibrierten Encodern erforderlich');
+    return robot.command('navigate-point',req.body,true);
+  });
   app.post('/api/command/:tool',req=>{
     const {tool}=z.object({tool:z.string().refine(value=>Object.hasOwn(schemas,value))}).parse(req.params);
     if(!options.simulated&&(tool==='navigate-point'||tool==='navigate-to')&&!driveAuthorized(req.raw.socket.remoteAddress)) {
@@ -900,6 +914,9 @@ export async function createApp(options:Options) {
     let [left,right]=robot.navigating
       ?navigationDuty
       :[manualLease?.left??0,manualLease?.right??0];
+    const run=robot.navigating?testRun:null;
+    if(run&&(run.failed||legacyDrive||!wheels?.curveReady))left=right=0;
+    const curve=!!run&&left>0&&right>0&&left!==right;
     if(legacyDrive) {
       // Older bridges use different commands for encoder-balanced straight driving.
       if(left===right&&Math.abs(left)===108) left=right=Math.sign(left)*90;
@@ -910,10 +927,11 @@ export async function createApp(options:Options) {
     if(!left&&!right&&!wasDriving) return;
     wasDriving=Boolean(left||right);
     drivePending=true;
-    writeManualDrive(options.rosSocket,left,right,limited=>{
+    writeManualDrive(options.rosSocket,left,right,(limited,accepted)=>{
       legacyDrive ||= limited;
+      if(run&&!accepted){run.failed=true;if(run===testRun)navigationDuty=[0,0];}
       drivePending=false;
-    });
+    },curve);
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{

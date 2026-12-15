@@ -3,10 +3,30 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'software' / 'ros'))
-from curve_lab import CurveLab
+from curve_lab import CurveLab, CurveDrive
 
 
 class CurveTests(unittest.TestCase):
+    def test_bridge_duplicates_timeout_and_reset(self):
+        drive = CurveDrive()
+        sample = dict(left=0, right=0, observedAt=1000, curveReady=True)
+        def step(now):
+            return drive.step((144, 180), sample, (1., -1.), now)
+        first = step(1000)
+        self.assertNotEqual(first, (144, 180))
+        self.assertTrue(all(0 < duty <= 180 for duty in first))
+        self.assertEqual(step(1040), first)
+        sample.update(left=180, right=-234, observedAt=1100)
+        self.assertTrue(all(step(1100)))
+        self.assertEqual(step(1251), (0, 0))
+        sample.update(observedAt=1260)
+        self.assertEqual(step(1260), (0, 0))
+        drive.reset()
+        self.assertEqual(step(1260), first)
+        sample.update(observedAt=1360)
+        self.assertEqual(step(1360), (0, 0))
+        self.assertTrue(drive.failed)
+
     def test_exact_ratio_does_not_trigger_straight_correction(self):
         for left, right in [(140, 180), (180, 140), (108, 180)]:
             c = CurveLab()

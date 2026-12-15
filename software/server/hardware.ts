@@ -15,6 +15,7 @@ const motorDuty=z.int().min(-driveSpeeds.fast.maxDuty).max(driveSpeeds.fast.maxD
 const wheelSample=z.object({
   left:z.int(),right:z.int(),observedAt:z.number(),
   motorDuty:z.tuple([motorDuty,motorDuty]).optional(),
+  curveReady:z.boolean().optional(),
   channels:z.tuple([z.int(),z.int(),z.int(),z.int()]).optional(),
   pose:z.object({
     x:z.number(),y:z.number(),yaw:z.number(),track:z.number().positive(),
@@ -72,18 +73,19 @@ export async function mappingRequest(socketPath:string,path:'/mapping'|'/mapping
 export const legacyDriveLimit=150;
 export const limitWheelDuty=(duty:number,limit:number)=>Math.max(-limit,Math.min(limit,duty));
 
-export function writeManualDrive(socketPath:string,left:number,right:number,done:(limited:boolean)=>void) {
+export function writeManualDrive(socketPath:string,left:number,right:number,done:(limited:boolean,accepted:boolean)=>void,curve=false) {
   const body=`${left} ${right}`;
-  let limited=false;
+  let limited=false,accepted=false;
   const request=sendRequest({
-    socketPath,path:'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
+    socketPath,path:curve?'/curve-drive':'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
   },response=>{
-    limited=response.statusCode===400&&Math.max(Math.abs(left),Math.abs(right))>legacyDriveLimit;
+    accepted=response.statusCode===204;
+    limited=!curve&&response.statusCode===400&&Math.max(Math.abs(left),Math.abs(right))>legacyDriveLimit;
     response.resume();
   });
   request.on('timeout',()=>request.destroy());
   request.on('error',()=>{});
-  request.on('close',()=>done(limited));
+  request.on('close',()=>done(limited,accepted));
   request.end(body);
 }
 

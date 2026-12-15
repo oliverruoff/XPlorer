@@ -1,6 +1,6 @@
-"""Offline encoder controller for the simulator's forward arc requests.
+"""Experimental encoder controller for supervised forward arc requests.
 
-Not imported by the bridge. Inputs are velocity ratios, NOT raw motor PWM.
+Inputs are velocity ratios, NOT raw motor PWM.
 """
 from math import isfinite
 from drive_balance import DriveBalance, MAX_DUTY
@@ -57,3 +57,31 @@ class CurveLab:
                 self.integral[i] = correction
             result.append(round(bounded))
         return tuple(result)
+
+
+class CurveDrive:
+    """Consume each encoder frame once, latch faults until a non-arc command."""
+    def __init__(self):
+        self.controller = CurveLab()
+        self.reset()
+
+    def reset(self):
+        self.controller.stop()
+        self.stamp = None
+        self.output = (0, 0)
+        self.failed = False
+
+    def step(self, command, wheels, scales, now):
+        if self.failed:
+            return 0, 0
+        stamp = wheels['observedAt'] if wheels else 0
+        if (not wheels or not wheels.get('curveReady') or not 0 <= now - stamp <= 150 or
+                self.stamp is not None and stamp < self.stamp):
+            self.failed = True
+            return 0, 0
+        if stamp != self.stamp:
+            self.stamp = stamp
+            self.output = self.controller.update(command, (wheels['left'], wheels['right']), stamp / 1000, scales)
+            if self.output == (0, 0):
+                self.failed = True
+        return self.output
