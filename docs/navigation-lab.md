@@ -49,6 +49,21 @@ Seed 42, direkt: 16/56 → 56/56 erreicht, 7 → 0 Kollisionen, 41 → 0 Agenten
 
 597 von 616 Fahrten schafften es ohne Rückfrage, 17 nach simuliertem Retry. Zwei Stopps bei Stress-Seed 2026: Küche → Büro (zu eng) und Küche → Abstellkammer (Position nicht bestätigt). Kleinster gemessener Abstand im Modell: 1,21 cm. Das ist keine garantierte Sicherheitsreserve am Gerät. Gleiche Karte und teils gleiche Seeds wie bei der Entwicklung, kein unabhängiger Nachweis für andere Wohnungen.
 
+## Experiment: Fahrfluss (nur virtuelle Uhr, standardmäßig aus)
+
+`XPLORER_SIM_FLOW=1` beginnt nach 100 statt 200 ms mit der Stillstandsprüfung und wechselt erst bei 36/23 statt 45/30 cm aus dem schnellen/normalen Profil. Die zwei unabhängigen Messungen bleiben erforderlich. Kein Kurvenregler: Die reale Bridge regelt ungleiche Radbefehle nicht wie Geradeausprofile nach (`software/ros/drive_balance.py`).
+
+```sh
+OUT=$(mktemp -d)
+TIMING=bridge XPLORER_SIM_FLOW=0 node scripts/benchmark.mjs "$OUT/base" 42
+TIMING=bridge XPLORER_SIM_FLOW=1 node scripts/benchmark.mjs "$OUT/flow" 42
+node scripts/compare-flow.mjs "$OUT/base" "$OUT/flow"
+```
+
+Für Stress beide Male `TIMING=rough` und Seed `2026` verwenden. Nur identische Zielarten vergleichen. Zeiten, Stoppbefehle und Befehlswechsel zählen nur auf beiderseits erfolgreichen Fahrten. Befehlswechsel sind kein gemessener mechanischer Ruck. Bei neu fehlgeschlagenen Fahrten, Kollision oder fehlendem Endstopp meldet der Vergleich einen Fehler.
+
+Bridge, Seed 42: beide 56/56 ohne Kollision. 1757,4 → 1681,1 s, aber 464 → 465 Stoppbefehle, 3919 → 4112 Befehlswechsel und 3,10 → 2,61 cm kleinster Modellabstand. Keine Freigabe für echte Fahrten.
+
 ## Teppichversuche
 
 Im Szenariomenü stehen schräge Anfahrt, Wenden, Umweg, eine unüberwindbare Kante und ein **synthetischer** Teppich auf der Strecke Wohnzimmer → Esszimmer zur Wahl. „Ohne Teppichmarkierung vergleichen“ lässt die Physik unverändert und entfernt nur die Information für den Planer. Die violette Fläche bleibt zur Kontrolle sichtbar. `node --test tests/carpet.test.ts` prüft unter anderem fünf Rausch-Seeds. Eine Blockade zählt einen Übergang in Stillstand, nicht zwingend einen fehlgeschlagenen Fahrversuch.

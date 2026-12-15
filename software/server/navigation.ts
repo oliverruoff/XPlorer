@@ -171,6 +171,10 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 
 async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid) {
   const performance=io.clock??globalThis.performance;
+  // Experimental timings only under the simulator's virtual clock. Never
+  // shorten hardware settling or braking distances based on simulated gains.
+  const flow=!!io.clock&&typeof process!=='undefined'&&process.env.XPLORER_SIM_FLOW==='1';
+  const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
   const live=liveMap(map,io.observe,io.movingBuffer);
@@ -387,7 +391,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         }
         // Confirm stillness from distinct encoder and scan frames rather
         // than idling for a fixed 650 ms at every localization checkpoint.
-        await delay(200,undefined,{signal});
+        await delay(flow?100:200,undefined,{signal});
         let candidate:Pose|null=null,previousStop:Pose|null=null;
         let lastWheelTime=wheels.observedAt;
         let confirmed:Pose|null=null;
@@ -506,7 +510,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       const rolling=motion==='forward'&&distance(pose,progressPose)>.01;
       if(!turning&&rolling&&Math.abs(error)<=.12) {
         // Use the higher profile only with enough room to slow down at the next waypoint.
-        for(const [minimum,profile] of [[.45,driveSpeeds.fast],[.30,driveSpeeds.normal]] as const) {
+        for(const [minimum,profile] of [[fastDistance,driveSpeeds.fast],[normalDistance,driveSpeeds.normal]] as const) {
           if(remaining>=minimum&&profile.maxDuty>duty&&!scanObstruction(scan,null,profile.maxDuty)) {
             duty=profile.maxDuty;
             break;
@@ -517,8 +521,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         const fastStart=motion===null&&remaining>1&&segmentFree(map,pose,{
           x:pose.x+.45*Math.cos(pose.heading),y:pose.y+.45*Math.sin(pose.heading)
         })&&!scanObstruction(scan,null,driveSpeeds.fast.maxDuty);
-        const heldDuty=fastStart||remaining>.45&&forwardDuty===driveSpeeds.fast.maxDuty?driveSpeeds.fast.maxDuty:
-          remaining>.75||remaining>.30&&forwardDuty===driveSpeeds.normal.maxDuty?driveSpeeds.normal.maxDuty:0;
+        const heldDuty=fastStart||remaining>fastDistance&&forwardDuty===driveSpeeds.fast.maxDuty?driveSpeeds.fast.maxDuty:
+          remaining>.75||remaining>normalDistance&&forwardDuty===driveSpeeds.normal.maxDuty?driveSpeeds.normal.maxDuty:0;
         if(heldDuty>duty&&!scanObstruction(scan,null,heldDuty)) duty=heldDuty;
       }
       // When reducing speed, still protect the stopping distance of the last command.
