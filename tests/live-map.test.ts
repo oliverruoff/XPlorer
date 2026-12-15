@@ -76,21 +76,13 @@ test('hardware preview and initial navigation use confirmed live clearing before
     robot.scan={...robot.scan,observedAt:robot.scan.observedAt+1};
     assert.ok(robot.previewNavigation(target).points.length>1);
     let received:Revision|null=null;
-    const trials:boolean[]=[];
-    robot.hardwareNavigation=async(map,_path,_signal,_align,_failure,test)=>{
-      trials.push(Boolean(test));received=map;return 0;
-    };
+    robot.hardwareNavigation=async map=>{received=map;return 0;};
     robot.command('navigate-point',target);
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(received);
     assert.equal((received as Revision).grid.cells[30*60+40],0);
     assert.equal(store.revision(saved.id).grid.cells[30*60+40],100);
     assert.equal(robot.job?.status,'completed');
-    robot.command('navigate-point',target,true);
-    await new Promise(resolve=>setImmediate(resolve));
-    robot.command('navigate-point',target);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(trials,[false,true,false]);
   } finally {
     store.db.close();
     rmSync(directory,{recursive:true,force:true});

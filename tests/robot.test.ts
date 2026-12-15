@@ -94,7 +94,7 @@ test('a forward stall tries every drive profile without reversing into an obstac
   assert.equal(finalDuty,0);
 });
 
-test('a clear long leg starts at normal duty and accelerates after wheel progress',async()=>{
+test('near an obstacle the long leg starts at normal duty and accelerates once clear',async()=>{
   const start={x:0,y:0,heading:0};
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
   const controller=new AbortController();
@@ -103,7 +103,9 @@ test('a clear long leg starts at normal duty and accelerates after wheel progres
     async read() {
       const observedAt=Date.now();
       const x=commands.has(144)?.02:0;
-      return {scan:{ranges:Array.from({length:360},()=>2),yaw:0,observedAt},
+      const ranges=Array.from({length:360},()=>2);
+      if(!x)ranges[90]=.33;
+      return {scan:{ranges,yaw:0,observedAt},
         wheels:{left:0,right:0,observedAt,pose:{...start,x,yaw:0,track:.18,calibrated:true,segment:'test'}}};
     },
     drive(left) {
@@ -128,8 +130,10 @@ test('a moving robot keeps driving through a small heading error in a clear corr
         wheels:{left:0,right:0,observedAt,pose}};
     },
     drive(left,right) {
-      assert.equal(left,right);
-      if(left>0&&++forwardCommands===2) controller.abort();
+      if(!left&&!right)return;
+      if(!forwardCommands)assert.deepEqual([left,right],[180,180]);
+      else assert.deepEqual([left,right],[180,144]); // roll through a rightward correction
+      if(++forwardCommands===2) controller.abort();
     },
     pose() {}
   },false),{name:'AbortError'});

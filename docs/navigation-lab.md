@@ -1,12 +1,12 @@
 # XPlorer Navigation Lab
 
-## Beaufsichtigte Testfahrt auf dem Roboter
+## Standardnavigation auf dem Roboter
 
-**Opt-in pro Kartenpunkt**, kein Betrieb ohne Aufsicht. Zuerst Dashboard und Server aus demselben Stand bauen und installieren (`npm ci`, `npm run build`). Auch das ROS-Image neu bauen (`docker build -t xplorer-ros software/ros`) und den Container mit der bisherigen Geräte-, Socket- und Kalibrierungskonfiguration aus diesem Image neu erstellen. Ein Neustart des alten Containers genügt nicht. Siehe `docs/setup/software.md`. Kein Firmware-Update erforderlich für diesen Softwarewechsel.
+**Alle Karten- und Raumziele nutzen automatisch die neue Navigation**, unabhängig davon, ob sie über das Dashboard, Sprache oder eine Routine angefordert werden. Kein zusätzlicher Schalter. Die manuelle Steuerung ist unverändert. Bis zur Hardwarevalidierung nur unter Aufsicht betreiben. Zuerst Dashboard und Server aus demselben Stand bauen und installieren (`npm ci`, `npm run build`). Auch das ROS-Image neu bauen (`docker build -t xplorer-ros software/ros`) und den Container mit der bisherigen Geräte-, Socket- und Kalibrierungskonfiguration aus diesem Image neu erstellen. Ein Neustart des alten Containers genügt nicht. Siehe `docs/setup/software.md`. Kein Firmware-Update erforderlich für diesen Softwarewechsel.
 
-Vor Ort freie, ebene Fläche fern von Treppen, Menschen und Tieren wählen. Stoppmöglichkeit vorab überprüfen. In der Übersicht lokalisieren, auf der Karte ein nahes freies Ziel wählen und **Testfahrt (einmalig)** bestätigen. Zuerst eine kurze Gerade, dann eine flache Kurve testen. Bei unerwartetem Verhalten sofort stoppen. Das normale „Losfahren“, Raumfahrten, Routinen und manuelles Fahren bleiben unverändert. Kein persistenter Schalter. Nicht per Umgebungsvariable auf Hardware aktivierbar.
+Vor Ort freie, ebene Fläche fern von Treppen, Menschen und Tieren wählen. Stoppmöglichkeit vorab überprüfen. In der Übersicht lokalisieren, auf der Karte ein nahes freies Ziel wählen und wie gewohnt „Losfahren“ drücken. Zuerst eine kurze Gerade, dann eine flache Kurve testen. Bei unerwartetem Verhalten sofort stoppen.
 
-Die Testfahrt kombiniert FLOW, CURVES, ROLLING und RAMP; diese Kombination ist nicht auf dem Gerät validiert. Hardware-Kurven nur aus der Vorwärtsbewegung, mit separatem `/curve-drive`-Befehl an die neue Bridge und Encoderregelung. Keine Weiterleitung als manuelle PWM bei fehlender Unterstützung. Alte Bridge, fehlende Kalibrierung oder fehlende Motor-Telemetrie sperren die Testfahrt. Das Motor- und Lastmodell bleibt ausschließlich im Simulator. Die folgenden Einzelmessungen gelten nicht für das kombinierte Hardwareprofil.
+Die Standardnavigation kombiniert FLOW, CURVES, ROLLING und RAMP; diese Kombination ist nicht auf dem Gerät validiert. Hardware-Kurven nur aus der Vorwärtsbewegung, mit separatem `/curve-drive`-Befehl an die neue Bridge und Encoderregelung. Keine Weiterleitung als manuelle PWM bei fehlender Unterstützung. Alte Bridge, fehlende Kalibrierung oder fehlende Motor-Telemetrie sperren die Navigation. Das Motor- und Lastmodell bleibt ausschließlich im Simulator. Die folgenden Einzelmessungen gelten nicht für das kombinierte Hardwareprofil.
 
 Node 24+, `npm ci`. Ohne ROS, Roboter oder Modellzugang:
 
@@ -85,7 +85,7 @@ Vergleich zu main 5a0c5dd, ohne SIM_FLOW:
 
 Keine Kollisionen und keine neu fehlgeschlagenen Fahrten in diesen beiden Läufen. Sechs Stressfahrten vom gleichen Start bleiben erfolglos. Zeit und Bewegungszahlen jeweils nur für gemeinsame Erfolge. Nicht unabhängig validiert.
 
-`software/ros/curve_lab.py` regelt in der beaufsichtigten Testfahrt unterschiedliche Encoder-Sollwerte mit interpolierter Vorsteuerung. Die Fahrsimulation verwendet diese Regelung nicht. Die Simulation nimmt ideale Proportionalität der Radgeschwindigkeiten zu den Befehlen an. Die normale manuelle Schnittstelle behandelt ungleiche Werte als rohe PWM und ist nicht für diese Kurvenbefehle geeignet. Tests: `python3 -B -m unittest discover -s tests -p test_curve_lab.py` und `node --test tests/curve-lab.test.ts`.
+`software/ros/curve_lab.py` regelt in der Hardware-Navigation unterschiedliche Encoder-Sollwerte mit interpolierter Vorsteuerung. Die Fahrsimulation verwendet diese Regelung nicht. Die Simulation nimmt ideale Proportionalität der Radgeschwindigkeiten zu den Befehlen an. Die normale manuelle Schnittstelle behandelt ungleiche Werte als rohe PWM und ist nicht für diese Kurvenbefehle geeignet. Tests: `python3 -B -m unittest discover -s tests -p test_curve_lab.py` und `node --test tests/curve-lab.test.ts`.
 
 ## Positionskorrektur während der Fahrt (nur Simulation)
 
