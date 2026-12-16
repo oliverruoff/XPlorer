@@ -46,7 +46,7 @@ def world():
       <link name="base_link"><inertial><pose>-.045 0 .08 0 0 0</pose><mass>2</mass>
       <inertia><ixx>.007</ixx><iyy>.012</iyy><izz>.014</izz></inertia></inertial>
       <collision name="body"><pose>-.045 0 .085 0 0 0</pose><geometry><box><size>.24 .15 .12</size></box></geometry></collision>
-      <visual name="body"><pose>-.045 0 .085 0 0 0</pose><geometry><box><size>.24 .15 .12</size></box></geometry></visual>
+      <visual name="body_visual"><pose>-.045 0 .085 0 0 0</pose><geometry><box><size>.24 .15 .12</size></box></geometry></visual>
       <collision name="skid"><pose>-.13 0 .015 0 0 0</pose><geometry><sphere><radius>.015</radius></sphere></geometry>
       <surface><friction><ode><mu>.01</mu><mu2>.01</mu2></ode></friction></surface></collision>
       <sensor name="imu" type="imu"><topic>/imu</topic><update_rate>100</update_rate><gz_frame_id>base_link</gz_frame_id></sensor>

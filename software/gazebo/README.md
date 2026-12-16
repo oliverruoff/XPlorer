@@ -10,6 +10,8 @@ python3 software/gazebo/world.py > /tmp/xplorer.sdf && gz sdf -k /tmp/xplorer.sd
 ros2 launch ./software/gazebo/flat.launch.py
 ```
 
+For a server without a display, prefix the launch command with `XPLORER_HEADLESS=1`. For software rendering on Mesa, also set `LIBGL_ALWAYS_SOFTWARE=1`. GPU LiDAR still needs a working EGL implementation. Stop headless sessions with Ctrl+C.
+
 Use a dedicated simulation domain, never the hardware domain. Repeat `source` and `export` in each terminal. In a second terminal:
 
 ```bash

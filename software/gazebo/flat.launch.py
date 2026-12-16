@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from runpy import run_path
 from tempfile import NamedTemporaryFile
@@ -17,7 +18,8 @@ def generate_launch_description():
     model = run_path(str(root / 'world.py'))
     with NamedTemporaryFile(mode='w', suffix='.sdf', delete=False) as sdf:
         sdf.write(model['world']())
-    sim = ExecuteProcess(cmd=['gz', 'sim', '-r', sdf.name], output='screen')
+    flags = ['-s', '--headless-rendering'] if os.getenv('XPLORER_HEADLESS') == '1' else []
+    sim = ExecuteProcess(cmd=['gz', 'sim', '-r', *flags, sdf.name], output='screen')
     bridge = Node(package='ros_gz_bridge', executable='parameter_bridge', arguments=[
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
         '/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
