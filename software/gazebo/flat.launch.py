@@ -23,6 +23,8 @@ def generate_launch_description():
     poses = []
     if os.getenv('XPLORER_WORLD') == 'Erdgeschoss_v1':
         poses = ['/world/flat/dynamic_pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V']
+    if os.getenv('XPLORER_CROSSING') == '1':
+        poses.append('/walker@geometry_msgs/msg/Twist]gz.msgs.Twist')
     bridge = Node(package='ros_gz_bridge', executable='parameter_bridge',
                   remappings=[('/cmd_vel', '/xplorer_sim/cmd_vel')], arguments=[
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',

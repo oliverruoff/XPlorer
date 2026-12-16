@@ -81,6 +81,20 @@ def world():
         room, spawn = ground_floor()
     elif layout != 'flat':
         raise ValueError(f'Unknown XPLORER_WORLD: {layout}')
+    walker = ''
+    if os.getenv('XPLORER_CROSSING') == '1':
+        if layout != 'Erdgeschoss_v1':
+            raise ValueError('Crossing requires Erdgeschoss_v1')
+        case = json.loads(Path(__file__).with_name('crossing.json').read_text())
+        x, y, yaw = case['axle']
+        spawn = f'{x} {y} .001 0 0 {yaw}'
+        x, y = case['walker']
+        radius = case['radius']
+        body = shape(f'<cylinder><radius>{radius}</radius><length>1.7</length></cylinder>', '.9 .4 .1')
+        walker = f'''<model name="walker"><pose>{x} {y} .86 0 0 0</pose>
+          <link name="body"><gravity>false</gravity><inertial><mass>75</mass></inertial>{body}</link>
+          <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
+          <topic>/walker</topic></plugin></model>'''
     factor = float(os.getenv('XPLORER_SIM_RATE', '1'))
     if not 0 < factor <= 1:
         raise ValueError('XPLORER_SIM_RATE must be in (0, 1]')
@@ -112,7 +126,7 @@ def world():
       <topic>/cmd_vel</topic><odom_topic>/odom</odom_topic><tf_topic>/tf</tf_topic>
       <frame_id>odom</frame_id><child_frame_id>base_link</child_frame_id><odom_publish_frequency>50</odom_publish_frequency>
       <max_linear_velocity>.34</max_linear_velocity><max_angular_velocity>2</max_angular_velocity>
-      </plugin></model></world></sdf>'''
+      </plugin></model>{walker}</world></sdf>'''
 
 
 if __name__ == '__main__':

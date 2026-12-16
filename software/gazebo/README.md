@@ -28,7 +28,32 @@ XPLORER_HEADLESS=1 XPLORER_SIM_RATE=.35 LIBGL_ALWAYS_SOFTWARE=1 \
   ros2 launch --launch-prefix 'taskset -c 2' --launch-prefix-filter '^async_slam_toolbox_node$' ./software/gazebo/flat.launch.py
 ```
 
-## Erdgeschoss_v1: Büro → Wohnzimmer → Küche
+## Production navigation in Gazebo (recommended)
+
+Use Node.js 24 and ROS 2 Jazzy. From the repository root in **both** terminals, first source ROS, then use an isolated simulation domain/partition and select the identical world:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=90 GZ_PARTITION=xplorer_nav ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export XPLORER_WORLD=Erdgeschoss_v1 XPLORER_CROSSING=1
+# Optional for both: export XPLORER_HEADLESS=1 LIBGL_ALWAYS_SOFTWARE=1
+```
+
+```bash
+# Terminal 1: fresh simulator, no teleop or other drive script
+ros2 launch ./software/gazebo/flat.launch.py
+# Terminal 2: wait for startup, then run once and evaluate the JSONL log
+python3 software/gazebo/navigation_bridge.py > /tmp/crossing.jsonl
+python3 software/gazebo/crossing_report.py /tmp/crossing.jsonl
+```
+
+Stop the simulator after each run, especially if interrupted: Gazebo retains velocity commands. For a regular run unset `XPLORER_CROSSING` in both terminals before launch; the robot starts in Büro, with a named destination passed to `navigation_bridge.py`, e.g. `Küche` (default: Wohnzimmer). The crossing report applies only to the default crossing scenario.
+
+The crossing starts on the last approach to Wohnzimmer. After 1.6 simulated seconds a 38 cm diameter cylinder moves sideways at 0.8 m/s for one second, then stays in the path. This tests moving geometry, not person recognition. `crossing.json` specifies both spawn poses and the walk. The navigation process receives **only** the configured start, saved map, 360 binned LiDAR ranges and wheel odometry. Ground truth goes into the evaluation log only. A passing report requires the walker at the crossing, a route update after movement begins, no sampled footprint overlap, controller completion and a final LiDAR position within 10 cm of the goal. The sampled gap is not a continuous collision or safety guarantee.
+
+The Node adapter runs `corridor`, `driveRoute` with all hardware control branches, live mapping, `changes` and the default 40 cm movement buffer. Simulated time drives the controller. It uses `straightSpeed` and `motorStep` from the existing motor model, with the simulator's provisional gain for unequal duties. Gazebo limits the resulting Twist. This is not a firmware emulator: tire slip, pivot gain, motor lag, hardware latency, LiDAR blind spots and chassis dimensions need calibration. No camera, learned floor patches, external recovery agent or hardware driver is connected. No hardware settings are changed.
+
+## Ground-truth demo only: Büro → Wohnzimmer → Küche
 
 From the repository root, with the isolated simulation environment above:
 

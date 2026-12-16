@@ -106,6 +106,8 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 
 type NavigationIO={
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
+  // Gazebo uses simulated time but must follow the production controller branches.
+  fullController?:boolean;
   help?:Help;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
@@ -184,7 +186,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid) {
   const performance=io.clock??globalThis.performance;
   // All real routes use the full controller. Only the simulator isolates features for A/B runs.
-  const hardware=!io.clock;
+  const hardware=!io.clock||io.fullController===true;
   const enabled=(name:string)=>hardware||typeof process!=='undefined'&&process.env['XPLORER_SIM_'+name]==='1';
   const flow=enabled('FLOW');
   const curves=enabled('CURVES');
