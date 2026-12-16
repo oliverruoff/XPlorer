@@ -4,7 +4,7 @@ from runpy import run_path
 from tempfile import NamedTemporaryFile
 
 from ament_index_python.packages import get_package_share_directory
-from launch.actions import IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch import LaunchDescription
 from launch.actions import ExecuteProcess, RegisterEventHandler, EmitEvent, OpaqueFunction
@@ -20,7 +20,8 @@ def generate_launch_description():
         sdf.write(model['world']())
     flags = ['-s', '--headless-rendering'] if os.getenv('XPLORER_HEADLESS') == '1' else []
     sim = ExecuteProcess(cmd=['gz', 'sim', '-r', *flags, sdf.name], output='screen')
-    bridge = Node(package='ros_gz_bridge', executable='parameter_bridge', arguments=[
+    bridge = Node(package='ros_gz_bridge', executable='parameter_bridge',
+                  remappings=[('/cmd_vel', '/xplorer_sim/cmd_vel')], arguments=[
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
         '/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
         '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
@@ -38,5 +39,9 @@ def generate_launch_description():
     return LaunchDescription([
         RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(
             function=lambda context: Path(sdf.name).unlink(missing_ok=True))])),
-        RegisterEventHandler(OnProcessExit(target_action=sim, on_exit=[EmitEvent(event=Shutdown())])),
-        sim, bridge, laser, slam])
+        *[RegisterEventHandler(OnProcessExit(target_action=process,
+            on_exit=[EmitEvent(event=Shutdown(reason='Simulation component exited'))]))
+          for process in (sim, bridge, laser)],
+        SetEnvironmentVariable('OMP_NUM_THREADS', '1'),
+        SetEnvironmentVariable('OPENBLAS_NUM_THREADS', '1'),
+        sim, bridge, laser, TimerAction(period=3.0, actions=[slam])])

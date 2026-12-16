@@ -10,15 +10,26 @@ python3 software/gazebo/world.py > /tmp/xplorer.sdf && gz sdf -k /tmp/xplorer.sd
 ros2 launch ./software/gazebo/flat.launch.py
 ```
 
-For a server without a display, prefix the launch command with `XPLORER_HEADLESS=1`. For software rendering on Mesa, also set `LIBGL_ALWAYS_SOFTWARE=1`. GPU LiDAR still needs a working EGL implementation. Stop headless sessions with Ctrl+C.
+For a server without a display, prefix the launch command with `XPLORER_HEADLESS=1`. On slower CPUs, `XPLORER_SIM_RATE=0.35` targets 35% of real time without changing the physics step or simulated sensor rates. The default is `1`. For software rendering on Mesa, also set `LIBGL_ALWAYS_SOFTWARE=1`. GPU LiDAR still needs a working EGL implementation. Stop headless sessions with Ctrl+C.
 
 Use a dedicated simulation domain, never the hardware domain. Repeat `source` and `export` in each terminal. In a second terminal:
 
 ```bash
 ros2 topic hz /mapping_scan  # expect ~10 Hz at real time; Ctrl+C
-ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p repeat_rate:=10.0 -p key_timeout:=0.5 -p speed:=0.2
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/xplorer_sim/cmd_vel -p repeat_rate:=10.0 -p key_timeout:=0.5 -p speed:=0.2
 ```
 
 Drive straight with `i` through the 80 cm doorway; `k` stops. Stop before closing teleop: the simulated drive retains its last command. Run `rviz2` in another terminal, fixed frame `map`, add Map `/map` and LaserScan `/mapping_scan` (Best Effort). Verify the partition stays fixed while driving and `/odom` changes. Close Gazebo to end the session.
+
+On the isolated CPU-only test host, running Gazebo, TF, the bridge and SLAM in separate processes with SLAM pinned to one CPU gave two consecutive passes. To request equivalent affinity on a native Linux ROS installation (replace `2` with an allowed CPU from `taskset -pc $$`):
+
+```bash
+XPLORER_HEADLESS=1 XPLORER_SIM_RATE=.35 LIBGL_ALWAYS_SOFTWARE=1 \
+  ros2 launch --launch-prefix 'taskset -c 2' --launch-prefix-filter '^async_slam_toolbox_node$' ./software/gazebo/flat.launch.py
+```
+
+## Automated drive
+
+Start a fresh simulation as above, without teleop. In a second terminal with the same ROS environment, run `python3 -u software/gazebo/drive_test.py`. Only use this with the simulated robot. The script waits for sensors, a map and the simulation velocity subscriber, drives 3 m through the doorway, then turns left 90° to face the sofa. It checks odometry against front lidar distances, sensor freshness and a changed occupancy grid. A failure exits nonzero. Restart Gazebo before each run. Stop the simulator if the test process is forcibly interrupted.
 
 Uses the [provisional track and laser transform](../../docs/setup/software.md), nominal STEP wheel diameter and repository SLAM config. Generic two-room layout; chassis, mass, inertia, friction, skid and scan noise are estimates. Idealized wheel odometry, no LD19 support shadows, hardware EKF, dashboard connection, Nav2 or docking. Do not infer real clearance or positioning accuracy from this model.

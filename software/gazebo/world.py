@@ -1,5 +1,6 @@
 """Generate a standalone Harmonic world. Dimensions in metres."""
 from math import pi
+import os
 
 RADIUS, TRACK = .03425, .180
 LASER = '-0.0665 0 0.15775 0 0 -1.53589'
@@ -36,7 +37,12 @@ def world():
         ('south', 0, -2, 6, .1), ('west', -3, 0, .1, 4), ('east', 3, 0, .1, 4),
         ('partition_a', 0, 1.2, .1, 1.6), ('partition_b', 0, -1.2, .1, 1.6),
         ('sofa', 1.5, 1.4, 1.8, .7), ('cabinet', -1, -1.5, 1, .6)])
+    factor = float(os.getenv('XPLORER_SIM_RATE', '1'))
+    if not 0 < factor <= 1:
+        raise ValueError('XPLORER_SIM_RATE must be in (0, 1]')
     return f'''<sdf version="1.10"><world name="flat">
+      <physics name="flat_physics" type="ignored"><max_step_size>0.001</max_step_size>
+      <real_time_factor>{factor}</real_time_factor></physics>
       <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
       <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
       <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>
