@@ -28,7 +28,27 @@ XPLORER_HEADLESS=1 XPLORER_SIM_RATE=.35 LIBGL_ALWAYS_SOFTWARE=1 \
   ros2 launch --launch-prefix 'taskset -c 2' --launch-prefix-filter '^async_slam_toolbox_node$' ./software/gazebo/flat.launch.py
 ```
 
-## Automated drive
+## Erdgeschoss_v1: Büro → Wohnzimmer → Küche
+
+From the repository root, with the isolated simulation environment above:
+
+```bash
+# Terminal 1: the generator itself needs only Python's standard library
+export XPLORER_WORLD=Erdgeschoss_v1
+python3 software/gazebo/world.py > /tmp/eg.sdf && gz sdf -k /tmp/eg.sdf
+ros2 launch ./software/gazebo/flat.launch.py
+
+# Terminal 2: same ROS domain/partition; no teleop, fresh world only
+# Planner dependencies: python3-numpy python3-scipy python3-pil
+python3 software/gazebo/ground_route.py > /tmp/route.json
+python3 software/gazebo/ground_drive.py /tmp/route.json > /tmp/drive.txt
+```
+
+Unset `XPLORER_WORLD` for the original two-room test. The internal world name remains `flat`. The backup is read only. Occupied cells (≥50) become merged 65 cm-high collision and visual boxes in map coordinates. Unknown space is not a wall. Heights, stairs, materials and carpets cannot be recovered from this 2-D scan. Dense geometry can run well below real time on CPU.
+
+The offline route excludes unknown and keep-out cells (Treppe); these are **not physical barriers** for teleop. The demo uses the world pose of the only dynamic model, odometry timestamps and a temporary speed ramp, not Nav2, a SLAM-estimated pose or the hardware motor controller. It checks arrival position, not final heading. Forward LiDAR is logged, not used to steer. Columns: simulation seconds, world x/y/yaw, requested m/s and rad/s, goals reached, front scan metres, waypoint index. Stop Gazebo if interrupted. Run tests with `python3 -m unittest discover -s software/gazebo`.
+
+## Automated drive (default layout only)
 
 Start a fresh simulation as above, without teleop. In a second terminal with the same ROS environment, run `python3 -u software/gazebo/drive_test.py`. Only use this with the simulated robot. The script waits for sensors, a map and the simulation velocity subscriber, drives 3 m through the doorway, then turns left 90° to face the sofa. It checks odometry against front lidar distances, sensor freshness and a changed occupancy grid. A failure exits nonzero. Restart Gazebo before each run. Stop the simulator if the test process is forcibly interrupted.
 

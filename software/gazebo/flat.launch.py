@@ -20,6 +20,9 @@ def generate_launch_description():
         sdf.write(model['world']())
     flags = ['-s', '--headless-rendering'] if os.getenv('XPLORER_HEADLESS') == '1' else []
     sim = ExecuteProcess(cmd=['gz', 'sim', '-r', *flags, sdf.name], output='screen')
+    poses = []
+    if os.getenv('XPLORER_WORLD') == 'Erdgeschoss_v1':
+        poses = ['/world/flat/dynamic_pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V']
     bridge = Node(package='ros_gz_bridge', executable='parameter_bridge',
                   remappings=[('/cmd_vel', '/xplorer_sim/cmd_vel')], arguments=[
         '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
@@ -27,7 +30,7 @@ def generate_launch_description():
         '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
         '/tf@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V',
         '/mapping_scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan',
-        '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU'])
+        '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU', *poses])
     x, y, z, roll, pitch, yaw = model['LASER'].split()
     laser = Node(package='tf2_ros', executable='static_transform_publisher', arguments=[
         '--x', x, '--y', y, '--z', z, '--yaw', yaw, '--pitch', pitch, '--roll', roll,

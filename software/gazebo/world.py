@@ -1,6 +1,9 @@
 """Generate a standalone Harmonic world. Dimensions in metres."""
 from math import pi
 import os
+import json
+from pathlib import Path
+from itertools import groupby
 
 RADIUS, TRACK = .03425, .180
 LASER = '-0.0665 0 0.15775 0 0 -1.53589'
@@ -31,12 +34,53 @@ def wheel(side, sign):
       <child>{side}</child><axis><xyz>0 0 1</xyz></axis></joint>'''
 
 
+def rectangles(grid):
+    """Merge identical occupied runs across consecutive rows, without filling gaps."""
+    w = grid['width']
+    active = {}
+    for y in range(grid['height'] + 1):
+        cells = grid['cells'][y*w:(y+1)*w]
+        runs = {}
+        for occupied, group in groupby(enumerate(cells), lambda pair: pair[1] >= 50):
+            if occupied:
+                xs = [x for x, _ in group]
+                key = xs[0], xs[-1]+1
+                runs[key] = active.pop(key, y)
+        for (left, right), bottom in active.items():
+            yield left, bottom, right-left, y-bottom
+        active = runs
+
+
+def ground_floor():
+    path = Path(__file__).resolve().parents[2] / 'backups/maps/Erdgeschoss_v1.json'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    g = data['grid']
+    r, origin = g['resolution'], g['origin']
+    x, y = origin['x'], origin['y']
+    w, h = g['width']*r, g['height']*r
+    start = next(a['arrival'] for a in data['annotations'] if a['name'] == 'Büro')
+    parts = [obstacle('floor', x+w/2, y+h/2, w, h, .1, -.05),
+             '<model name="Erdgeschoss_v1"><static>true</static><link name="raster">']
+    for i, (u, v, du, dv) in enumerate(rectangles(g)):
+        geom = (f'<pose>{x+(u+du/2)*r} {y+(v+dv/2)*r} .325 0 0 0</pose>'
+                f'<geometry><box><size>{du*r} {dv*r} .65</size></box></geometry>')
+        parts.append(f'<collision name="c{i}">{geom}</collision><visual name="v{i}">{geom}</visual>')
+    parts.append('</link></model>')
+    return ''.join(parts), f"{start['x']} {start['y']} .001 0 0 {start['heading']}"
+
+
 def world():
     room = ''.join(obstacle(*args) for args in [
         ('floor', 0, 0, 6.2, 4.2, .1, -.05), ('north', 0, 2, 6, .1),
         ('south', 0, -2, 6, .1), ('west', -3, 0, .1, 4), ('east', 3, 0, .1, 4),
         ('partition_a', 0, 1.2, .1, 1.6), ('partition_b', 0, -1.2, .1, 1.6),
         ('sofa', 1.5, 1.4, 1.8, .7), ('cabinet', -1, -1.5, 1, .6)])
+    spawn = '-2 0 .001 0 0 0'
+    layout = os.getenv('XPLORER_WORLD', 'flat')
+    if layout == 'Erdgeschoss_v1':
+        room, spawn = ground_floor()
+    elif layout != 'flat':
+        raise ValueError(f'Unknown XPLORER_WORLD: {layout}')
     factor = float(os.getenv('XPLORER_SIM_RATE', '1'))
     if not 0 < factor <= 1:
         raise ValueError('XPLORER_SIM_RATE must be in (0, 1]')
@@ -48,7 +92,7 @@ def world():
       <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>
       <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
       <light name="sun" type="directional"><direction>0.3 0.2 -1</direction><diffuse>1 1 1 1</diffuse></light>
-      {room}<model name="xplorer"><pose>-2 0 .001 0 0 0</pose>
+      {room}<model name="xplorer"><pose>{spawn}</pose>
       <link name="base_link"><inertial><pose>-.045 0 .08 0 0 0</pose><mass>2</mass>
       <inertia><ixx>.007</ixx><iyy>.012</iyy><izz>.014</izz></inertia></inertial>
       <collision name="body"><pose>-.045 0 .085 0 0 0</pose><geometry><box><size>.24 .15 .12</size></box></geometry></collision>
