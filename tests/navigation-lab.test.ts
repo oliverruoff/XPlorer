@@ -99,6 +99,21 @@ test('100 ms feedback: Bürotür and terminal pivot with motor lag',async()=>{
   assert.ok(Math.abs(Math.atan2(Math.sin(yaw),Math.cos(yaw)))<Math.PI/15);
   assert.ok(r.elapsed<35000);
 });
+test('Wohnzimmer to Küche: keep rolling through confirmed localization updates',async t=>{
+  for(const key of ['FLOW','CURVES','RAMP','ROLLING']){
+    const name='XPLORER_SIM_'+key,old=process.env[name];
+    t.after(()=>{if(old===undefined)delete process.env[name];else process.env[name]=old;});
+    process.env[name]='1';
+  }
+  const r=await simulate('home',42,'retry',2,5,true,'bridge');
+  assert.equal(r.error,'');
+  assert.ok(r.stopped&&!r.collision&&r.minGap>0&&r.miss<.1);
+  const stops=r.frames.filter((f,i,a)=>i>0&&!f.left&&!f.right&&(a[i-1].left||a[i-1].right));
+  assert.ok(stops.length<=4); // three intermediate stops plus arrival
+  const straight=await simulate('free',42,'retry',0,1,true,'bridge');
+  assert.ok(!straight.error&&straight.stopped&&!straight.collision);
+  assert.equal(straight.frames.filter((f,i,a)=>i>0&&!f.left&&!f.right&&(a[i-1].left||a[i-1].right)).length,1);
+});
 test('click target without prescribed final yaw remains reachable near a wall',async()=>{
   const r=await simulate('home',42,'retry',3,7,true,'bridge',clickTarget(3,7,42));
   assert.equal(r.error,'');assert.ok(r.stopped&&!r.collision&&r.miss<.1);

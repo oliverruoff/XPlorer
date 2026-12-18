@@ -155,7 +155,7 @@ class RoboticsTests(unittest.TestCase):
 
     def test_installed_tray_shadows_and_one_degree_buffer(self):
         samples = ScanBins(PoleMask.from_transform('-.0665,0,.15775,-1.53589,0,0'))
-        for lo, hi in [(16,34), (148,166), (221,234), (309,322)]:
+        for lo, hi in [(16,34), (148,166), (220,234), (309,322)]:
             for i in range(lo, hi+1):
                 self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
                 for distance in (.117, .219, 3.):
@@ -186,6 +186,61 @@ class RoboticsTests(unittest.TestCase):
         self.assertEqual(frame([(109,.16,80),(111,.16,80)])[109][0], .16)
         self.assertEqual(frame([(268,.14,80)])[268][0], .14)
         self.assertTrue(math.isnan(frame([(118,2.,200),(119,.147,90),(120,2.,200)])[119][0]))
+
+    def test_front_spike_requires_isolation_and_previous_clear_frame(self):
+        bins = ScanBins(PoleMask(yaw=-1.53589))
+        def frame(hits):
+            bins.clear()
+            for i in range(257,261):
+                bins.add((180-i) % 360, *hits.get(i, (4.,190)))
+            return bins.filtered_scan()
+        frame({})
+        frame({})
+        self.assertTrue(math.isnan(frame({258:(.132,80)})[258][0]))
+        self.assertEqual(frame({259:(.15,75)})[259][0], .15)
+        frame({})
+        frame({258:(.05,80)})
+        self.assertTrue(math.isnan(frame({258:(.15,80)})[258][0]))
+        self.assertEqual(frame({258:(.14,80)})[258][0], .14)
+        for hits in [{258:(.13,160)}, {258:(.13,80),259:(.14,80)},
+                     {258:(.13,80),257:(.38,90)}, {258:(.25,80)}]:
+            frame({})
+            self.assertEqual(frame(hits)[258][0], hits[258][0])
+
+    def test_front_lip_spikes_and_real_targets(self):
+        bins = ScanBins(PoleMask(yaw=-1.53589))
+        def frame(hits):
+            bins.clear()
+            for i in range(264,269):
+                bins.add((180-i) % 360, *hits.get(i, (5.,190)))
+            return bins.filtered_scan()
+        frame({})
+        frame({})
+        for d in (.06, .08, .04, .264, .06, .12):
+            self.assertTrue(math.isnan(frame({266:(d,74)})[266][0]))
+        self.assertTrue(math.isnan(frame({267:(.115,80)})[267][0]))
+        self.assertAlmostEqual(frame({267:(.11,80)})[267][0], .11)
+        for hits in [{266:(.14,180)}, {266:(.14,75),267:(.15,70)},
+                     {266:(.28,70)}, {266:(.18,70),264:(.4,80)}]:
+            frame({})
+            self.assertEqual(frame(hits)[266][0], hits[266][0])
+
+    def test_support_edge_requires_inside_echo_and_clear_flank(self):
+        bins = ScanBins(PoleMask(yaw=-1.53589))
+        def frame(d, power=104, flank=2.):
+            bins.clear()
+            for i in range(323,327):
+                bins.add((180-i) % 360, d if i == 324 else flank, power)
+            return bins.filtered_scan()[324][0]
+        frame(2.)
+        frame(2.)
+        self.assertEqual(frame(.13), .13)
+        frame(.06)
+        self.assertTrue(math.isnan(frame(.14)))
+        self.assertEqual(frame(.14), .14)
+        frame(.06)
+        self.assertEqual(frame(.12, 180), .12)
+        self.assertEqual(frame(.15, flank=.3), .15)
 
     def test_fragmented_frame_and_crc_resync(self):
         frame = bytearray(b'\x54\x2c')

@@ -33,3 +33,19 @@ test('a missing match breaks continuity',()=>{
   assert.equal(r.sample(150,150,at(.01),()=>null),null);
   assert.equal(sample(r,200,.02),null);
 });
+
+test('staggered scans correct the current pose without stepping back to scan time',()=>{
+  const r=new RollingFix();
+  const scan=(observedAt:number)=>({observedAt,yaw:0,ranges:[]});
+  const match=(s:{observedAt:number},p:ReturnType<typeof at>)=>{
+    assert.ok(Math.abs(p.x-s.observedAt*.0002)<1e-8);
+    return {pose:at(p.x+.01),score:.9};
+  };
+  assert.equal(r.moving(scan(150),100,at(.02),match),null);
+  assert.equal(r.moving(scan(250),200,at(.04),match),null);
+  const fix=r.moving(scan(350),300,at(.06),match);
+  assert.ok(fix&&Math.abs(fix.x-.07)<1e-8);
+  r.reset();
+  assert.equal(r.moving(scan(450),400,at(.08),match),null);
+  assert.equal(r.moving(scan(550),500,at(.10,.2),()=>assert.fail('interpolated a turn')),null);
+});

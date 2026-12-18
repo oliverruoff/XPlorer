@@ -1,4 +1,4 @@
-import {inside,segmentFree} from './planning.ts';
+import {inside,navigationGrid,segmentFree} from './planning.ts';
 import {chassisRadius,clearance} from './chassis.ts';
 import type {Pose,Revision} from './schema.ts';
 
@@ -126,9 +126,19 @@ function* searchCorridor(map:Revision,start:Pose,goal:Pose,reserve:number):Gener
     }
   }
   const result=[];
-  for(let i=path.length-1;i>0;i=prev[i]){
-    if(prev[i]<0||!segmentFree(map,path[prev[i]],path[i]))return;
+  const {segment}=navigationGrid(map);
+  for(let i=path.length-1;i>0;){
+    if(prev[i]<0)return;
+    // The cost sampler and the final footprint check use different spacing.
+    // Shorten an invalid shortcut along the original A* path before giving up.
+    let j=prev[i];
+    while(j<i&&!segment(path[j],path[i])){
+      if(++iterations%16===0)yield;
+      j++;
+    }
+    if(j===i)return;
     result.push(path[i]);
+    i=j;
   }
   return result.reverse();
 }
