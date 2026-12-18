@@ -12,7 +12,6 @@ import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
-import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
@@ -95,19 +94,6 @@ export async function createApp(options:Options) {
   },()=>robot.navigating):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
-  const voiceSockets=new Set<string>();
-  const driveLan=new BlockList();
-  for(const subnet of (process.env.XPLORER_DRIVE_LAN??'').split(',').map(value=>value.trim()).filter(Boolean)) {
-    const [address,prefix]=subnet.split('/');
-    const family=isIP(address);
-    if(!family||!/^\d+$/.test(prefix??'')) throw new Error('Invalid XPLORER_DRIVE_LAN subnet');
-    driveLan.addSubnet(address,Number(prefix),family===4?'ipv4':'ipv6');
-  }
-  const driveAuthorized=(address?:string)=>{
-    const peer=address?.replace(/^::ffff:/,'').split('%')[0]??'';
-    const family=isIP(peer);
-    return Boolean(family&&driveLan.check(peer,family===4?'ipv4':'ipv6'));
-  };
 
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
@@ -193,16 +179,10 @@ export async function createApp(options:Options) {
       if(commandedMotion) robot.pose=null;
     }
   };
-  const privatePeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);
-  const canReadVoice=(req:import('fastify').FastifyRequest)=>{
-    const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'';
-    const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
-    return privatePeers.has(peer)||(options.token.length>=16&&cookie!==undefined&&sessions.has(cookie));
-  };
   const camera=new Camera();
-  const broadcast=(type:string,data:unknown,privateVoice=false)=>{
+  const broadcast=(type:string,data:unknown)=>{
     const payload=JSON.stringify({type,data});
-    for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)) send(payload);
+    for(const send of sockets.values()) send(payload);
   };
   const media=new Media(camera,options.camera===true,options.simulated,broadcast);
   const savedVolume=()=>robot.store.setting<number>('speakerVolume',30);
@@ -218,24 +198,23 @@ export async function createApp(options:Options) {
   let closing=false;
   let chatQueue=Promise.resolve();
   let pendingText=0,pendingVoice=0;
-  const chatThinking=(id:string)=>JSON.stringify({
-    type:'chat-thinking',data:pendingText>0||(pendingVoice>0&&voiceSockets.has(id))
+  const chatThinking=()=>JSON.stringify({
+    type:'chat-thinking',data:pendingText>0||pendingVoice>0
   });
-  const publishChatThinking=(privateVoice:boolean)=>{
-    for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)) send(chatThinking(id));
+  const publishChatThinking=()=>{
+    for(const send of sockets.values()) send(chatThinking());
   };
   const handleChat=(prompt:string,voiceId?:number)=>{
-    const privateChat=voiceId!==undefined||(options.provider==='pi'&&options.openDashboard===true);
     if(voiceId===undefined) pendingText++;
     else pendingVoice++;
-    publishChatThinking(voiceId!==undefined);
+    publishChatThinking();
     let waiting=true;
     const stopThinking=()=>{
       if(!waiting) return;
       waiting=false;
       if(voiceId===undefined) pendingText--;
       else pendingVoice--;
-      if(!closing) publishChatThinking(voiceId!==undefined);
+      if(!closing) publishChatThinking();
     };
     chatQueue=chatQueue.then(async()=>{
       if(closing) {stopThinking();return;}
@@ -246,12 +225,12 @@ export async function createApp(options:Options) {
         await chat(prompt,(type,data)=>{
           if(closing) return;
           if(type==='chat-done'||(type==='chat-delta'&&typeof data==='string'&&data.trim())) stopThinking();
-          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,privateChat);
+          if(type==='chat-delta'||type==='chat-done') broadcast(type,data);
           if(type==='tool_execution_start'||type==='tool_execution_end') {
             const {id,name,status,input,result,playedReaction}=data as VoiceTool&{playedReaction?:boolean};
             const tool={id,name,status,input,result};
             reacted ||= playedReaction===true;
-            broadcast('chat-tool',tool,privateChat);
+            broadcast('chat-tool',tool);
             if(voiceId!==undefined) {
               tools.set(id,{...tool,input:input??tools.get(id)?.input});
               voiceLog.tools(voiceId,[...tools.values()]);
@@ -268,7 +247,7 @@ export async function createApp(options:Options) {
         const message=error instanceof Error?error.message:String(error);
         if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'error',message);
         if(!closing) {
-          broadcast('chat-error',message,privateChat);
+          broadcast('chat-error',message);
           if(!reacted) void media.sound('confused').catch(error=>app.log.warn({err:error},'Error reaction could not play'));
         }
       }
@@ -356,8 +335,8 @@ export async function createApp(options:Options) {
       publishVoiceState();
       if(!text) return;
       const id=voiceLog.add(text);
-      broadcast('voice-transcript',text,true);
-      broadcast('voice-log',null,true);
+      broadcast('voice-transcript',text);
+      broadcast('voice-log',null);
       handleChat(text,id);
     },ready=>{voiceReady=ready;if(!ready&&!cloudRequest) voicePhase='idle';publishVoiceState();},()=>{
       stopVoice=null;
@@ -391,10 +370,6 @@ export async function createApp(options:Options) {
       if(host!==req.headers.host) return reply.code(403).send({error:'Cross-origin request rejected'});
     }
     const path=req.routeOptions.url;
-    const piConversation=options.provider==='pi'&&(path==='/api/chat'||path==='/api/logs/voice');
-    if(options.openDashboard&&(path.startsWith('/api/skills')||path==='/api/cron'||piConversation)&&!canReadVoice(req)) {
-      return reply.code(403).send({error:'Use a trusted Pi terminal client.'});
-    }
     if(options.openDashboard||(path==='/api/login'&&req.method==='POST')) return;
     const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
     if(!cookie||!sessions.has(cookie)) return reply.code(401).send({error:'Sign in required'});
@@ -623,9 +598,6 @@ export async function createApp(options:Options) {
   });
   app.post('/api/command/:tool',req=>{
     const {tool}=z.object({tool:z.string().refine(value=>Object.hasOwn(schemas,value))}).parse(req.params);
-    if(!options.simulated&&(tool==='navigate-point'||tool==='navigate-to')&&!driveAuthorized(req.raw.socket.remoteAddress)) {
-      throw new Error('Navigation is only available on the configured LAN');
-    }
     return robot.command(tool as ToolName,req.body);
   });
   app.post('/api/media/:tool',req=>{
@@ -659,7 +631,7 @@ export async function createApp(options:Options) {
       const task=chatQueue.then(async()=>{
         if(closing||options.provider==='off')throw Error('Chat unavailable');
         await chat('[Scheduled robot task. Execute only this request. Wait for navigation to succeed before continuing. Stop on failure.]\n'+prompt,
-          (type,data)=>{if(!closing&&type.startsWith('chat-'))broadcast(type,data,true);});
+          (type,data)=>{if(!closing&&type.startsWith('chat-'))broadcast(type,data);});
       });
       chatQueue=task.catch(()=>{});
       return task;
@@ -847,17 +819,14 @@ export async function createApp(options:Options) {
     reply.hijack();
     camera.attach(reply.raw);
   });
-  app.get('/api/live',{websocket:true},(socket,req)=>{
+  app.get('/api/live',{websocket:true},socket=>{
     const id=randomUUID();
     const send=(message:string)=>{if(socket.readyState===1&&socket.bufferedAmount<128_000) socket.send(message);};
     sockets.set(id,send);
-    if(canReadVoice(req)) voiceSockets.add(id);
-    const authorized=driveAuthorized(req.raw.socket.remoteAddress);
     socket.on('message',(message:Buffer)=>{
       try {
         const {linear,angular,setupFloor,speed}=drive.parse(JSON.parse(String(message)));
         if(!options.simulated) {
-          if(!authorized) throw new Error('Manual drive is only available on the configured LAN');
           if(!linear&&!angular) {
             if(manualLease?.id===id) manualLease=null;
             return;
@@ -879,13 +848,13 @@ export async function createApp(options:Options) {
     });
     const disconnect=()=>{
       if(manualLease?.id===id) manualLease=null;
-      robot.release(id);sockets.delete(id);voiceSockets.delete(id);
+      robot.release(id);sockets.delete(id);
     };
     socket.on('close',disconnect);
     socket.on('error',disconnect);
     send(JSON.stringify({type:'state',data:dashboardState()}));
-    send(chatThinking(id));
-    send(JSON.stringify({type:'drive-authorized',data:authorized}));
+    send(chatThinking());
+    send(JSON.stringify({type:'drive-authorized',data:true}));
   });
   robot.on('change',()=>{
     if(!robot.setupFloor&&mappingSession&&!mappingBusy) {

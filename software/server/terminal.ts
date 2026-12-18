@@ -18,7 +18,6 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
   const project=process.cwd();
   const bridgeKey=randomBytes(32).toString('hex');
   const loopback=['127.0.0.1','::1'];
-  const allowedPeers=new Set(['127.0.0.1','::1',...(process.env.XPLORER_PI_TERMINAL_CLIENTS??'').split(',').map(value=>value.trim()).filter(Boolean)]);
   let busy=false;
 
   app.register(async bridge=>{
@@ -47,12 +46,11 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
   app.get('/api/pi-terminal',{
     websocket:true,
     preValidation:async(req,reply)=>{
-      const peer=req.raw.socket.remoteAddress?.replace(/^::ffff:/,'');
       const host=req.headers.host??'';
       const origin=req.headers.origin??'';
-      if(!peer||!allowedPeers.has(peer)||!host||
+      if(!host||
         (origin!=='http://'+host&&origin!=='https://'+host)) {
-        return reply.code(403).send({error:'Pi terminal is not enabled for this client'});
+        return reply.code(403).send({error:'Terminal requires a matching browser origin'});
       }
     }
   },socket=>{

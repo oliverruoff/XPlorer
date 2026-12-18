@@ -21,7 +21,6 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | Variable | Purpose |
 | --- | --- |
 | `XPLORER_BACKEND` | Select `simulator` or `hardware`. |
-| `XPLORER_DRIVE_LAN` | Comma-separated LAN subnets in CIDR notation allowed to manually drive real hardware. Leave unset to disable hardware driving. |
 | `XPLORER_DATA` | SQLite and immutable map grids. Defaults to `data`. Use a separate directory for each backend. |
 | `XPLORER_HOST`, `XPLORER_PORT` | Defaults to `127.0.0.1:8080`. Set `0.0.0.0` for direct LAN access. |
 | `XPLORER_TOKEN` | Standalone dashboard credential kept outside Git. |
@@ -29,16 +28,15 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_CHAT=pi` | Use Pi SDK chat with provider credentials in the environment or the isolated `data/chat/agent` directory. Simulator chat is model-free. |
 | `XPLORER_CAMERA=1` | Share 640 × 480, 10 fps MJPEG from host `rpicam-vid` with both mounting flips. |
 | `XPLORER_ROS_SOCKET` | Private Unix telemetry socket path on both processes. |
-| `XPLORER_OPEN_DASHBOARD=1` | Open dashboard and robot APIs without a LAN token. |
+| `XPLORER_OPEN_DASHBOARD=1` | Anyone who can reach the dashboard can drive, manage settings, read voice logs and use the enabled Pi terminal without a token. |
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
-| `XPLORER_PI_TERMINAL_CLIENTS` | Comma-separated LAN client IP addresses permitted to open Pi directly. Loopback is also accepted. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
 | `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
 | `XPLORER_VOICE=1` | Start local wake detection. Set `XPLORER_VOSK_MODEL` to the English model directory and optionally `XPLORER_VOSK_MODEL_DE` to the German model directory. Use small Vosk models that support custom wake-word grammars. |
 
 Direct HTTP is available for trusted LAN bring-up. For routine shared-network use, run HTTP and WebSocket behind the same HTTPS origin. The browser cookie is scoped to the same site, and the server checks browser API origins.
 
-From an allowed LAN client, open the dashboard and click **Open Pi** to run `/login` or `/model`. The CLI starts in the deployed project directory and shares the dashboard's private Pi agent directory. The 3D arrow shows the difference from the measured resting acceleration and is hidden below 0.30 m/s². The charts show the last 20 seconds of raw MPU6050 acceleration and Z-axis rotation. The overlay assumes the sensor axes are aligned with the robot and a change in tilt affects the result.
+Open the dashboard and click **Open Pi** to run `/login` or `/model`. The CLI starts in the deployed project directory and shares the dashboard's private Pi agent directory. The 3D arrow shows the difference from the measured resting acceleration and is hidden below 0.30 m/s². The charts show the last 20 seconds of raw MPU6050 acceleration and Z-axis rotation. The overlay assumes the sensor axes are aligned with the robot and a change in tilt affects the result.
 
 The dashboard launches Pi with the XPlorer extension, which adds the robot identity and calls the same robot and media tools used by the dashboard through a private loopback endpoint. Open a new terminal session after deploying extension changes.
 
@@ -46,7 +44,7 @@ The dashboard launches Pi with the XPlorer extension, which adds the robot ident
 
 Use **Settings → Skills** with the Pi provider. Deploy `software/skills` alongside the server and install `sudo apt install python3 python3-requests` on Debian (also required for the integration tests). The bundled Home Assistant and Memory skills are from `oliverruoff/mySkills` at `9468070`; their license is included. The Pi terminal and voice/text chat use the same `robot_skill` tool, not unrestricted filesystem or shell access. Saved changes apply on the next call without restarting Pi. Disabling a skill does not erase its data, prior chat context or cancel calls already in progress.
 
-Memory starts enabled and uses `XPLORER_DATA/memory`. Home Assistant starts disabled. Enter a long-lived token for a dedicated limited account, optionally override `http://homeassistant.local:8123`, enable, save and test the saved connection. A server change requires re-entering the token. Use a trusted network and HTTPS. Anyone within microphone range can request actions; tool results can reach the model and logs. Prefer authenticated dashboard mode. In open mode use a trusted `XPLORER_PI_TERMINAL_CLIENTS` address or loopback for skill administration and chat. Protect `XPLORER_DATA/skills.json` and backups: values are stored unencrypted with file mode 0600, not returned in the dashboard catalog or placed in the global process environment.
+Memory starts enabled and uses `XPLORER_DATA/memory`. Home Assistant starts disabled. Enter a long-lived token for a dedicated limited account, optionally override `http://homeassistant.local:8123`, enable, save and test the saved connection. A server change requires re-entering the token. Use a trusted network and HTTPS. Anyone within microphone range can request actions; tool results can reach the model and logs. Prefer authenticated dashboard mode. Protect `XPLORER_DATA/skills.json` and backups: values are stored unencrypted with file mode 0600, not returned in the dashboard catalog or placed in the global process environment.
 
 Import an instruction-only `SKILL.md` or ask the Pi terminal to propose one, then refresh Skills and review before enabling. Use YAML `name`, `description` and optional `metadata: {requiredEnv: [SERVICE_TOKEN], optionalEnv: [SERVICE_URL]}`. Without metadata, names from fenced `env` examples are treated as required. Never embed actual credentials. Only trusted scripts installed by the robot administrator at `software/skills/runners/<skill-name>.py` can use custom variables. Runners receive isolated Python 3, CLI arguments without a shell and the skill's own environment. Validate arguments and never print secrets. Runners execute as the robot service user, not in a sandbox. The dashboard and agent cannot upload executable scripts.
 
@@ -94,7 +92,7 @@ docker run --rm --network none \
 
 For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch.
 
-The `esp32dev` firmware supports hold-to-drive control from Overview and Drive when `XPLORER_DRIVE_LAN` permits the client's address. Browser release or disconnect ends the command; the ROS bridge and ESP32 have independent command timeouts. Manual control requires an operator and does not provide automatic obstacle or drop-off avoidance.
+The `esp32dev` firmware supports hold-to-drive control from Overview and Drive for all dashboard users. Browser release or disconnect ends the command; the ROS bridge and ESP32 have independent command timeouts. Manual control requires an operator and does not provide automatic obstacle or drop-off avoidance.
 
 For stationary LiDAR commissioning before measuring the mounting transform, set `XPLORER_LIDAR_RAW_ONLY=1`. The bridge publishes `/scan_raw` and suppresses `/scan` in this mode. Remove this setting and supply the measured `XPLORER_LASER_TF` to enable filtered scans.
 

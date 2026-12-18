@@ -41,6 +41,16 @@ test('bundled memory persists inside robot data',async t=>{
   assert.match(await new Skills(dir).invoke({...call,args:['read-memory','--topic','food']}),/Likes apples/);
 });
 
+test('open dashboard accepts settings requests from any client without a cookie',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'open-dashboard-'));
+  const {app}=await createApp({directory,token:'',openDashboard:true,simulated:true,provider:'pi'});
+  t.after(async()=>{await app.close();rmSync(directory,{recursive:true,force:true});});
+  for(const url of ['/api/skills','/api/cron','/api/logs/voice']) {
+    const response=await app.inject({url,remoteAddress:'192.0.2.42'});
+    assert.equal(response.statusCode,200,url);
+  }
+});
+
 test('settings are authenticated; HA health uses the saved token without disclosing it',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'ha-'));
   const token='dashboard-key-123456';
