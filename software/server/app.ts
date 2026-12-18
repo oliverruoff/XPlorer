@@ -90,7 +90,7 @@ export async function createApp(options:Options) {
       }
       moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
     }
-    robot.updateScan(scan,moving||wasDriving);
+    robot.updateScan(scan,moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
   },()=>robot.navigating):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
@@ -156,7 +156,8 @@ export async function createApp(options:Options) {
           signal.throwIfAborted();
           // Planning can block the idle poll. Acquire a new pair while stationary,
           // never wait out a fault once the controller has started.
-          if(firstRead){
+          const parked=!commandedMotion&&!wasDriving&&!drivePending&&navigationDuty.every(v=>v===0)&&wheels?.motorDuty?.every(v=>v===0);
+          if(firstRead||(parked&&navigationFault(wheels,robot.liveScan))){
             firstRead=false;
             navigationDuty=[0,0];
             const since=Date.now(),deadline=performance.now()+800;
@@ -171,6 +172,7 @@ export async function createApp(options:Options) {
             !wheels?.curveReady?'Radregelung nicht bereit':navigationFault(wheels,scan);
           if(fault||!scan||!wheels){
             navigationDuty=[0,0];
+            console.warn('Navigation:',fault,'wheel/scan age (ms)',wheels&&Date.now()-wheels.observedAt,scan&&Date.now()-scan.observedAt);
             throw Error('Navigation gestoppt: '+(fault??'Sensordaten fehlen'));
           }
           return {scan,wheels};

@@ -163,8 +163,8 @@ export class Robot extends EventEmitter {
     const now=Date.now();
     if(moving) this.lastMotion=now;
     if(!this.simulated&&this.navigating) {
-      this.lastMotion=now;
-      this.previousMatch=null;
+      // A route that never actuated the wheels is not motion.
+      if(moving)this.previousMatch=null;
       return;
     }
     if(!this.liveScan||now-this.lastMotion<1800||this.mode==='setup') {
@@ -204,6 +204,9 @@ export class Robot extends EventEmitter {
     const floors=this.store.floors().filter(row=>row.active&&(!selected||row.name===selected));
     const active=new Set(floors.map(row=>row.active));
     for(const id of this.matchers.keys()) if(!active.has(id)) this.matchers.delete(id);
+    // Match room geometry, not near-field reflections from the tray. Keep
+    // the complete live scan for motor interlocks and obstacle detection.
+    const roomScan={...scan,ranges:scan.ranges.map(r=>r!==null&&r<=.20?null:r)};
     const matches=floors.flatMap(row=>{
       const id=row.active!;
       let matcher=this.matchers.get(id);
@@ -211,7 +214,7 @@ export class Robot extends EventEmitter {
         matcher=scanMatcher(this.store.revision(id).grid);
         this.matchers.set(id,matcher);
       }
-      const match=matcher(scan);
+      const match=matcher(roomScan);
       return match?[{...match,id,floor:row.name}]:[];
     }).sort((a,b)=>b.score-a.score);
     const best=matches[0];
