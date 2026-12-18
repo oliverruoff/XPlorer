@@ -1,6 +1,6 @@
 .easy{position:fixed;inset:0;overflow:auto;background:linear-gradient(155deg,#e1edf9,#f4f5f8 53%,#eaeef6);color:#182337;font:15px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
 .easy-shell{max-width:540px;margin:auto;padding:28px 18px 115px}
-.easy button:where(:not(.view-menu button)){color:inherit;font:inherit;border:0;background:#ffffffdc;border-radius:20px;box-shadow:0 3px 12px #264e7910;min-height:44px}
+.easy button:where(.easy-rooms button,.easy-tabs button,.easy-stop){color:inherit;font:inherit;border:0;background:#ffffffdc;border-radius:20px;box-shadow:0 3px 12px #264e7910;min-height:44px}
 .easy-head,.easy-rooms button,.easy-tabs,.easy-tabs button{display:flex;align-items:center;gap:10px}
 .easy-head{position:relative;z-index:5;margin:0 4px 16px;color:#51627a;font-size:13px}
 .easy-head strong{display:block;color:#142137;font-size:21px;letter-spacing:-.6px;margin-bottom:3px}
@@ -19,4 +19,14 @@
 .easy-tabs button{flex:1;background:none;box-shadow:none;flex-direction:column;justify-content:center;gap:3px;font-size:12px;height:55px;border-radius:28px;color:#536178}
 .easy-tabs button[aria-pressed=true]{color:#0764cf;background:#dfedff}
 .easy .easy-stop{width:100%;background:#c82738;color:white;margin-bottom:12px;position:sticky;top:6px;z-index:2}
-.easy button:active{transform:scale(.97)}
+.easy button:where(:not(.camera-keypad button)):active{transform:scale(.97)}
+.easy .easy-drive{margin-top:14px;grid-template-rows:180px}
+@media(max-width:880px){.easy .easy-drive{grid-template-rows:auto}}
+.easy-chat{margin:14px 4px 0;color:#43556d}
+.easy-chat [role=status]{white-space:nowrap;overflow-x:auto;font-size:14px;line-height:24px;padding-inline:4px}
+.easy-chat form{margin:2px 0 0;flex-wrap:nowrap;border-bottom:1px solid #536e902e}
+.easy-chat form:focus-within{border-color:#2375db}
+.easy-chat input,.easy-chat button{background:transparent;border:none;padding:4px}
+.easy-chat input{font-size:16px;color:#182337}
+.easy-chat input::placeholder{color:#66778d}
+.easy-chat button{width:44px;height:44px;color:#0764cf;font-size:22px}

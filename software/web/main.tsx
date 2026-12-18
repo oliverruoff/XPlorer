@@ -352,9 +352,27 @@ function App() {
             </div>
           </nav>
         </details>;
-  if(view==='Easy') return <Easy lowBattery={companion.lowBattery} key={state?.revision??'none'} state={state} connected={connected} api={api}
+  function sendChat(){
+    const text=prompt.trim();
+    if(!text)return;
+    setChat(old=>[...old,{role:'You',text}]);
+    setPrompt('');
+    void run(()=>api('chat',{prompt:text}));
+  }
+  if(view==='Easy'){
+    const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
+    const output=notice.error?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'Hi :)';
+    const simpleChat=<div className="easy-chat">
+      <div role="status" tabIndex={0}>{output}</div>
+      <form onSubmit={event=>{event.preventDefault();sendChat()}}>
+        <input aria-label="Nachricht an XPlorer" placeholder="Frag XPlorer …" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
+        <button aria-label="Senden" disabled={!connected||!prompt.trim()||chatThinking}>↑</button>
+      </form>
+    </div>;
+    return <Easy chat={simpleChat} key={state?.revision??'none'} state={state} connected={connected} api={api}
     menu={viewMenu} battery={battery} ready={state?.simulated?state.mode==='autonomous':canDrive}
     controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
+  }
   return <>
     <header className="top-bar">
       <div className="identity">
@@ -445,7 +463,7 @@ function App() {
              <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
            </div>}
          </div>
-          <form onSubmit={event=>{event.preventDefault();const text=prompt.trim();if(!text)return;setChat(old=>[...old,{role:'You',text}]);setPrompt('');void run(()=>api('chat',{prompt:text}));}}>
+          <form onSubmit={event=>{event.preventDefault();sendChat()}}>
             <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder="Ask Explorer…"/><button>Send</button>
           </form>
         </section>
