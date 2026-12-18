@@ -117,7 +117,7 @@ export async function createApp(options:Options) {
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
-    let commandedMotion=false;
+    let commandedMotion=false,firstRead=true;
     const run={failed:false};
     activeDrive=run;
     try {
@@ -154,12 +154,24 @@ export async function createApp(options:Options) {
         }:undefined,
         read:async()=>{
           signal.throwIfAborted();
+          // Planning can block the idle poll. Acquire a new pair while stationary,
+          // never wait out a fault once the controller has started.
+          if(firstRead){
+            firstRead=false;
+            navigationDuty=[0,0];
+            const since=Date.now(),deadline=performance.now()+800;
+            while((!wheels||wheels.observedAt<since||!robot.liveScan||robot.liveScan.observedAt<since)&&performance.now()<deadline){
+              await delay(20,undefined,{signal});
+            }
+          }
           if(robot.job?.status==='paused')await robot.waitForNavigation(signal);
           if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
           const scan=robot.liveScan;
-          if(run.failed||legacyDrive||!wheels?.curveReady||!driveReady||!scan||navigationFault(wheels,scan)){
+          const fault=run.failed?'Motorbefehl nicht bestätigt':legacyDrive?'ROS-Brücke veraltet':!driveReady?'Motorsteuerung nicht bereit':
+            !wheels?.curveReady?'Radregelung nicht bereit':navigationFault(wheels,scan);
+          if(fault||!scan||!wheels){
             navigationDuty=[0,0];
-            throw Error('Navigation gestoppt: ROS-Brücke, Encoder oder Sensordaten nicht bereit');
+            throw Error('Navigation gestoppt: '+(fault??'Sensordaten fehlen'));
           }
           return {scan,wheels};
         },
