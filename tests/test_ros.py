@@ -153,6 +153,40 @@ class RoboticsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PoleMask.from_transform('0,0,0,0,0.3,0')
 
+    def test_installed_tray_shadows_and_one_degree_buffer(self):
+        samples = ScanBins(PoleMask.from_transform('-.0665,0,.15775,-1.53589,0,0'))
+        for lo, hi in [(16,34), (148,166), (221,234), (309,322)]:
+            for i in range(lo, hi+1):
+                self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
+                for distance in (.117, .219, 3.):
+                    samples.add((180-i) % 360, distance, 99)
+                    self.assertEqual(samples.raw_scan()[i], (distance, 99.))
+                    self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
+            for i in (lo-1, hi+1):
+                samples.add((180-i) % 360, .25, 99)
+                self.assertEqual(samples.filtered_scan()[i], (.25, 99.))
+        self.assertFalse(PoleMask().tray_bins)
+
+    def test_rear_echo_confirmation_uses_distinct_revolutions(self):
+        bins = ScanBins(PoleMask(yaw=-1.53589))
+        def frame(hits):
+            bins.clear()
+            for i, d, strength in [(107, 2., 200), (111, 2., 200), *hits]:
+                bins.add((180-i) % 360, d, strength)
+            return bins.filtered_scan()
+        frame([])
+        frame([])
+        self.assertTrue(math.isnan(frame([(109,.14,80)])[109][0]))
+        self.assertTrue(math.isnan(bins.filtered_scan()[109][0]))
+        self.assertEqual(bins.raw_scan()[109], (.14,80.))
+        self.assertTrue(math.isnan(frame([(110,.145,85)])[110][0]))
+        self.assertEqual(frame([(109,.138,78)])[109][0], .138)
+        self.assertTrue(math.isnan(frame([(109,.18,80)])[109][0]))
+        self.assertEqual(frame([(109,.12,190)])[109][0], .12)
+        self.assertEqual(frame([(109,.16,80),(111,.16,80)])[109][0], .16)
+        self.assertEqual(frame([(268,.14,80)])[268][0], .14)
+        self.assertTrue(math.isnan(frame([(118,2.,200),(119,.147,90),(120,2.,200)])[119][0]))
+
     def test_fragmented_frame_and_crc_resync(self):
         frame = bytearray(b'\x54\x2c')
         frame.extend(struct.pack('<HH', 3600, 35900))

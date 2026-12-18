@@ -3,7 +3,7 @@ import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import type {Grid,Pose,Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
-import {corridor} from './corridor.ts';
+import {corridor,replanCorridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
 import {inside,route,segmentFree,navigationGrid} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
@@ -339,7 +339,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         lastPlan=now;
         // A newly detected obstacle may be partially occluded. Prefer a wider
         // arc until the LiDAR has seen the far side, without banning narrow paths.
-        const planned=goal&&corridor(map,pose,goal,.32);
+        const planned=goal&&(hardware?await replanCorridor(map,pose,goal,.32,signal):corridor(map,pose,goal,.32));
         if(planned) {
           targets=plan(pose,planned);
           protectedPath=targets!==planned;

@@ -127,7 +127,9 @@ The bridge publishes diagnostics on `/scan_raw` and the filtered scan for SLAM a
 
 With an LD19 device configured, supply the measured `XPLORER_LASER_TF` so the mask uses the sensor yaw relative to the robot forward direction. If the sensor is physically offset from the center of the CAD recess, supply `XPLORER_LASER_CAD_OFFSET` as measured forward,left in metres. This offset is independent of the TF translation from the robot reference point. Compare `/scan_raw` with `/scan` on a stationary robot, including an object placed in front of a support and one just outside its shadow, before commissioning navigation.
 
-The ARM64 image was rebuilt on the Pi and the ROS publishers were tested with synthetic scans. The four pole returns remained visible on `/scan_raw`, were masked on `/scan`, and the forward reference return survived. Real LD19 capture is pending a serial connection.
+For the installed LD19 (yaw −1.53589 rad, zero CAD offset), 100 stationary `/scan_raw` revolutions on 2026-12-18 established four support shadows. The measured mask replaces the CAD mask on this mount. Including one degree of padding on each side, zero-based bins 16–34, 148–166, 221–234 and 309–322 are always unknown at all ranges. `/scan_raw` remains available for diagnostics. Recalibrate after moving the sensor or changing the tray. Other mounts use the CAD model above.
+
+On this mount, isolated weak rear echoes (bins 108–110, 119 and 141–144, intensity 1–115, range 3–21 cm) require matching returns in both preceding revolutions within 1° and 1 cm. This applies only when both outside neighbors measure beyond 50 cm and the three frames span at most 400 ms. Unconfirmed samples are unknown. This can delay or miss a small, weakly reflecting moving object in these sectors; verify with physical targets before unattended operation.
 
 ### ESP32 and voice
 

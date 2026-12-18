@@ -5,6 +5,29 @@ import type {Pose,Revision} from './schema.ts';
 // Search the safe cells, but prefer the middle of openings over grazing corners.
 // A second pass prices straight lines and stops, not just the grid step count.
 export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|undefined {
+  const search=searchCorridor(map,start,goal,reserve);
+  for(;;){
+    const step=search.next();
+    if(step.done)return step.value;
+  }
+}
+
+// The route controller owns this map until the next scan update. Allow motor
+// refresh, sensor I/O and cancellation to run while searching the same grid.
+export async function replanCorridor(map:Revision,start:Pose,goal:Pose,reserve:number,signal:AbortSignal){
+  const search=searchCorridor(map,start,goal,reserve);
+  for(;;){
+    signal.throwIfAborted();
+    const until=performance.now()+6;
+    do{
+      const step=search.next();
+      if(step.done)return step.value;
+    }while(performance.now()<until);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+  }
+}
+
+function* searchCorridor(map:Revision,start:Pose,goal:Pose,reserve:number):Generator<void,Pose[]|undefined> {
   const {cells,width:w,height:h,resolution:r,origin:o}=map.grid;
   if(segmentFree(map,start,goal,.16))return [goal];
   const cell=(p:Pose)=>{
@@ -20,7 +43,10 @@ export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|u
     const xs=z.vertices.map(p=>(p.x-o.x)/r),ys=z.vertices.map(p=>(p.y-o.y)/r);
     const x1=Math.max(0,Math.floor(Math.min(...xs))),x2=Math.min(w-1,Math.floor(Math.max(...xs)));
     const y1=Math.max(0,Math.floor(Math.min(...ys))),y2=Math.min(h-1,Math.floor(Math.max(...ys)));
-    for(let y=y1;y<=y2;y++)for(let x=x1;x<=x2;x++)if(inside(center(y*w+x),z.vertices))zoneMask[y*w+x]=1;
+    for(let y=y1;y<=y2;y++){
+      if(y%8===0)yield;
+      for(let x=x1;x<=x2;x++)if(inside(center(y*w+x),z.vertices))zoneMask[y*w+x]=1;
+    }
   }
   const margin=chassisRadius+clearance,radius=Math.ceil((margin+reserve)/r);
   const offsets:{x:number;y:number;gap:number}[]=[];
@@ -54,7 +80,9 @@ export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|u
     heap[j]={i,score,length};
   }
   push(first,0,-1);
+  let iterations=0;
   while(heap.length){
+    if(++iterations%64===0)yield;
     const {i,length}=heap[0],tail=heap.pop()!;
     if(heap.length){
       let j=0;
@@ -83,6 +111,7 @@ export function corridor(map:Revision,start:Pose,goal:Pose,reserve=.22):Pose[]|u
   best[0]=0;
   for(let i=1;i<path.length;i++){
     for(let j=i-1;j>=0;j--){
+      if(++iterations%128===0)yield;
       if(i-j>100&&j%10!==0)continue;
       const a=path[j],b=path[i],dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
       if(best[j]+len+.23>=best[i])continue;

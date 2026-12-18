@@ -11,7 +11,7 @@ import {Skills} from './skills.ts';
 import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
@@ -64,7 +64,7 @@ export async function createApp(options:Options) {
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
-  let activeDrive:{failed:boolean}|null=null;
+  let activeDrive:{failed:boolean;refresh:NavigationRefresh;error?:unknown}|null=null;
   let drivePending=false,wasDriving=false;
   let legacyDrive=false;
   let imuObservedAt=0;
@@ -90,7 +90,7 @@ export async function createApp(options:Options) {
       }
       moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
     }
-    robot.updateScan(scan,moving||wasDriving);
+    robot.updateScan(scan,moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
   },()=>robot.navigating):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
@@ -118,7 +118,7 @@ export async function createApp(options:Options) {
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
     let commandedMotion=false;
-    const run={failed:false};
+    const run:NonNullable<typeof activeDrive>={failed:false,refresh:new NavigationRefresh()};
     activeDrive=run;
     try {
       return await driveRoute(map,start,path,signal,{
@@ -153,15 +153,24 @@ export async function createApp(options:Options) {
           return choice;
         }:undefined,
         read:async()=>{
-          signal.throwIfAborted();
-          if(robot.job?.status==='paused')await robot.waitForNavigation(signal);
-          if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
-          const scan=robot.liveScan;
-          if(run.failed||legacyDrive||!wheels?.curveReady||!driveReady||!scan||navigationFault(wheels,scan)){
+          const since=Date.now(),deadline=performance.now()+1000;
+          for(;;){
+            signal.throwIfAborted();
+            if(robot.job?.status==='paused'){await robot.waitForNavigation(signal);continue;}
+            if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
+            if(run.error)throw run.error;
+            const scan=robot.liveScan;
+            if(run.failed||legacyDrive||!wheels?.curveReady||!driveReady||!scan){
+              navigationDuty=[0,0];
+              throw Error('Navigation gestoppt: ROS-Brücke, Encoder oder Sensordaten nicht bereit');
+            }
+            run.refresh.check(wheels,scan);
+            if(!run.refresh.pending)return {scan,wheels};
             navigationDuty=[0,0];
-            throw Error('Navigation gestoppt: ROS-Brücke, Encoder oder Sensordaten nicht bereit');
+            if(performance.now()>=deadline)throw Error('Navigation gestoppt: keine stabilen Rad- und LiDAR-Daten im Stand');
+            if(!wasDriving&&!drivePending&&run.refresh.ready(wheels,scan,since))return {scan,wheels};
+            await delay(15,undefined,{signal});
           }
-          return {scan,wheels};
         },
         drive:(left,right)=>{
           if(signal.aborted||robot.job?.status==='paused') return;
@@ -896,6 +905,11 @@ export async function createApp(options:Options) {
     if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
     // A recovered connection must not replay the last nonzero drive command.
+    if(robot.navigating&&activeDrive){
+      try{activeDrive.refresh.check(wheels,robot.liveScan);}
+      catch(error){activeDrive.error=error;}
+      if(activeDrive.error||activeDrive.refresh.pending)navigationDuty=[0,0];
+    }
     if(robot.navigating&&(robot.job?.status!=='running'||!driveReady||closing||rosRestarting()||navigationFault(wheels,robot.liveScan))){
       navigationDuty=[0,0];
     }

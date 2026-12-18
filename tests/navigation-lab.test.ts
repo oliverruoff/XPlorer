@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {corridor} from '../software/server/corridor.ts';
+import {corridor,replanCorridor} from '../software/server/corridor.ts';
 import {localSpace} from '../software/server/steering.ts';
 import {segmentFree} from '../software/server/planning.ts';
-import {navigationFault} from '../software/server/hardware.ts';
+import {navigationFault,NavigationRefresh} from '../software/server/hardware.ts';
 import {liveMap} from '../software/server/live-map.ts';
 import type {Revision} from '../software/server/schema.ts';
 import {clickTarget,simulate} from '../software/sim/world.ts';
@@ -21,6 +21,15 @@ test('straight corridor keeps exact goal and a blocked map is not crossed',()=>{
   assert.equal(corridor(map,start,goal),undefined);
   assert.equal(corridor(map,start,{...goal,x:-1}),undefined);
   assert.equal(corridor(map,start,{...goal,x:4}),undefined);
+});
+test('cooperative replan preserves the exact detour and respects cancellation',async()=>{
+  const map=fixture(),stop=new AbortController();
+  map.grid.cells[20*60+30]=100;
+  const expected=corridor(map,start,goal,.32);
+  assert.ok(expected&&expected.length>1);
+  assert.deepEqual(await replanCorridor(map,start,goal,.32,stop.signal),expected);
+  stop.abort();
+  await assert.rejects(replanCorridor(map,start,goal,.32,stop.signal),{name:'AbortError'});
 });
 test('choose a wider passage, never cross the keep-out strip, allow narrow fallback',()=>{
   const map=fixture();
@@ -60,6 +69,28 @@ test('motor refresh rejects stale, future, uncalibrated or misaligned samples',(
   assert.match(navigationFault(wheels,scan,999)!,/odometry/);
   assert.match(navigationFault({...wheels,pose:{...wheels.pose,calibrated:false}},scan,1000)!,/calibrated/);
   assert.match(navigationFault(wheels,{...scan,yaw:null},1000)!,/LiDAR/);
+});
+test('319 ms wheel dropout stays stopped until two stationary reports and a new scan',()=>{
+  const gate=new NavigationRefresh();
+  const wheel=(observedAt:number,left=0,segment='s')=>({observedAt,left,right:0,motorDuty:[0,0] as [number,number],
+    pose:{x:0,y:0,yaw:0,segment,track:.187,calibrated:true}});
+  const scan=(observedAt:number)=>({observedAt,yaw:0,ranges:Array(360).fill(2)});
+  assert.equal(gate.ready(wheel(900),scan(900),800,900),false);
+  assert.equal(gate.ready(wheel(1000),scan(1000),800,1000),true);
+  gate.check(wheel(1000),scan(1100),1319);
+  gate.check(wheel(1340),scan(1340),1350);
+  assert.ok(gate.pending);
+  assert.equal(gate.ready(wheel(1400),scan(1400),1350,1400),false);
+  assert.equal(gate.ready(wheel(1500,1),scan(1500),1350,1500),false);
+  assert.equal(gate.ready(wheel(1600,1),scan(1500),1350,1600),false);
+  assert.equal(gate.ready(wheel(1600,1),scan(1610),1350,1610),true);
+  assert.throws(()=>gate.check(wheel(1700,1,'reset'),scan(1700),1700),/Reset/);
+  for(const t of [2000,3000]){
+    gate.check(wheel(t-319),scan(t),t);
+    gate.ready(wheel(t+100),scan(t+100),t,t+100);
+    assert.ok(gate.ready(wheel(t+200),scan(t+200),t,t+200));
+  }
+  assert.throws(()=>gate.check(wheel(3681),scan(4000),4000),/wiederholte/);
 });
 test('100 ms feedback: Bürotür and terminal pivot with motor lag',async()=>{
   const r=await simulate('home',42,'retry',0,1,true,'bridge');

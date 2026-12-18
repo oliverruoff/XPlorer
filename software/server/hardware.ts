@@ -35,6 +35,47 @@ export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now
   return null;
 }
 
+// Latch a dropout even when the motor timer sees it between controller reads.
+export class NavigationRefresh {
+  pending=true;
+  private initial=true;
+  private segment?:string;
+  private parked?:WheelSample;
+  private interruptions:number[]=[];
+
+  check(w:WheelSample|null,s:ScanSample|null,now=Date.now()){
+    if(this.initial)return;
+    if(!w?.pose?.calibrated||w.pose.segment!==this.segment||!s||s.yaw===null||
+      w.observedAt>now||s.observedAt>now)throw Error('Navigation gestoppt: ungültige Sensordaten oder Odometrie-Reset');
+    if(!this.pending&&navigationFault(w,s,now)){
+      this.interruptions=this.interruptions.filter(t=>now-t<10000);
+      const ages=`Räder ${now-w.observedAt} ms, LiDAR ${now-s.observedAt} ms`;
+      console.warn(`Navigation: Sensorpause ${this.interruptions.length+1} in 10 s (${ages})`);
+      if(this.interruptions.length>=3)throw Error(`Navigation gestoppt: wiederholte Sensoraussetzer (${ages})`);
+      this.interruptions.push(now);
+      this.pending=true;
+      this.parked=undefined;
+    }
+  }
+
+  ready(w:WheelSample|null,s:ScanSample|null,since:number,now=Date.now()){
+    this.check(w,s,now);
+    if(!w||!s||navigationFault(w,s,now)||w.observedAt<=since||!w.motorDuty?.every(d=>d===0)){
+      this.parked=undefined;
+      return false;
+    }
+    const p=this.parked;
+    if(!p||p.left!==w.left||p.right!==w.right||p.pose?.segment!==w.pose?.segment){
+      this.parked=w;
+      return false;
+    }
+    if(w.observedAt<=p.observedAt||s.observedAt<=p.observedAt)return false;
+    this.segment=w.pose!.segment;
+    this.initial=this.pending=false;
+    return true;
+  }
+}
+
 const slamMap=z.object({
   session:z.uuid(),
   grid:z.object({
