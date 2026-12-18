@@ -16,7 +16,7 @@ from ld19 import Decoder
 from lidar_mask import PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
-from drive_balance import DriveBalance, MAX_DUTY
+from drive_balance import DriveBalance, MAX_DUTY, controller_duties
 from curve_lab import CurveDrive
 
 
@@ -109,6 +109,7 @@ class Bridge(Node):
                 else:
                     self.curve.reset()
                     left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
+                left, right = controller_duties(left, right)
                 self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'software' / 'ros'))
 from docking import DockApproach, Observation
-from drive_balance import DriveBalance
+from drive_balance import DriveBalance, controller_duties
 from ld19 import Decoder, crc8
 from lidar_mask import POLE_CENTERS, POLE_RADIUS, PoleMask, ScanBins
 from odometry import WheelOdometry, counter_delta
@@ -19,6 +19,21 @@ from supervisor import Supervisor
 
 
 class RoboticsTests(unittest.TestCase):
+    def test_installed_controller_accepts_both_directions_and_feedback(self):
+        for direction in (1, -1):
+            for profile in (108, 144, 180):
+                balance = DriveBalance()
+                command = direction * profile
+                initial = balance.output(command, command, 0)
+                balance.observe((0, 0), .1, initial, (1., -1.))
+                balance.observe((direction, -direction), .2, initial, (1., -1.))
+                for pair in (initial, balance.output(command, command, .21)):
+                    self.assertTrue(all(0 < direction * duty <= 150 for duty in pair))
+        self.assertEqual(controller_duties(180, 108), (150, 90))
+        self.assertEqual(controller_duties(-108, -180), (-90, -150))
+        self.assertEqual(controller_duties(-132, 132), (-132, 132))
+        self.assertEqual(controller_duties(0, 0), (0, 0))
+
     def test_drive_balance_trims_faster_wheel_and_resets_on_stop_or_turn(self):
         scales = (1., -1.)
         for direction in (1, -1):

@@ -2,12 +2,22 @@
 from odometry import counter_delta
 
 MAX_DUTY = 180
+# Protocol 2 accepts requests up to 180 on newer builds, but the installed
+# ESP32 rejects the entire pair if either wheel exceeds 150.
+CONTROLLER_LIMIT = 150
+
+
+def controller_duties(left, right):
+    peak = max(abs(left), abs(right))
+    if peak <= CONTROLLER_LIMIT:
+        return left, right
+    return round(left * CONTROLLER_LIMIT / peak), round(right * CONTROLLER_LIMIT / peak)
 
 
 class DriveBalance:
     # Nominal drive command: average encoder ticks per second and initial PWM
     # estimated from the loaded forward trials on the installed motors.
-    PROFILES = {108: (1260, (132, 90)), 144: (2040, (163, 113)), 180: (2340, (176, 133))}
+    PROFILES = {108: (1260, (132, 90)), 144: (1700, (136, 94)), 180: (1950, (147, 111))}
 
     def __init__(self):
         self.command = None
@@ -70,7 +80,7 @@ class DriveBalance:
             error = setpoint - speed
             correction = max(-30., min(30., self.integral[index] + .10 * error * elapsed))
             duty = initial[index] + .025 * error + correction
-            bounded = max(54, min(MAX_DUTY, duty))
+            bounded = max(54, min(CONTROLLER_LIMIT, duty))
             if (duty - bounded) * error <= 0:
                 self.integral[index] = correction
             duties.append(round(bounded))
