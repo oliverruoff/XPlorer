@@ -35,6 +35,13 @@ export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now
   return null;
 }
 
+// A stopped planner may wait for a new frame. Never apply this to a drive
+// request cancelled by the watchdog or to unconfirmed wheel telemetry.
+export function stationaryRefresh(wheels:WheelSample|null,scan:ScanSample|null,requestedStop:boolean,outputBusy:boolean,now=Date.now()){
+  if(!requestedStop||outputBusy||!wheels?.pose?.calibrated||!wheels.motorDuty?.every(d=>d===0)||!scan||scan.yaw===null)return false;
+  return wheels.observedAt<=now&&scan.observedAt<=now&&navigationFault(wheels,scan,now)!==null;
+}
+
 const slamMap=z.object({
   session:z.uuid(),
   grid:z.object({

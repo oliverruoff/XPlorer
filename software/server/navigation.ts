@@ -54,7 +54,7 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
         const u=(x-lidarBehindAxle)*cos+y*sin+lidarBehindAxle,v=-(x-lidarBehindAxle)*sin+y*cos;
         return inChassis(u,v,margin)||Math.hypot(u,v)<=chassisRadius+clearance+.005;
       });
-    if(swept) return `LiDAR: Hindernis im Fahrbereich (${Math.round(range*100)} cm vom Sensor)`;
+    if(swept) return `LiDAR: Hindernis im Fahrbereich (${Math.round(range*100)} cm vom Sensor, ${Math.round(Math.abs(angle)*180/Math.PI)}° ${angle>=0?'links':'rechts'} von vorn)`;
     sectors.add(Math.floor((angle+Math.PI)/(Math.PI/6)));
   }
   const covered=turn===null?(direction===1?[4,5,6,7]:[10,11,0,1]).every(sector=>sectors.has(sector)):sectors.size>=10;
@@ -83,23 +83,25 @@ const navigationPivotDuty=156;
 function reverseIsMapped(map:Revision,pose:Pose) {
   const distance=reverseDistance+.04;
   const steps=Math.ceil(distance/(map.grid.resolution/2));
+  const {free,cell}=navigationGrid(map);
   for(let i=1;i<=steps;i++) {
     const offset=distance*i/steps;
     const next={...pose,x:pose.x-offset*Math.cos(pose.heading),y:pose.y-offset*Math.sin(pose.heading)};
-    if(!route(map,next,()=>true)) return false;
+    if(!free(cell(next))) return false;
   }
   return true;
 }
 
 function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) {
   if(scanObstruction(scan,turn+.07*Math.sign(turn))) return false;
+  const {free,cell}=navigationGrid(map);
   for(const fraction of [.33,.67,1]) {
     const heading=pose.heading+(turn+.07*Math.sign(turn))*fraction;
     const sweptPose={
       x:pose.x+lidarBehindAxle*(Math.cos(pose.heading)-Math.cos(heading)),
       y:pose.y+lidarBehindAxle*(Math.sin(pose.heading)-Math.sin(heading)),heading
     };
-    if(!route(map,sweptPose,()=>true)) return false;
+    if(!free(cell(sweptPose))) return false;
   }
   return true;
 }
@@ -630,8 +632,8 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
             lastTurnAt=displacement;
           }
         }
-        if(obstruction&&!rescanTurn&&waited>=1800&&canRetreat&&local.clear(-1,-1)&&reverseIsMapped(map,pose)&&
-          !scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1)) {
+        if(obstruction&&!rescanTurn&&waited>=1800&&canRetreat&&local.clear(-1,-1)&&
+          !scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1)&&reverseIsMapped(map,pose)) {
           lastRetreat=pose;
           reversing={from:pose,until:now+3000,boostRetry:false};
           blockedSince=null;

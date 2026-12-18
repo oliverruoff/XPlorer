@@ -11,7 +11,7 @@ import {Skills} from './skills.ts';
 import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,stationaryRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {BlockList,isIP} from 'node:net';
 import {dashboardViews} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
@@ -117,7 +117,7 @@ export async function createApp(options:Options) {
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
-    let commandedMotion=false,firstRead=true;
+    let commandedMotion=false,firstRead=true,requestedStop=true;
     const run={failed:false};
     activeDrive=run;
     try {
@@ -154,16 +154,20 @@ export async function createApp(options:Options) {
         }:undefined,
         read:async()=>{
           signal.throwIfAborted();
-          // Planning can block the idle poll. Acquire a new pair while stationary,
-          // never wait out a fault once the controller has started.
-          const parked=!commandedMotion&&!wasDriving&&!drivePending&&navigationDuty.every(v=>v===0)&&wheels?.motorDuty?.every(v=>v===0);
-          if(firstRead||(parked&&navigationFault(wheels,robot.liveScan))){
+          // Synchronous planning can starve the poll on any stationary leg.
+          // requestedStop tracks the controller, not the watchdog's forced zero.
+          if(firstRead||stationaryRefresh(wheels,robot.liveScan,requestedStop,wasDriving||drivePending||run.failed)){
+            const before=wheels;
+            const initial=firstRead;
             firstRead=false;
             navigationDuty=[0,0];
             const since=Date.now(),deadline=performance.now()+800;
-            while((!wheels||wheels.observedAt<since||!robot.liveScan||robot.liveScan.observedAt<since)&&performance.now()<deadline){
-              await delay(20,undefined,{signal});
+            while(!wheels||wheels.observedAt<since||!robot.liveScan||robot.liveScan.observedAt<since||navigationFault(wheels,robot.liveScan)){
+              if(performance.now()>=deadline)throw Error('Navigation gestoppt: keine frischen Rad- und LiDAR-Daten im Stand');
+              await delay(15,undefined,{signal});
             }
+            if(!wheels.motorDuty?.every(d=>d===0)||(!initial&&(before?.left!==wheels.left||before.right!==wheels.right||before.pose?.segment!==wheels.pose?.segment)))
+              throw Error('Navigation gestoppt: Räder beim Sensorabgleich nicht im Stillstand');
           }
           if(robot.job?.status==='paused')await robot.waitForNavigation(signal);
           if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
@@ -179,7 +183,8 @@ export async function createApp(options:Options) {
         },
         drive:(left,right)=>{
           if(signal.aborted||robot.job?.status==='paused') return;
-          commandedMotion ||= Boolean(left||right);
+          requestedStop=left===0&&right===0;
+          commandedMotion ||= !requestedStop;
           navigationDuty=[left,right];
         },
         pose:pose=>{robot.pose=pose;},
