@@ -78,13 +78,15 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     finally {setPending(false);}
   }
 
+  const previewRequest=useRef(0);
   async function chooseDestination(target:Destination) {
+    const request=++previewRequest.current;
     setGoal(target);
     setPreview(null);
     setPreviewError('');
     confirmation.current?.showModal();
-    try {setPreview(await api<Route>('map/navigation-preview',target));}
-    catch(reason) {setPreviewError(String(reason instanceof Error?reason.message:reason));}
+    try {const result=await api<Route>('map/navigation-preview',target);if(request===previewRequest.current)setPreview(result);}
+    catch(reason) {if(request===previewRequest.current)setPreviewError(String(reason instanceof Error?reason.message:reason));}
   }
 
   const content=()=> <>
@@ -93,7 +95,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     </select>}
     {visibleMap&&<div className="overview-map-actions"><CarpetKey count={areas.length}/><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
     {overlay&&<LiveKey/>}
-    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview overlay={overlay} light={theme==='light'} map={visibleMap} pose={pose}
+    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview onPoint={pose&&canNavigate&&!activeNavigation&&!pending&&!goal?point=>void chooseDestination({...point,revision:visibleMap.id}):undefined} overlay={overlay} light={theme==='light'} map={visibleMap} pose={pose}
       route={shownRoute?.revision===revision?shownRoute.points:undefined}
       trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
         overlay={overlay} grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
@@ -111,7 +113,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
           <span aria-hidden="true">■</span> Abbrechen
         </button>
       </div>:<>
-        <span>{pose&&three?'Ziehen zum Drehen · Scrollen zum Zoomen':pose?(canNavigate?(mapMode==='navigate'?'Auf die Karte klicken, um ein Ziel zu wählen.':'Mausrad zum Zoomen, Karte zum Verschieben ziehen.'):'Roboter lokalisiert.'):
+        <span>{pose&&three?(canNavigate?'Ziel lange drücken · Ziehen zum Drehen':'Ziehen zum Drehen · Scrollen zum Zoomen'):pose?(canNavigate?(mapMode==='navigate'?'Auf die Karte klicken, um ein Ziel zu wählen.':'Mausrad zum Zoomen, Karte zum Verschieben ziehen.'):'Roboter lokalisiert.'):
           marker?'Letzte bekannte Position · Lokalisierung ausstehend':'Position nicht lokalisiert.'}</span>
         {visibleMap&&!pose&&connected&&<button disabled={pending||state?.mode==='setup'} onClick={()=>void send('command/relocalize',{floor:visibleMap.floor})}>Lokalisieren</button>}
       </>}
@@ -139,7 +141,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
       <div className="card-title"><h2>{visibleMap?.floor??'Karte'}</h2><button onClick={()=>dialog.current?.close()}>Schließen</button></div>
       {expanded&&content()}
     </dialog>
-    <dialog ref={confirmation} className="navigation-confirmation" aria-label="Fahrt bestätigen" onClose={()=>setGoal(null)}>
+    <dialog ref={confirmation} className="navigation-confirmation" aria-label="Fahrt bestätigen" onClose={()=>{previewRequest.current++;setGoal(null);}}>
       <h2>Hierhin navigieren?</h2>
       <p role="status">{previewError||(!preview?'Route wird berechnet …':'Die rote Linie zeigt die geplante Route.')}</p>
       <div className="overview-map-actions">

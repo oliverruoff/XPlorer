@@ -96,6 +96,9 @@ export async function createApp(options:Options) {
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
   const voiceSockets=new Set<string>();
+  const chatSockets=new Set<string>();
+  const chatPeers=new Set((process.env.XPLORER_CHAT_CLIENTS??'').split(',').map(ip=>ip.trim()).filter(Boolean));
+  const chatPeer=(req:import('fastify').FastifyRequest)=>chatPeers.has(req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'');
   const driveLan=new BlockList();
   for(const subnet of (process.env.XPLORER_DRIVE_LAN??'').split(',').map(value=>value.trim()).filter(Boolean)) {
     const [address,prefix]=subnet.split('/');
@@ -191,9 +194,9 @@ export async function createApp(options:Options) {
     return privatePeers.has(peer)||(options.token.length>=16&&cookie!==undefined&&sessions.has(cookie));
   };
   const camera=new Camera();
-  const broadcast=(type:string,data:unknown,privateVoice=false)=>{
+  const broadcast=(type:string,data:unknown,privateVoice=false,textChat=false)=>{
     const payload=JSON.stringify({type,data});
-    for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)) send(payload);
+    for(const [id,send] of sockets) if(!privateVoice||voiceSockets.has(id)||(textChat&&chatSockets.has(id))) send(payload);
   };
   const media=new Media(camera,options.camera===true,options.simulated,broadcast);
   const savedVolume=()=>robot.store.setting<number>('speakerVolume',30);
@@ -237,12 +240,12 @@ export async function createApp(options:Options) {
         await chat(prompt,(type,data)=>{
           if(closing) return;
           if(type==='chat-done'||(type==='chat-delta'&&typeof data==='string'&&data.trim())) stopThinking();
-          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,privateChat);
+          if(type==='chat-delta'||type==='chat-done') broadcast(type,data,privateChat,voiceId===undefined);
           if(type==='tool_execution_start'||type==='tool_execution_end') {
             const {id,name,status,input,result,playedReaction}=data as VoiceTool&{playedReaction?:boolean};
             const tool={id,name,status,input,result};
             reacted ||= playedReaction===true;
-            broadcast('chat-tool',tool,privateChat);
+            broadcast('chat-tool',tool,privateChat,voiceId===undefined);
             if(voiceId!==undefined) {
               tools.set(id,{...tool,input:input??tools.get(id)?.input});
               voiceLog.tools(voiceId,[...tools.values()]);
@@ -259,7 +262,7 @@ export async function createApp(options:Options) {
         const message=error instanceof Error?error.message:String(error);
         if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'error',message);
         if(!closing) {
-          broadcast('chat-error',message,privateChat);
+          broadcast('chat-error',message,privateChat,voiceId===undefined);
           if(!reacted) void media.sound('confused').catch(error=>app.log.warn({err:error},'Error reaction could not play'));
         }
       }
@@ -382,7 +385,7 @@ export async function createApp(options:Options) {
       if(host!==req.headers.host) return reply.code(403).send({error:'Cross-origin request rejected'});
     }
     const path=req.routeOptions.url;
-    const piConversation=options.provider==='pi'&&(path==='/api/chat'||path==='/api/logs/voice');
+    const piConversation=options.provider==='pi'&&((path==='/api/chat'&&!chatPeer(req))||path==='/api/logs/voice');
     if(options.openDashboard&&(path.startsWith('/api/skills')||path==='/api/cron'||piConversation)&&!canReadVoice(req)) {
       return reply.code(403).send({error:'Use a trusted Pi terminal client.'});
     }
@@ -843,6 +846,7 @@ export async function createApp(options:Options) {
     const send=(message:string)=>{if(socket.readyState===1&&socket.bufferedAmount<128_000) socket.send(message);};
     sockets.set(id,send);
     if(canReadVoice(req)) voiceSockets.add(id);
+    if(chatPeer(req)) chatSockets.add(id);
     const authorized=driveAuthorized(req.raw.socket.remoteAddress);
     socket.on('message',(message:Buffer)=>{
       try {
@@ -870,7 +874,7 @@ export async function createApp(options:Options) {
     });
     const disconnect=()=>{
       if(manualLease?.id===id) manualLease=null;
-      robot.release(id);sockets.delete(id);voiceSockets.delete(id);
+      robot.release(id);sockets.delete(id);voiceSockets.delete(id);chatSockets.delete(id);
     };
     socket.on('close',disconnect);
     socket.on('error',disconnect);

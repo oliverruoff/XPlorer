@@ -8,7 +8,7 @@ import type {Pose,Revision} from '../server/schema.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+type Props={onPoint?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean){
@@ -101,7 +101,13 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   });resize.observe(host);
   const markers=new T.Group();scene.add(markers);
   let lastLayer='';
-  return {view,show(layer?:Overlay|null){
+  return {view,pick(x:number,y:number){
+    const rect=renderer.domElement.getBoundingClientRect();
+    const ray=new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(2*(x-rect.left)/rect.width-1,1-2*(y-rect.top)/rect.height),camera);
+    const hit=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());
+    return hit?{x:hit.x,y:-hit.z}:null;
+  },show(layer?:Overlay|null){
     const signature=JSON.stringify(layer??null);
     if(signature===lastLayer)return;
     lastLayer=signature;markers.traverse(release);markers.clear();
@@ -134,9 +140,33 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false,compact=false}:Props){
+export default function Map3D({map,pose,onPoint,route,trail,overlay,overview=false,light=false,compact=false}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
+  const pick=useRef(onPoint);
+  useEffect(()=>{pick.current=onPoint;},[onPoint]);
+  useEffect(()=>{
+    const el=host.current!;
+    let timer:number|undefined;
+    let x=0,y=0;
+    const cancel=()=>window.clearTimeout(timer);
+    function start(e:PointerEvent){
+      cancel();
+      if(!pick.current||!e.isPrimary||e.button!==0)return;
+      x=e.clientX;y=e.clientY;
+      timer=window.setTimeout(()=>{
+        const point=scene.current?.pick(x,y);
+        if(point)pick.current?.(point);
+      },600);
+    }
+    function move(e:PointerEvent){if(Math.hypot(e.clientX-x,e.clientY-y)>8)cancel();}
+    const events=new AbortController();
+    const options={signal:events.signal,capture:true};
+    el.addEventListener('pointerdown',start,options);
+    window.addEventListener('pointermove',move,options);
+    for(const name of ['pointerup','pointercancel','blur','wheel','lostpointercapture'])window.addEventListener(name,cancel,options);
+    return ()=>{cancel();events.abort();};
+  },[map]);
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
@@ -146,7 +176,7 @@ export default function Map3D({map,pose,route,trail,overlay,overview=false,light
   useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
   useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light,compact]);
   return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':'#101a2b',overflow:'hidden'}}>
-    <div ref={host} style={{position:'absolute',inset:0}}/>
+    <div ref={host} onContextMenu={e=>e.preventDefault()} style={{position:'absolute',inset:0,userSelect:'none',WebkitTouchCallout:'none'}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
       {failed?'WebGL nicht verfügbar – bitte 2D wählen.':<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>
       <button disabled={!pose} onClick={()=>scene.current?.view(true)}>Folgen</button></>}

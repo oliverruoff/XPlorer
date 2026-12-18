@@ -31,6 +31,7 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_ROS_SOCKET` | Private Unix telemetry socket path on both processes. |
 | `XPLORER_OPEN_DASHBOARD=1` | Open dashboard and robot APIs without a LAN token. |
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
+| `XPLORER_CHAT_CLIENTS` | Comma-separated trusted IP addresses for Pi text chat, shared text replies and chat tools only. Reserve these addresses in DHCP. Does not grant terminal, voice logs or settings access. |
 | `XPLORER_PI_TERMINAL_CLIENTS` | Comma-separated LAN client IP addresses permitted to open Pi directly. Loopback is also accepted. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
 | `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
