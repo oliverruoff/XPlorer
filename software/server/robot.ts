@@ -132,7 +132,7 @@ export class Robot extends EventEmitter {
   readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
   hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error})=>Promise<number>)|null=null;
   get navigating() {
-    return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point'].includes(this.job.action);
+    return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point','drive-distance'].includes(this.job.action);
   }
 
   controlNavigation(id:string,action:'pause'|'resume'|'cancel') {
@@ -619,6 +619,8 @@ export class Robot extends EventEmitter {
     const args=schemas[tool].parse(body) as Record<string,unknown>;
     const label=String(args.name??'');
     const current=this.revision?this.store.revision(this.revision):null;
+    if((tool==='remember-position'||tool==='navigate-to')&&args.revision&&args.revision!==current?.id)
+      throw new Error('Die angezeigte Karte ist nicht mehr aktiv.');
     switch(tool) {
       case 'stop-robot': this.stop('Stop tool requested'); return {status:'completed'};
       case 'get-job': return this.jobs.get(String(args.id))??{status:'unavailable'};
@@ -684,6 +686,14 @@ export class Robot extends EventEmitter {
         return {status:'proposed',id};
       }
       case 'remember-position':
+        if(args.revision){
+          if(!current||!this.pose||this.store.floors().find(row=>row.name===current.floor)?.active!==current.id)
+            throw new Error('Position auf der aktiven Karte unbekannt.');
+          if(this.work||this.lease||this.mode==='setup')throw new Error('Bitte zuerst die Fahrt oder Aufnahme beenden.');
+          if(current.annotations.some(a=>a.name.toLowerCase()===label.toLowerCase()))throw new Error('Dieser Name ist bereits vergeben.');
+          if(current.annotations.length>=500)throw new Error('Die Karte enthält bereits 500 Einträge.');
+          return {revision:this.updatePlaces(current,[...current.annotations,{kind:'pose',name:label,pose:this.pose}])};
+        }
         if(!this.pose||!current) return {status:'localization required'};
         return this.store.annotate(current.id,[...current.annotations.filter(a=>a.name!==label),{kind:'pose',name:label,pose:this.pose}]);
       case 'remember-movement':
@@ -713,9 +723,11 @@ export class Robot extends EventEmitter {
           return {detail:'Simulator pose verified'};
         });
     }
-    const navigation=tool==='navigate-to'||tool==='navigate-point';
+    const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
     const hardware=navigation&&!this.simulated&&this.mode==='remote'?this.hardwareNavigation:null;
-    if(!hardware&&(this.mode!=='autonomous'||!this.simulated)) throw new Error('Autonomous driving unavailable');
+    const simulatedDrive=this.simulated&&(this.mode==='autonomous'||(this.mode==='remote'&&tool==='drive-distance'));
+    if(tool==='drive-distance'&&this.navigating)throw new Error('Es läuft bereits eine Fahrt. Bitte zuerst beenden.');
+    if(!hardware&&!simulatedDrive) throw new Error(tool==='drive-distance'?'Streckenfahrt nicht verfügbar. Fahrfreigabe und Kartenaufnahme prüfen.':'Autonomous driving unavailable');
     if(tool==='navigate-point'&&args.revision!==current?.id) throw new Error('The displayed map is not the localized map');
     return this.startJob(tool,async signal=>{
       if(!this.pose||!current) return {status:'localization required'};
@@ -725,7 +737,15 @@ export class Robot extends EventEmitter {
       const origin=this.pose;
       if(tool==='drive-distance') {
         const distance=Number(args.distance);
-        const displacement=await this.follow(current,[{...origin,x:origin.x+distance*Math.cos(origin.heading),y:origin.y+distance*Math.sin(origin.heading)}],signal);
+        if(!distance)return {displacement:0};
+        const target={...origin,x:origin.x+distance*Math.cos(origin.heading),y:origin.y+distance*Math.sin(origin.heading)};
+        const map=hardware?this.navigationMap(current):current;
+        if(!this.safeSegment(map,origin,target))throw new Error('Die gerade Strecke ist auf der Karte nicht frei.');
+        if(this.job){
+          this.job.route={revision:current.id,points:[origin,target]};
+          this.emit('change');
+        }
+        const displacement=hardware?await hardware(map,[target],signal,false):await this.follow(map,[target],signal);
         return {displacement:Math.sign(distance)*displacement};
       }
       if(tool==='replay-movement') {

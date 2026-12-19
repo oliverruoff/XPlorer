@@ -92,7 +92,7 @@ docker run --rm --network none \
 
 For attached devices add one `--device HOST_PATH:/dev/xplorer-lidar` or `--device HOST_PATH:/dev/xplorer-esp` and set `XPLORER_LIDAR=/dev/xplorer-lidar` or `XPLORER_ESP=/dev/xplorer-esp` accordingly. Add the serial group ID with `--group-add` if needed. Point the Node process at the socket on the host. After an abrupt stop, the bridge checks and reclaims its stale socket on the next launch.
 
-The `esp32dev` firmware supports hold-to-drive control from Overview and Drive for all dashboard users. Browser release or disconnect ends the command; the ROS bridge and ESP32 have independent command timeouts. Manual control requires an operator and does not provide automatic obstacle or drop-off avoidance.
+The `esp32dev` firmware supports hold-to-drive control from Overview, Easy and Sensors for all dashboard users. Browser release or disconnect ends the command; the ROS bridge and ESP32 have independent command timeouts. Manual control requires an operator and does not provide automatic obstacle or drop-off avoidance.
 
 For stationary LiDAR commissioning before measuring the mounting transform, set `XPLORER_LIDAR_RAW_ONLY=1`. The bridge publishes `/scan_raw` and suppresses `/scan` in this mode. Remove this setting and supply the measured `XPLORER_LASER_TF` to enable filtered scans.
 

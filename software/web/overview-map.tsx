@@ -40,7 +40,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const overlay=useOverlay(api,pose?visibleMap?.id:undefined);
   const marker=pose??(lastPose?.revision===revision?lastPose?.pose:null);
   const job=state?.job;
-  const navigation=job&&['navigate-to','navigate-point'].includes(job.action)?job:null;
+  const navigation=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action)?job:null;
   const paused=navigation?.status==='paused';
   const activeNavigation=navigation&&(navigation.status==='running'||paused)?navigation:null;
   const live=connected&&state?.revision===navigation?.route?.revision?state?.pose:null;

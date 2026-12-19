@@ -226,7 +226,7 @@ class Bridge(Node):
             wheels['motorDuty'] = motor_duty
         wheels['curveReady'] = bool(self.wheels and reading and 'motorDuty' in wheels and not self.curve.failed)
         self.latest_wheels = wheels
-        self.drive_balance.observe(counts, time.monotonic(), motor_duty, self.preview.scale)
+        self.drive_balance.observe(counts, now, motor_duty, self.preview.scale, self.esp_received_at)
         if self.wheels and reading:
             x, y, yaw_angle, linear, angular = reading
             odom = Odometry()

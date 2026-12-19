@@ -153,6 +153,7 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 }
 
 type NavigationIO={
+  straightOnly?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
@@ -182,7 +183,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   }
   catch(error){
     // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
-    if(!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
+    if(io.straightOnly||!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
     const decision=await io.help({error:error.message,pose,goal,revision:map.id},signal);
     signal.throwIfAborted();
     if(decision==='stop'||!/^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Seit 22 Sekunden|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message))throw error;
@@ -265,7 +266,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const shortcuts:Revision=rugs.length?{...map,annotations:map.annotations.map(a=>a.kind==='carpet'?{...a,kind:'keep-out' as const}:a)}:map;
   let floorFrame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>=null;
   const plan=(at:Pose,steps:Pose[])=>carpetPlan(map,at,io.avoid?.(map,at,steps)??steps);
-  let targets=plan(start,path);
+  let targets=io.straightOnly?path:plan(start,path);
   let protectedPath=targets!==path;
   if(protectedPath)io.route?.([start,...targets]);
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
@@ -355,6 +356,29 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       if(yieldingSince!==null){
         yieldingSince=null;lastProgress=lastTravel=at;progressPose=travelCheckpoint=pose;
         reversing=null;pivotRecovery=null;retry=null;rescanTurn=null;blockedSince=null;
+      }
+      if(io.straightOnly){
+        // A distance request never authorizes a turn, detour or recovery manoeuvre.
+        const target=targets[0],c=Math.cos(start.heading),s=Math.sin(start.heading);
+        const requested=(target.x-start.x)*c+(target.y-start.y)*s;
+        const direction=requested<0?-1:1;
+        const dx=pose.x-start.x,dy=pose.y-start.y;
+        const travelled=direction*(dx*c+dy*s);
+        const remaining=Math.abs(requested)-travelled;
+        if(!Number.isFinite(remaining)||travelled<-.02||Math.abs(dx*s-dy*c)>.05||Math.abs(wrap(pose.heading-start.heading))>.15)
+          throw Error('Geradeausfahrt gestoppt: Abweichung von der Fahrtrichtung.');
+        if(remaining<-.05)throw Error('Streckenfahrt gestoppt: Ziel überschritten.');
+        if(remaining<=Math.min(.02,Math.abs(requested)*.1))return travelled;
+        if(!segmentFree(map,pose,target))throw Error('Gerade Strecke durch Live-Karte blockiert.');
+        const duty=driveSpeeds.slow.maxDuty;
+        const obstacle=scanObstruction(scan,null,duty,direction);
+        if(obstacle)throw Error(obstacle);
+        if(direction*((pose.x-progressPose.x)*c+(pose.y-progressPose.y)*s)>.01){
+          progressPose=pose;lastProgress=at;
+        }else if(at-lastProgress>1750)throw Error('Streckenfahrt gestoppt: kein Fahrfortschritt.');
+        drive(direction*duty,direction*duty);
+        await delay(50,undefined,{signal});
+        continue;
       }
       if(distance(pose,travelCheckpoint)>=.12) {
         travelCheckpoint=pose;

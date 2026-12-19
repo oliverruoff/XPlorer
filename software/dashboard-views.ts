@@ -2,7 +2,6 @@ export const dashboardViews={
   Overview:'/overview',
   Easy:'/easy',
   Map:'/map',
-  Drive:'/drive',
   Sounds:'/sounds',
   Sensors:'/sensors',
   'Pi terminal':'/pi-terminal',

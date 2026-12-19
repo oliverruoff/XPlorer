@@ -13,7 +13,8 @@ const keyboard:Record<string,Direction|undefined>={
   w:'up',a:'left',s:'down',d:'right'
 };
 
-export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping,simulated}:{
+export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping,simulated,keyboardWhenHidden=false}:{
+  keyboardWhenHidden?:boolean;
   enabled:boolean;status:string;speed?:DriveSpeed;changeSpeed?:(speed:DriveSpeed)=>void;
   start:(linear:number,angular:number)=>void;stop:()=>void;
   mapping?:boolean;simulated?:boolean;
@@ -49,7 +50,7 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping
 
   useEffect(()=>{
     if(!enabled) return;
-    const visible=()=>Boolean(panel.current?.getClientRects().length);
+    const visible=()=>keyboardWhenHidden||Boolean(panel.current?.getClientRects().length);
     const down=(event:KeyboardEvent)=>{
       const key=event.key.length===1?event.key.toLowerCase():event.key;
       const direction=keyboard[key];
@@ -73,7 +74,7 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping
       window.removeEventListener('blur',blur);
       document.removeEventListener('visibilitychange',hidden);
     };
-  },[enabled,press,release]);
+  },[enabled,press,release,keyboardWhenHidden]);
 
   return <div ref={panel} className="camera-keypad">
     <div className="drive-key-grid" role="group" aria-label={mapping?(simulated?'Fahrsteuerung der Simulation':'Fahrsteuerung für die Kartenaufnahme'):'Drive controls'} aria-describedby={statusId}>

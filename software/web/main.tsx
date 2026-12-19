@@ -23,7 +23,7 @@ import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
-import {Easy} from './easy.tsx';
+import {Easy,EasyReply} from './easy.tsx';
 import {OverviewMap} from './overview-map.tsx';
 const RobotPreview=React.lazy(()=>import('./robot-preview.tsx'));
 import {WakeWordDialog} from './wake-word-dialog.tsx';
@@ -117,6 +117,24 @@ function App() {
   const [logs,setLogs]=useState<VoicePage>({turns:[],next:null});
   const [logError,setLogError]=useState('');
   const menu=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{
+    const outside=(event:MouseEvent)=>{
+      const current=menu.current;
+      if(current?.open&&!event.composedPath().includes(current))current.open=false;
+    };
+    const escape=(event:KeyboardEvent)=>{
+      const current=menu.current;
+      if(event.key!=='Escape'||!current?.open||event.defaultPrevented)return;
+      current.open=false;
+      current.querySelector('summary')?.focus();
+    };
+    document.addEventListener('click',outside,true);
+    document.addEventListener('keydown',escape);
+    return ()=>{
+      document.removeEventListener('click',outside,true);
+      document.removeEventListener('keydown',escape);
+    };
+  },[]);
   const messageList=useRef<HTMLDivElement>(null);
   const streamingReply=useRef<number|null>(null);
   const replyId=useRef(0);
@@ -345,7 +363,7 @@ function App() {
   const battery=<BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>;
   const viewMenu=<details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
-          <nav aria-label="Dashboard views">{(['Overview','Easy','Map','Drive','Sounds','Sensors',...(state?.piTerminal?['Pi terminal']:[]),'Settings','Logs'] as View[]).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
+          <nav aria-label="Dashboard views">{(Object.keys(dashboardViews) as View[]).filter(destination=>destination!=='Pi terminal'||state?.piTerminal).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
             <div className="theme-picker" role="group" aria-label="Color theme">
               {themes.map(option=><button type="button" key={option} aria-pressed={theme===option}
                 onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}
@@ -359,34 +377,22 @@ function App() {
     setPrompt('');
     void run(()=>api('chat',{prompt:text}));
   }
-  if(view==='Easy'){
+  function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
     const output=notice.error?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'Hi :)';
-    const simpleChat=<div className="easy-chat">
-      <div role="status" tabIndex={0}>{output}</div>
+    return <div className="easy-chat">
+      <EasyReply key={output} text={output}/>
       <form onSubmit={event=>{event.preventDefault();sendChat()}}>
         <input aria-label="Nachricht an XPlorer" placeholder="Frag XPlorer …" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
         <button aria-label="Senden" disabled={!connected||!prompt.trim()||chatThinking}>↑</button>
       </form>
     </div>;
-    return <Easy chat={simpleChat} key={state?.revision??'none'} state={state} connected={connected} api={api}
-    menu={viewMenu} battery={battery} ready={state?.simulated?state.mode==='autonomous':canDrive}
-    controls={<DriveKeypad {...keypadProps} enabled={canDrive}/> } canDrive={canDrive}/>;
   }
-  return <>
-    <header className="top-bar">
-      <div className="identity">
-        {viewMenu}
-        <button className="brand" onClick={()=>navigate('Overview')} aria-label="XPlorer overview"><img className="brand-icon" src={mascot} alt=""/><span>XPlorer</span></button>
-      </div>
-      <div className="header-controls">
-        <div className="header-status">
-          <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
-          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
-        </div>
+  const headerTools=<>
         <label className="global-volume" title="Robot volume">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></svg>
           <input aria-label="Robot volume" type="range" min="0" max="100" value={speakerDraft??speakerVolume??30}
+            style={{'--volume':`${speakerDraft??speakerVolume??30}%`} as React.CSSProperties}
             disabled={speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>
@@ -399,6 +405,22 @@ function App() {
               <path d="M20.9 13A9 9 0 1 1 11 3.1a7 7 0 0 0 9.9 9.9Z"/>}
           </svg>
         </button>
+  </>;
+  if(view==='Easy')return <Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
+    menu={viewMenu} headerTools={headerTools} theme={resolvedTheme} ready={state?.simulated?state.mode==='autonomous':canDrive}
+    controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/>;
+  return <>
+    <header className="top-bar">
+      <div className="identity">
+        {viewMenu}
+        <button className="brand" onClick={()=>navigate('Overview')} aria-label="XPlorer overview"><img className="brand-icon" src={mascot} alt=""/><span>XPlorer</span></button>
+      </div>
+      <div className="header-controls">
+        <div className="header-status">
+          <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
+          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
+        </div>
+        {headerTools}
         {view==='Overview'&&systemPower&&<>
           <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
@@ -446,7 +468,7 @@ function App() {
          <OverviewMap state={state} api={api} theme={resolvedTheme} connected={connected} openMap={()=>navigate('Map')}
            canNavigate={state?.simulated?state.mode==='autonomous':hardwareDrive&&state?.mode==='remote'&&state.driveReady===true}/>
       </div>
-        {!state?.simulated&&state?.job&&!['navigate-to','navigate-point'].includes(state.job.action)&&
+        {!state?.simulated&&state?.job&&!['navigate-to','navigate-point','drive-distance'].includes(state.job.action)&&
           <p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
         <section className="chat-panel" aria-label="Chat with XPlorer"><div className="card-title chat-title"><h2>Chat</h2>
@@ -471,17 +493,13 @@ function App() {
       <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
          driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release}
          speed={mappingSpeed} changeSpeed={speed=>{currentMappingSpeed.current=speed;setMappingSpeed(speed);}}/>}</div>
-      {view==='Drive'&&<section><h2>Drive</h2>{state?.simulated&&<nav aria-label="Driving mode">
+      {view==='Sensors'&&state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
           <button aria-pressed={state?.mode==='autonomous'} disabled={!state?.provider||!state.simulated} onClick={()=>void mode('autonomous')}>Autonomous</button>
           <button onClick={()=>navigate('Map')}>Map setup</button>
         </nav>}
-        <div className="drive-page-keypad">
-          <DriveKeypad {...keypadProps} enabled={canDrive}/>
-        </div>
-        {state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
-        {state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
-        </section>}
+      {view==='Sensors'&&state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
+      {view==='Sensors'&&state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
       {view==='Pi terminal'&&!state?.piTerminal&&<p>The Pi terminal is unavailable on this dashboard.</p>}
        {view==='Sensors'&&<>

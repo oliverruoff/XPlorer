@@ -96,7 +96,10 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   async function load() {
     const rows=await api<LibraryEntry[]>('maps');
     setLibrary(rows);
-    setSelected(current=>current??rows[0]?.map??null);
+    const currentMap=rows.find(row=>row.map.floor===state.floor)?.map;
+    const initial=!selected&&state.revision&&currentMap?.id!==state.revision
+      ?await api<Revision>('revision/'+state.revision):currentMap;
+    setSelected(current=>current??initial??rows[0]?.map??null);
     setLoaded(true);
   }
 
@@ -244,13 +247,13 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
       <aside className="map-library" aria-label="Gespeicherte Karten">
         <h2>Gespeicherte Karten</h2>
         {!loaded?<p>Lade Karten …</p>:library.length===0?<p>Hier erscheinen deine gespeicherten Etagen.</p>:null}
-        {library.map(({map:preview,active})=>{
+        {library.map(({map:preview})=>{
           const rooms=preview.annotations.filter(entry=>entry.kind==='room').length;
           return <button type="button" className="map-tile" key={preview.floor}
           aria-pressed={selected?.floor===preview.floor&&!captureOpen} disabled={captureOpen||Boolean(editor)||busy} onClick={()=>select(preview)}>
           <MapCanvas grid={preview.grid} annotations={preview.annotations} theme={theme} thumbnail/>
           <strong>{preview.floor}</strong>
-          <small>{rooms===1?'1 Raum':rooms+' Räume'}{active===preview.id?' · Aktiv':''}</small>
+          <small>{rooms===1?'1 Raum':rooms+' Räume'}{state.revision&&state.floor===preview.floor?' · Aktiv':''}</small>
         </button>;
         })}
       </aside>
@@ -343,8 +346,13 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </>}
         </div>:map?<div className="map-content">
           <div className="map-title">
-            <div><h2>{map.floor}</h2><p>{editor?(step===5?'Raster bearbeiten':editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===active?'Aktive Version':'Gespeicherte Karte'}</p></div>
+            <div><h2>{map.floor}</h2><p>{editor?(step===5?'Raster bearbeiten':editor.creating?steps[step]:'Karte bearbeiten · '+steps[step]):testing?'Testnavigation':map.id===state.revision?'Aktive Karte':'Gespeicherte Karte'}</p></div>
              {!editor&&<div className="map-actions">
+               {map.id!==state.revision&&<button disabled={busy||!connected} onClick={()=>void run(async()=>{
+                 onState(await api<State>('map/activate',{floor:map.floor,id:map.id}));
+                 await load();
+                 setStatus(`„${map.floor}“ ist jetzt die aktive Karte.`);
+               })}>Als aktive Karte festlegen</button>}
                <button disabled={busy} onClick={()=>{
                  setSetup(true);setExtend(true);
                  setTesting(false);resetRoute();setError('');setStatus('');setCheckedComponent(null);

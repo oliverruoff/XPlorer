@@ -526,7 +526,6 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
   transform: translateY(var(--key-travel)); box-shadow: 0 1px 0 #939393, 0 2px 5px #5d5d5d45;
   transition: transform 95ms cubic-bezier(.25,.7,.35,1), box-shadow 95ms ease-out;
 }
-.drive-page-keypad .camera-keypad { height: 140px; max-width: 360px; margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .drive-key-grid .drive-key { transition: none; }
 }

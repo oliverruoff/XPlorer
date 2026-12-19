@@ -84,6 +84,7 @@ export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnai
     };
     const label=(point:MapPoint,name:string,color:string)=>{
       if(thumbnail) return;
+      if(x(point.x)<0||x(point.x)>width*scale||y(point.y)<0||y(point.y)>height*scale)return;
       const labelX=Math.min(x(point.x)+10,canvas.current!.width-10);
       const labelY=Math.max(16,y(point.y)-8);
       context.textAlign=labelX>canvas.current!.width*.72?'right':'left';
@@ -120,7 +121,7 @@ export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnai
     }
     if(arrival) { const color=colorToken(mapColors.room);dot(arrival,color,7,paper);label(arrival,'Navigationsziel',color); }
     if(start) { dot(start,routeColor,7,paper);label(start,'Start',routeColor); }
-    if(goal) { dot(goal,routeColor,7);label(goal,'Ziel',routeColor); }
+    if(goal) { dot(goal,routeColor,drivingRoute&&renderedWidth?6*width*scale/renderedWidth:7);label(goal,'Ziel',routeColor); }
     if(robot) {
       context.save();
       context.translate(x(robot.x),y(robot.y));

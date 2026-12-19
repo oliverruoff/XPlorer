@@ -8,19 +8,58 @@ import type {Pose,Revision} from '../server/schema.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
+
+function directionRing(){
+  const radius=.48,tip=.96,angle=Math.acos(radius/tip);
+  const outline=new T.Shape();
+  outline.absarc(0,0,radius,angle,2*Math.PI-angle,false);
+  outline.lineTo(tip,0);
+  outline.closePath();
+  const hole=new T.Path();
+  hole.absarc(0,0,.36,0,2*Math.PI,true);
+  outline.holes.push(hole);
+  return new T.ShapeGeometry(outline,32);
+}
 
 function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
-  scene.background=new T.Color(light?0xf4f5f7:0x101a2b);
+  scene.background=new T.Color(light?0xf4f5f7:compact?0x202021:0x101a2b);
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
   host.append(renderer.domElement);
   const controls=new OrbitControls(camera,renderer.domElement);
   controls.maxPolarAngle=Math.PI*.48;
   controls.minDistance=.36;
-  const render=()=>renderer.render(scene,camera);
+  const labels:{element:HTMLSpanElement;point:T.Vector3;kind?:'pin'|'poi'}[]=[];
+  const render=()=>{
+    renderer.render(scene,camera);
+    if(!labels.length)return;
+    const w=host.clientWidth,h=host.clientHeight;
+    const placed:{x:number;y:number;width:number}[]=[];
+    if(bot.visible){
+      const center=bot.position.clone().project(camera);
+      const x=(center.x+1)*w/2,y=(1-center.y)*h/2;
+      if(Math.abs(center.z)<=1)placed.push({x,y,width:28});
+    }
+    for(const {element,point,kind} of labels){
+      const p=point.clone().project(camera);
+      const x=(p.x+1)*w/2,y=(1-p.y)*h/2,width=element.offsetWidth;
+      if(kind==='pin'){
+        element.style.visibility=Math.abs(p.z)>1?'hidden':'visible';
+        element.style.transform=`translate(${x}px,${y}px) translate(-50%,-100%)`;
+        placed.push({x,y:y-8,width});
+        continue;
+      }
+      const offsets=kind==='poi'?[-30,-51,15,36]:[0,-22,22,-44,44];
+      const offset=offsets.find(d=>y+d>=9&&y+d<=h-9&&!placed.some(b=>Math.abs(b.x-x)<(width+b.width)/2+3&&Math.abs(b.y-y-d)<21));
+      element.style.visibility=offset===undefined||Math.abs(p.z)>1?'hidden':'visible';
+      if(offset===undefined)continue;
+      placed.push({x,y:y+offset,width});
+      element.style.transform=`translate(${x}px,${y+offset}px) translate(-50%,-50%)`;
+    }
+  };
   controls.addEventListener('change',render);
   const sun=new T.DirectionalLight(0xfffaff,2);
   sun.position.set(3,8,4);
@@ -39,11 +78,44 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       bounds.expandByPoint(new T.Vector3(x,0,z));bounds.expandByPoint(new T.Vector3(x+w,0,z-r));
       if(value===0)runs.push(new T.Matrix4().makeScale(w,1,r).setPosition(x+w/2,0,z-r/2));
     }
-    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:light?0xbcc5d1:0x233349}),runs.length);
+    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:light?0xbcc5d1:compact?0x343435:0x233349}),runs.length);
     runs.forEach((m,i)=>mesh.setMatrixAt(i,m));scene.add(mesh);
   }
   // Frame the annotated home rather than distant stray LiDAR returns in a replay.
   const rooms=map.annotations.filter(a=>a.kind==='room');
+  if(compact){
+    const pinned=map.annotations.filter(a=>a.kind==='poi'||a.kind==='pose');
+    const other=map.annotations.filter(a=>a.kind!=='room'&&a.kind!=='poi'&&a.kind!=='pose');
+    for(const a of [...pinned,...rooms,...other]){
+      const element=document.createElement('span');
+      element.className='easy-label';
+      element.textContent=a.name;
+      host.append(element);
+      const anchor='vertices' in a
+        ?a.vertices.reduce((c,v)=>({x:c.x+v.x/a.vertices.length,y:c.y+v.y/a.vertices.length}),{x:0,y:0})
+        :a.kind==='poi'?a.center:a.kind==='dock'?a.approach:a.pose;
+      const hasPin=a.kind==='poi'||a.kind==='pose';
+      const point=world(anchor,hasPin?.01:.08);
+      labels.push({element,point,kind:hasPin?'poi':undefined});
+      if(a.kind==='room'){
+        const hue=(210+rooms.indexOf(a)*137.508)%360;
+        const shape=new T.Shape(a.vertices.map(p=>new T.Vector2(p.x,p.y)));
+        const area=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:`hsl(${hue},${light?'65%,76%':'38%,32%'})`,side:T.DoubleSide}));
+        area.rotation.x=-Math.PI/2;area.position.y=.001;scene.add(area);
+        element.classList.add('easy-room-label');
+      }else if(hasPin){
+        element.classList.add('easy-poi-label');
+        const pin=document.createElement('span');
+        pin.className='easy-poi-pin';
+        pin.setAttribute('aria-hidden','true');
+        host.append(pin);
+        labels.unshift({element:pin,point,kind:'pin'});
+      }else if(!('vertices' in a)){
+        const pin=new T.Mesh(new T.RingGeometry(.05,.14,32),new T.MeshBasicMaterial({color:0x125593,side:T.DoubleSide}));
+        pin.rotation.x=-Math.PI/2;pin.position.copy(world(anchor,.01));scene.add(pin);
+      }
+    }
+  }
   if(overview&&rooms.length){
     bounds.setFromPoints(rooms.flatMap(room=>room.vertices.map(v=>world(v))));
     bounds.expandByScalar(.25);
@@ -55,10 +127,8 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     zone.rotation.x=-Math.PI/2;zone.position.y=learned?.004:a.kind==='carpet'?.003:.006;scene.add(zone);
   }
   const bot=new T.Group();scene.add(bot);
-  const marker=new T.Mesh(new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:light?0x2675de:0x56e5ff}));
+  const marker=new T.Mesh(compact?directionRing():new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:light?0x2675de:0x56e5ff}));
   if(compact){
-    marker.geometry.dispose();
-    marker.geometry=new T.RingGeometry(.33,.48,64);
     marker.material.depthTest=false;
     marker.renderOrder=10;
   }
@@ -83,7 +153,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     }else{
       bounds.getCenter(controls.target);
       const size=bounds.getSize(new T.Vector3());
-      const yaw=light?.32:0;
+      const yaw=compact||light?.32:0;
       const width=size.x*Math.cos(yaw)+size.z*Math.sin(yaw);
       const depth=size.z*Math.cos(yaw)+size.x*Math.sin(yaw);
       const distance=Math.max(1,width/camera.aspect,depth)*(compact?1.09:overview?1.26:1.62);
@@ -97,11 +167,16 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const resize=new ResizeObserver(()=>{
     const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;
     renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
-    if(initial){initial=false;view(!overview&&!!pose);}else render();
+    if(initial||compact){initial=false;view(!overview&&!!pose);}else render();
   });resize.observe(host);
   const markers=new T.Group();scene.add(markers);
   let lastLayer='';
-  return {view,show(layer?:Overlay|null){
+  return {view,ground(x:number,y:number){
+    const ray=new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(x,y),camera);
+    const hit=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());
+    return hit?{x:hit.x,y:-hit.z}:null;
+  },show(layer?:Overlay|null){
     const signature=JSON.stringify(layer??null);
     if(signature===lastLayer)return;
     lastLayer=signature;markers.traverse(release);markers.clear();
@@ -130,13 +205,42 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     if(following)view(!!pose);else render();
   },dispose(){
     disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);
+    labels.forEach(({element})=>element.remove());
     delete host.dataset.robot;renderer.dispose();renderer.domElement.remove();
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false,compact=false}:Props){
+export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false,compact=false,onDestination}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
+  const destination=useRef(onDestination);
+  useEffect(()=>{destination.current=onDestination;},[onDestination]);
+  const picking=!!onDestination;
+  useEffect(()=>{
+    if(!picking)return;
+    const panel=host.current!;
+    let timer:number|undefined,start:PointerEvent|undefined;
+    const cancel=()=>{window.clearTimeout(timer);start=undefined;};
+    const down=(event:PointerEvent)=>{
+      cancel();
+      if(!event.isPrimary||event.button!==0||!(event.target instanceof HTMLCanvasElement))return;
+      start=event;
+      timer=window.setTimeout(()=>{
+        const rect=panel.getBoundingClientRect();
+        const point=scene.current?.ground(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height);
+        cancel();
+        if(point)destination.current?.(point);
+      },600);
+    };
+    const move=(event:PointerEvent)=>{
+      if(start&&Math.hypot(event.clientX-start.clientX,event.clientY-start.clientY)>7)cancel();
+    };
+    const events=new AbortController(),options={signal:events.signal,capture:true};
+    panel.addEventListener('pointerdown',down,options);
+    window.addEventListener('pointermove',move,options);
+    for(const name of ['pointerup','pointercancel','lostpointercapture','blur','wheel'])window.addEventListener(name,cancel,options);
+    return ()=>{events.abort();cancel();};
+  },[picking,map]);
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
@@ -145,7 +249,7 @@ export default function Map3D({map,pose,route,trail,overlay,overview=false,light
   },[map,overview,light,compact]);
   useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
   useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light,compact]);
-  return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':'#101a2b',overflow:'hidden'}}>
+  return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
       {failed?'WebGL nicht verfügbar – bitte 2D wählen.':<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>

@@ -108,6 +108,7 @@ export async function createApp(options:Options) {
     activeDrive=run;
     try {
       return await driveRoute(map,start,path,signal,{
+        straightOnly:robot.job?.action==='drive-distance',
         failure,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{

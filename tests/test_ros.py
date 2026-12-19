@@ -51,6 +51,52 @@ class RoboticsTests(unittest.TestCase):
             self.assertEqual(balance.output(duty, -duty, .6), (duty, -duty))
             self.assertEqual(balance.output(duty, duty, .7), initial)
 
+    def test_balance_tracks_launch_and_keeps_error_across_a_missed_tick(self):
+        scales = (.0000864, -.000084)
+        balance = DriveBalance()
+        balance.observe((0, 0), 20., (0, 0), scales, 1.)
+        initial = balance.output(108, 108, 1.01)
+        balance.observe((150, -100), 20.1, initial, scales, 1.18)
+        corrected = balance.output(108, 108, 1.19)
+        self.assertLess(corrected[0], initial[0])
+        lead = balance.travel_difference
+        self.assertGreater(lead, 50)
+        # Two samples received together, 100 ms apart on the controller.
+        balance.observe((230, -100), 20.2, corrected, scales, 1.19)
+        reduced = balance.output(108, 108, 1.2)
+        self.assertGreater(balance.travel_difference, lead)
+        self.assertLess(reduced[0], corrected[0])
+        self.assertEqual(reduced[1], corrected[1])
+        self.assertEqual(balance.output(108, 108, 1.5), initial)
+        self.assertEqual(balance.travel_difference, 0)
+
+    def test_straight_metre_with_unequal_motor_response(self):
+        # Synthetic load, 100 ms encoder period and the installed calibration.
+        for direction in (1, -1):
+            for gains in ((1.4, .75), (.65, 1.15)):
+                wheels = WheelOdometry(.0000864, -.000084, .18)
+                balance = DriveBalance()
+                command = 108 * direction
+                wheels.update((0, 0), 0.)
+                balance.observe((0, 0), 0., (0, 0), wheels.scale)
+                counts = [0., 0.]
+                speeds = [0., 0.]
+                for i in range(150):
+                    duties = balance.output(command, command, i / 10)
+                    for j, base in enumerate((132, 90)):
+                        self.assertTrue(0 < direction * duties[j] <= 150)
+                        target = max(0, 1260 + (abs(duties[j]) - base) * 12) * gains[j]
+                        speeds[j] = .35 * speeds[j] + .65 * target
+                        counts[j] += direction * (1 if j == 0 else -1) * speeds[j] / 10
+                    sample = tuple(map(round, counts))
+                    wheels.update(sample, (i + 1) / 10)
+                    balance.observe(sample, (i + 1) / 10, duties, wheels.scale)
+                    self.assertLess(abs(wheels.yaw), .10)
+                    self.assertLess(abs(wheels.y), .03)
+                    if direction * wheels.x >= .99:
+                        break
+                self.assertAlmostEqual(wheels.x, direction, delta=.02)
+
     @unittest.skipUnless(os.name == 'posix', 'Unix socket permissions require Linux')
     def test_local_api_recovers_stale_socket_and_preserves_live_server(self):
         from local_api import serve
