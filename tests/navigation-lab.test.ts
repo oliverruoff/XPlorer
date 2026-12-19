@@ -84,9 +84,11 @@ test('319 ms wheel dropout stays stopped until two stationary reports and a new 
   assert.equal(gate.ready(wheel(1500,1),scan(1500),1350,1500),false);
   assert.equal(gate.ready(wheel(1600,1),scan(1500),1350,1600),false);
   assert.equal(gate.ready(wheel(1600,1),scan(1610),1350,1610),true);
-  assert.throws(()=>gate.check(wheel(1700,1,'reset'),scan(1700),1700),/Reset/);
+  assert.throws(()=>gate.check(wheel(1700,1,'reset'),scan(1700),1700),/Odometrie-Segment gewechselt/);
   for(const t of [2000,3000]){
-    gate.check(wheel(t-319),scan(t),t);
+    if(t===2000)gate.check(null,null,t);
+    else gate.check(wheel(t),scan(t),t,false);
+    assert.ok(gate.pending);
     gate.ready(wheel(t+100),scan(t+100),t,t+100);
     assert.ok(gate.ready(wheel(t+200),scan(t+200),t,t+200));
   }

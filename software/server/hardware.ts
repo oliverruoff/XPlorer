@@ -43,13 +43,14 @@ export class NavigationRefresh {
   private parked?:WheelSample;
   private interruptions:number[]=[];
 
-  check(w:WheelSample|null,s:ScanSample|null,now=Date.now()){
+  check(w:WheelSample|null,s:ScanSample|null,now=Date.now(),bridgeReady=true){
     if(this.initial)return;
-    if(!w?.pose?.calibrated||w.pose.segment!==this.segment||!s||s.yaw===null||
-      w.observedAt>now||s.observedAt>now)throw Error('Navigation gestoppt: ungültige Sensordaten oder Odometrie-Reset');
-    if(!this.pending&&navigationFault(w,s,now)){
+    if(w?.pose&&w.pose.segment!==this.segment)throw Error('Navigation gestoppt: Odometrie-Segment gewechselt');
+    if(w?.pose&&!w.pose.calibrated)throw Error('Navigation gestoppt: Radodometrie nicht kalibriert');
+    if(s&&s.yaw===null)throw Error('Navigation gestoppt: LiDAR-Ausrichtung fehlt');
+    if(!this.pending&&(!bridgeReady||navigationFault(w,s,now)||w?.curveReady===false)){
       this.interruptions=this.interruptions.filter(t=>now-t<10000);
-      const ages=`Räder ${now-w.observedAt} ms, LiDAR ${now-s.observedAt} ms`;
+      const ages=`Räder ${w?`${now-w.observedAt} ms`:'fehlen'}, LiDAR ${s?`${now-s.observedAt} ms`:'fehlt'}`;
       console.warn(`Navigation: Sensorpause ${this.interruptions.length+1} in 10 s (${ages})`);
       if(this.interruptions.length>=3)throw Error(`Navigation gestoppt: wiederholte Sensoraussetzer (${ages})`);
       this.interruptions.push(now);
@@ -60,7 +61,7 @@ export class NavigationRefresh {
 
   ready(w:WheelSample|null,s:ScanSample|null,since:number,now=Date.now()){
     this.check(w,s,now);
-    if(!w||!s||navigationFault(w,s,now)||w.observedAt<=since||!w.motorDuty?.every(d=>d===0)){
+    if(!w||!s||navigationFault(w,s,now)||w.curveReady===false||w.observedAt<=since||!w.motorDuty?.every(d=>d===0)){
       this.parked=undefined;
       return false;
     }

@@ -28,6 +28,11 @@ export function TripCard({job,pose,simulated,connected,pending,control}:{
   control:(action:'pause'|'resume'|'cancel')=>void;
 }){
   const done=job.status==='completed',paused=job.status==='paused';
+  const active=job.status==='running'||paused;
+  const waiting=active&&job.detail?.startsWith('Pi-Hilfe: ');
+  const title=done?'Ziel erreicht':job.status==='localization required'?'Lokalisierung nötig':
+    job.status==='blocked'?'Navigation blockiert':job.status==='cancelled'?'Navigation abgebrochen':
+    !connected?'Offline':paused?'Pausiert':waiting?'Warte auf Pi-Hilfe':'Unterwegs';
   const [visible,setVisible]=useState(!done);
   const [track]=useState(()=>tripTracker(simulated));
   const [stats,setStats]=useState<ReturnType<typeof track>>(null);
@@ -38,10 +43,10 @@ export function TripCard({job,pose,simulated,connected,pending,control}:{
     return ()=>clearTimeout(timer);
   },[done]);
   useEffect(()=>{
-    if(done)return;
-    const sample=track(points??[],pose,performance.now(),connected&&!paused);
-    if(connected)setStats(previous=>paused&&previous?previous:sample);
-  },[done,paused,pose,points,track,connected]);
+    if(!active)return;
+    const sample=track(points??[],pose,performance.now(),connected&&!paused&&!waiting);
+    if(connected)setStats(previous=>(paused||waiting)&&previous?previous:sample);
+  },[active,paused,waiting,pose,points,track,connected]);
   if(!visible)return null;
   const percent=done?100:stats?.percent??0;
   const seconds=stats?.seconds??0;
@@ -49,14 +54,16 @@ export function TripCard({job,pose,simulated,connected,pending,control}:{
   return <aside className="trip-card" data-state={job.status} aria-label="Navigationsstatus">
     {done?<div className="trip-icon" aria-hidden="true">✓</div>:<RouteIcon points={points??[]} pose={pose}/>}
     <div className="trip-info">
-      <div className="trip-title"><strong role="status">{done?'Ziel erreicht':!connected?'Offline':paused?'Pausiert':'Unterwegs'}</strong><b>{percent} %</b></div>
-      <div className="trip-bar" role="progressbar" aria-label="Fahrfortschritt" aria-valuenow={percent}><div style={{width:percent+'%'}}/></div>
-      {!done&&<div className="trip-time">{!connected?'Verbindung unterbrochen':!stats?'Route wird ermittelt …':paused?
+      <div className="trip-title"><strong role="status">{title}</strong>{(active||done)&&<b>{percent} %</b>}</div>
+      {(active||done)&&<div className="trip-bar" role="progressbar" aria-label="Fahrfortschritt" aria-valuenow={percent}><div style={{width:percent+'%'}}/></div>}
+      {job.detail&&<div role="status">{job.detail}</div>}
+      {active&&!waiting&&<div className="trip-time">{!connected?'Verbindung unterbrochen':!stats?'Route wird ermittelt …':paused?
         `Noch ca. ${duration} Fahrt`:<><span>Noch ca. {duration}</span><span>Ankunft ≈ {clock.format(Date.now()+seconds*1000)}</span></>}</div>}
     </div>
-    {!done&&<div className="trip-actions">
+    {active&&<div className="trip-actions">
       <button disabled={!connected||pending} onClick={()=>control(paused?'resume':'pause')}><span aria-hidden="true">{paused?'▶':'Ⅱ'}</span> {paused?'Weiter':'Pause'}</button>
       <button disabled={!connected} onClick={()=>control('cancel')}><span aria-hidden="true">■</span> Stopp</button>
     </div>}
+    {!active&&!done&&<div className="trip-actions"><button onClick={()=>setVisible(false)}>Schließen</button></div>}
   </aside>;
 }

@@ -33,7 +33,7 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
 const energyLabels={active:'Aktiv',standby:'Standby',deep:'Tiefstandby'};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
@@ -418,7 +418,8 @@ function App() {
     </div>;
   }
   const headerTools=<>
-        {sleeping?<button className="wake-robot" data-energy="" disabled={!connected} onClick={()=>void changeEnergy('active')}>
+        {energy?.hubWaking?<span role="status" title={energy.hubError}>{energy.hubError?'USB-Hub nicht bereit':'USB-Hub startet …'}</span>:
+        sleeping?<button className="wake-robot" data-energy="" disabled={!connected} onClick={()=>void changeEnergy('active')}>
           <small>{energyLabels[energy.mode]}</small>Aufwecken</button>:
         <label className="global-volume" title="Robot volume">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></svg>
@@ -562,6 +563,7 @@ function App() {
       {view==='Settings'&&<>
       {energy&&<section data-energy=""><h2>Energiesparen</h2>
         <p>{energyLabels[energy.mode]} {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
+        {energy.hubError&&<p role="status">{energy.hubError}</p>}
         <p>Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung. Tippen oder eine Taste drücken weckt den Roboter.</p>
         <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
           event.preventDefault();

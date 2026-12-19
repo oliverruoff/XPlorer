@@ -1,0 +1,2 @@
+# Allow the dashboard to authorize only the external hub on this port.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="1-1.3", ATTR{idVendor}=="0bda", ATTR{idProduct}=="5411", RUN+="/usr/bin/chgrp xplorer /sys%p/authorized", RUN+="/usr/bin/chmod 0664 /sys%p/authorized"

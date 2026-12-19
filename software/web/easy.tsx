@@ -94,7 +94,7 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
   useEffect(()=>{
     if(!goal)return;
     let active=true;
-    api<{points:Pose[]}>('map/navigation-preview',{revision,x:goal.x,y:goal.y}).then(result=>{
+    api<{points:Pose[]}>('map/navigation-preview',goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y}).then(result=>{
       if(active)setPreview(result.points);
     }).catch(reason=>{if(active)setPreviewError(reason.message)});
     return ()=>{active=false;};
@@ -142,6 +142,8 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
   const mode=(state as {energy?:{mode:string}}|null)?.energy?.mode;
   const sleeping=mode==='standby'||mode==='deep';
   const statusLabel=sleeping?(mode==='deep'?'Tiefstandby':'Standby'):`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`;
+  const previewEnd=preview?.at(-1);
+  const previewOffset=goal?.saved&&previewEnd?Math.round(100*Math.hypot(previewEnd.x-goal.x,previewEnd.y-goal.y)):0;
   return <div className="easy"><div className="easy-shell">
     <div className="easy-head">{menu}<div className="easy-title"><strong title={robotName}>{robotName}</strong><div title={statusLabel}><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div></div>
       {headerTools}</div>
@@ -156,7 +158,7 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
         route={preview??(trip?.route?.revision===revision?trip?.route?.points:undefined)}/></Suspense>:status}</div>
       <button className="easy-swap" aria-label={cameraMain?'Karte vergrößern':'Kamera vergrößern'} onClick={()=>setCameraMain(value=>!value)}/>
     </div>
-      {navigation&&(trip||navigation.status==='completed')&&<TripCard key={navigation.id} job={navigation}
+       {navigation&&<TripCard key={navigation.id} job={navigation}
         pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
         control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
       {!trip&&<button className="easy-save" disabled={!canSave} onClick={()=>{
@@ -174,7 +176,8 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
       </dialog>
       <dialog className="easy-dialog navigation-confirmation" ref={targetDialog} aria-label="Fahrt bestätigen" onClose={()=>{setGoal(null);setPreview(null)}}>
         <h2>{goal?.name?`Zu „${goal.name}“ fahren?`:'Hierhin navigieren?'}</h2>
-        {preview&&goal&&map?<RoutePreview map={map} path={preview} goal={goal} theme={theme}/>:<p role="status">{previewError||'Route wird berechnet …'}</p>}
+        {preview&&goal&&map?<RoutePreview map={map} path={preview} goal={previewEnd??goal} theme={theme}/>:<p role="status">{previewError||'Route wird berechnet …'}</p>}
+        {previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
         <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
           <button disabled={!enabled||!preview||!goal} onClick={()=>{
             if(!goal)return;

@@ -25,9 +25,9 @@ export function pursuit(error:number,remaining:number):[number,number] {
   const ratio=Math.min(.25,halfTrack*curvature);
   const outer=driveSpeeds.fast.maxDuty;
   // Quantize the inside wheel so millimetre pose noise cannot vary PWM
-  // on every tick. Keep at least one step while tracking a bend.
-  // 108/180 would request 1170 ticks/s, below the bridge's calibrated 1260.
-  const inner=Math.max(126,outer-18*Math.max(1,Math.round(outer*2*ratio/(1+ratio)/18)));
+  // on every tick. Fine steps let shallow curves start with less speed difference.
+  const step=9;
+  const inner=Math.max(126,outer-step*Math.max(1,Math.round(outer*2*ratio/(1+ratio)/step)));
   return error>0?[inner,outer]:[outer,inner];
 }
 
@@ -188,7 +188,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     signal.throwIfAborted();
     if(decision==='stop'||!/^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Seit 22 Sekunden|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message))throw error;
     await io.waitForResume?.();
-    const match=scanMatcher(localizationGrid,true),live=liveMap(map);
+    const match=scanMatcher(localizationGrid,true),live=liveMap(map,io.observe,io.movingBuffer);
     const stopped=pose;
     let last=-1,lastWheel=-1;
     const observations:ScanSample[]=[];
@@ -208,29 +208,28 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     }
     signal.throwIfAborted();
     for(const scan of observations)live.update(scan,pose);
-    const leg=(from:Pose,to:Pose)=>{
+    const leg=(from:Pose,to:Pose,description:string)=>{
       const checked=corridor(live.map,from,to,.32);
-      if(!checked)throw new Error('Bergung: kein freier Weg');
+      if(!checked)throw new Error(`Bergung: kein freier Weg ${description}`);
       return checked;
     };
     const side=decision==='left'?1:-1;
     const via=decision==='retry'?pose:{...pose,x:pose.x-side*.32*Math.sin(pose.heading),y:pose.y+side*.32*Math.cos(pose.heading)};
-    const escape=via===pose?[]:leg(pose,via);
-    const onward=leg(via,goal);
-    // Do not let the normal waypoint shortcut skip the requested escape maneuver.
+    const escape=via===pose?[]:leg(pose,via,'zum Ausweichpunkt');
     let escapeDistance=0;
     if(escape.length){
-      io.route?.([pose,...escape,...onward]);
-      escapeDistance=await runRoute(live.map,pose,escape,signal,track,false,localizationGrid);
+      io.route?.([pose,...escape]);
+      escapeDistance=await runRoute(map,pose,escape,signal,track,false,localizationGrid,live);
       signal.throwIfAborted();
     }
-    const next=escape.length?leg(pose,goal):onward;
+    const next=leg(pose,goal,'zum ursprünglichen Ziel');
     io.route?.([pose,...next]);
-    return escapeDistance+await runRoute(live.map,pose,next,signal,track,alignAtGoal,localizationGrid);
+    return escapeDistance+await runRoute(map,pose,next,signal,track,alignAtGoal,localizationGrid,live);
   }
 }
 
-async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid) {
+async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid,
+  live=liveMap(base,io.observe,io.movingBuffer)) {
   const performance=io.clock??globalThis.performance;
   // All real routes use the full controller. Only the simulator isolates features for A/B runs.
   const hardware=!io.clock;
@@ -243,8 +242,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
   const fastDistance=flow?.36:.45,normalDistance=flow?.23:.30;
   const delay=(ms:number,_:undefined,opts:{signal:AbortSignal})=>io.clock?io.clock.advance(ms):sleep(ms,undefined,opts);
   const match=scanMatcher(localizationGrid);
-  const live=liveMap(map,io.observe,io.movingBuffer);
-  map=live.map;
+  const map=live.map;
   const goal=path.at(-1);
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
   const {wheels}=await io.read();
@@ -420,8 +418,10 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         replanSince??=now;
         if(now-replanSince>=15_000){
           const {free,cell}=navigationGrid(map);
-          const reason=!free(cell(pose))?'Startbereich blockiert':
-            goal&&!free(cell(goal))?'Zielbereich blockiert':'kein durchgängiger Korridor';
+          const point=!free(cell(pose))?pose:goal&&!free(cell(goal))?goal:null;
+          const original=navigationGrid(base);
+          const source=point?(original.free(original.cell(point))?'durch Live-LiDAR oder Bewegungspuffer':'bereits in der Ausgangskarte'):'';
+          const reason=point?`${point===pose?'Startbereich':'Zielbereich'} blockiert (${source})`:'kein durchgängiger Korridor';
           throw new Error(`Live-Karte: kein sicherer Weg zum Ziel; ${reason}`);
         }
         // Plan on the first blocked scan; only throttle repeated attempts.
@@ -612,7 +612,7 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
         (align||segmentFree(map,pose,{x:pose.x+remaining*Math.cos(pose.heading),y:pose.y+remaining*Math.sin(pose.heading)}));
       const heading=arrived?target.heading:finishStraight?pose.heading:local.steering(bearing,remaining);
       const delta=wrap(heading-pose.heading);
-      const error:number=bend?.error??(align&&remaining<.1?local.alignment(delta):delta);
+      let error:number=bend?.error??(align&&remaining<.1?local.alignment(delta):delta);
       const aligned=align&&(arrived||settling)&&Math.abs(wrap(target.heading-pose.heading))<=.12&&distance(target,pose)<=positionTolerance;
       if(aligned||arrived&&!align) {
         drive(0,0,final?'Ziel':'Wegpunkt');
@@ -628,6 +628,18 @@ async function runRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,i
       }
       settling=false;
       const now=performance.now();
+      // Keep rolling through small tracking errors on a clear leg. Check the
+      // actual heading, not the desired one, and leave the final approach precise.
+      if(flow&&motion==='forward'&&!arrived&&!bend&&!bending&&!protectedPath&&!retry&&!assist&&
+        !rescanTurn&&blockedSince===null&&remaining>.55&&Math.abs(error)<=.20&&
+        Math.abs(Math.sin(wrap(bearing-pose.heading))*distance(aim,reference))<=.06) {
+        const ahead={
+          x:pose.x+.30*Math.cos(pose.heading),
+          y:pose.y+.30*Math.sin(pose.heading)
+        };
+        const {segment}=navigationGrid(map,.035);
+        if(segment(pose,ahead)&&segment(ahead,target))error=0;
+      }
       // Permit a new recovery at a different obstacle on a longer trip.
       const canRetreat=lastRetreat===null||distance(pose,lastRetreat)>.60;
       const precise=alignAtGoal||targets.length>1;

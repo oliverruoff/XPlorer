@@ -12,7 +12,7 @@ import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
-import {demoGrid,inside,mapCell,route,segmentFree,smoothPath} from './planning.ts';
+import {demoGrid,inside,mapCell,navigationGrid,route,segmentFree,smoothPath} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
 type Job = {id:string;action:string;status:'running'|'paused'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number;
@@ -65,6 +65,7 @@ export class Robot extends EventEmitter {
   private navigationLivePose:Pose|null=null;
   private observations:ReturnType<typeof changes>|null=null;
   reviewMap?: (patch:string)=>Promise<boolean>;
+  navigationHelp?: import('./recovery.ts').Help;
   private reviewing=false;
   private nextReview=0;
   motionNear(pose:Pose,distance:number){return this.observations?.movingNearby(pose.x,pose.y,distance)??false;}
@@ -534,14 +535,18 @@ export class Robot extends EventEmitter {
     return displacement;
   }
 
-  private navigationPath(map:Revision,origin:Pose,exact:Pose|null,poi:Extract<Annotation,{kind:'poi'}>|null) {
+  private navigationPath(map:Revision,origin:Pose,exact:Pose|null,poi:Extract<Annotation,{kind:'poi'}>|null,savedPose=false) {
     if(!this.simulated&&exact){
       const preferred=corridor(map,origin,exact);
       if(preferred)return preferred;
     }
     const path=route(map,origin,p=>poi?Math.hypot(p.x-poi.center.x,p.y-poi.center.y)<=poi.radius:
       Math.hypot(p.x-exact!.x,p.y-exact!.y)<=map.grid.resolution*Math.SQRT1_2);
-    if(!path) throw new Error('Kein erreichbarer Weg zum Ziel');
+    if(!path) {
+      const nearby=savedPose&&!this.simulated&&exact?this.nearbySavedPosePath(map,origin,exact):undefined;
+      if(nearby)return nearby;
+      throw new Error('Kein erreichbarer Weg zum Ziel');
+    }
     if(exact) {
       if(!this.safeSegment(map,path.at(-1)??origin,exact)) throw new Error('Ziel liegt außerhalb der befahrbaren Fläche');
       path.push(exact);
@@ -549,12 +554,46 @@ export class Robot extends EventEmitter {
     return this.simulated?path:smoothPath(map,origin,path);
   }
 
+  private nearbySavedPosePath(map:Revision,origin:Pose,goal:Pose) {
+    const grid=navigationGrid(map),id=grid.cell(goal);
+    if(mapCell(map.grid,goal)!==0||grid.free(id)||
+      map.annotations.some(zone=>zone.kind==='keep-out'&&inside(goal,zone.vertices))) return;
+    const tolerance=.12;
+    const {width,height,resolution}=map.grid;
+    const col=id%width,row=Math.floor(id/width),radius=Math.ceil(tolerance/resolution);
+    const candidates:{pose:Pose;distance:number}[]=[];
+    for(let y=Math.max(0,row-radius);y<=Math.min(height-1,row+radius);y++){
+      for(let x=Math.max(0,col-radius);x<=Math.min(width-1,col+radius);x++){
+        const index=y*width+x;
+        const pose={...grid.center(index),heading:goal.heading};
+        const distance=Math.hypot(pose.x-goal.x,pose.y-goal.y);
+        if(distance<=tolerance&&grid.free(index))candidates.push({pose,distance});
+      }
+    }
+    candidates.sort((a,b)=>a.distance-b.distance);
+    for(const {pose} of candidates){
+      const path=corridor(map,origin,pose);
+      if(path)return path;
+    }
+  }
+
   previewNavigation(body:unknown) {
-    const {revision,x,y}=schemas['navigate-point'].parse(body);
-    if(!this.pose||this.revision!==revision) throw new Error('Auf dieser Karte ist der Roboter nicht lokalisiert');
+    const saved=schemas['navigate-to'].safeParse(body);
+    const destination=saved.success?saved.data:schemas['navigate-point'].parse(body);
+    const {revision}=destination;
+    if(!revision||!this.pose||this.revision!==revision) throw new Error('Auf dieser Karte ist der Roboter nicht lokalisiert');
     const map=this.navigationMap(this.store.revision(revision));
     if(this.store.floors().find(row=>row.name===map.floor)?.active!==map.id) throw new Error('Die aktive Karte wurde geändert');
-    const path=this.navigationPath(map,this.pose,{x,y,heading:this.pose.heading},null);
+    let goal:Pose;
+    if('name' in destination){
+      const matches=map.annotations.filter(a=>a.kind==='pose'&&a.name.toLowerCase()===destination.name.toLowerCase());
+      const place=matches[0];
+      if(matches.length!==1||place.kind!=='pose')throw Error('Gespeicherte Position nicht eindeutig gefunden');
+      goal=place.pose;
+    }else{
+      goal={x:destination.x,y:destination.y,heading:this.pose.heading};
+    }
+    const path=this.navigationPath(map,this.pose,goal,null,saved.success);
     return {revision,points:[this.pose,...carpetPlan(map,this.pose,path)]};
   }
 
@@ -770,10 +809,9 @@ export class Robot extends EventEmitter {
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
       const navigationMap=navigation?this.navigationMap(current):current;
       let path:Pose[];
-      try{path=this.navigationPath(navigationMap,origin,exact,target.kind==='poi'?target:null);}
+      try{path=this.navigationPath(navigationMap,origin,exact,target.kind==='poi'?target:null,tool==='navigate-to'&&target.kind==='pose');}
       catch(error){
         if(!hardware||!exact||!(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
-        // Pass a failed plan as an incident, never as a direct drive command.
         return {displacement:await hardware(navigationMap,[],signal,tool!=='navigate-point',{goal:exact,error})};
       }
       if(navigation&&this.job) {
@@ -781,7 +819,10 @@ export class Robot extends EventEmitter {
         this.emit('change');
       }
       if(hardware) {
-        return {displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
+        const reached=path.at(-1);
+        const offset=exact&&reached?Math.round(100*Math.hypot(reached.x-exact.x,reached.y-exact.y)):0;
+        const detail=offset?`Sicherer Zielpunkt ${offset} cm neben der gespeicherten Position.`:undefined;
+        return {detail,displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
       }
       const displacement=await this.follow(current,path,signal);
       if(tool==='dock'&&!signal.aborted) { this.charging=true; return {detail:'Simulated charging confirmed',displacement}; }

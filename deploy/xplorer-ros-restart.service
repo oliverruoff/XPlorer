@@ -4,5 +4,5 @@ Description=Restart the XPlorer ROS container
 [Service]
 Type=oneshot
 TimeoutStartSec=45
-ExecStart=/usr/bin/docker restart xplorer-ros
+ExecStart=/usr/bin/systemctl restart xplorer-ros.service
 ExecStopPost=/usr/bin/rm -f /run/xplorer-power/ros-restart

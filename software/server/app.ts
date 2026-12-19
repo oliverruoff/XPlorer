@@ -19,6 +19,7 @@ import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
+import {authorizeHub,hubConnected,lidarConnected,switchHub,waitForHub} from './usb-hub.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
@@ -61,10 +62,16 @@ export async function createApp(options:Options) {
   const mappingReady=()=>Object.values(mappingChecks()).every(Boolean);
   const rosRestartRequest='/run/xplorer-power/ros-restart';
   const rosRestarting=()=>Boolean(!options.simulated&&options.rosSocket&&existsSync(rosRestartRequest));
+  const controlledHub=!!(!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
+  let hubTarget:boolean|undefined;
+  let hubReady=!controlledHub,hubError:string|undefined;
+  let hubTask:Promise<void>|undefined;
+  let hubAbort=new AbortController();
+  let nextHubRetry=0;
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
-  let activeDrive:{failed:boolean;refresh:NavigationRefresh;error?:unknown}|null=null;
+  let activeDrive:{stopRequired:boolean;stoppedAt:number;refresh:NavigationRefresh;error?:unknown}|null=null;
   let drivePending=false,wasDriving=false;
   let legacyDrive=false;
   let imuObservedAt=0;
@@ -100,12 +107,13 @@ export async function createApp(options:Options) {
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
   let floorBusy=false,floorGeneration=0,nextPhoto=0;
   if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
+    if(controlledHub&&!hubReady)throw Error('USB-Hub und LiDAR sind noch nicht bereit.');
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
     let commandedMotion=false;
-    const run:NonNullable<typeof activeDrive>={failed:false,refresh:new NavigationRefresh()};
+    const run:NonNullable<typeof activeDrive>={stopRequired:false,stoppedAt:0,refresh:new NavigationRefresh()};
     activeDrive=run;
     try {
       return await driveRoute(map,start,path,signal,{
@@ -134,29 +142,46 @@ export async function createApp(options:Options) {
         }:undefined,
         help:process.env.XPLORER_AGENT_RECOVERY==='1'?async(event,abort)=>{
           navigationDuty=[0,0];
+          abort.throwIfAborted();
+          if(event.error.startsWith('Navigation gestoppt:')||run.error) return 'stop';
           const job=robot.job;
           if(job){job.detail='Pi-Hilfe: '+event.error;robot.emit('change');}
-          const choice=await recovery.ask(event,abort);
-          if(job&&job.status==='running'){job.detail=undefined;robot.emit('change');}
+          let choice;
+          try{
+            const help=recovery.connected?recovery.ask:robot.navigationHelp;
+            if(!help)throw new Error('Kein Pi-Modell konfiguriert');
+            choice=await help(event,abort);
+          }catch(error){
+            abort.throwIfAborted();
+            console.info('Navigation: Pi-Hilfe nicht erreichbar',error instanceof Error?error.message:'Unbekannter Fehler');
+            throw new Error(event.error+' · Pi-Hilfe nicht erreichbar.');
+          }finally{
+            if(job)delete job.detail;
+          }
+          console.info('Navigation: Ergebnis der Pi-Hilfe',choice,event.error);
+          abort.throwIfAborted();
+          if(choice==='stop')throw new Error(event.error+' · Pi-Hilfe: keine Freigabe zur Weiterfahrt.');
+          if(job&&job.status==='running')robot.emit('change');
           return choice;
         }:undefined,
         read:async()=>{
-          const since=Date.now(),deadline=performance.now()+1000;
+          const since=Date.now(),deadline=performance.now()+3000;
           for(;;){
             signal.throwIfAborted();
             if(robot.job?.status==='paused'){await robot.waitForNavigation(signal);continue;}
             if(closing||mappingBusy||rosRestarting()) throw new Error('Navigation interrupted by maintenance');
             if(run.error)throw run.error;
             const scan=robot.liveScan;
-            if(run.failed||legacyDrive||!wheels?.curveReady||!driveReady||!scan){
+            if(legacyDrive){
               navigationDuty=[0,0];
               throw Error('Navigation gestoppt: ROS-Brücke, Encoder oder Sensordaten nicht bereit');
             }
-            run.refresh.check(wheels,scan);
-            if(!run.refresh.pending)return {scan,wheels};
+            run.refresh.check(wheels,scan,Date.now(),driveReady&&!run.stopRequired);
+            if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)return {scan,wheels};
             navigationDuty=[0,0];
             if(performance.now()>=deadline)throw Error('Navigation gestoppt: keine stabilen Rad- und LiDAR-Daten im Stand');
-            if(!wasDriving&&!drivePending&&run.refresh.ready(wheels,scan,since))return {scan,wheels};
+            if(driveReady&&wheels?.curveReady&&scan&&!run.stopRequired&&!wasDriving&&!drivePending&&
+              run.refresh.ready(wheels,scan,Math.max(since,run.stoppedAt)))return {scan,wheels};
             await delay(15,undefined,{signal});
           }
         },
@@ -297,7 +322,7 @@ export async function createApp(options:Options) {
   const launchVoice=()=>{
     const language=voiceLanguage();
     const words=wakeWords(language);
-    if(energy.mode==='deep'||!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
+    if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
     stopVoice=startVoice(language,words,async detected=>{
       const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
       if(!word||cloudRequest||energy.mode==='deep') return 'skip';
@@ -362,10 +387,55 @@ export async function createApp(options:Options) {
   const limit=cpuLimit(!options.simulated&&process.env.XPLORER_CPU_LIMIT==='1');
   let cpuMHz=limit('active');
   let wakeTime=0;
+  const updateHub=()=>{
+    if(!controlledHub||hubTask||closing)return;
+    const {signal}=hubAbort;
+    const powerOn=hubTarget;
+    hubTask=(async()=>{
+      if(!powerOn){
+        await stopListening();
+        if(signal.aborted)return;
+        authorizeHub(false);
+        switchHub(false);
+        return;
+      }
+      switchHub(true);
+      await waitForHub(hubConnected,8000,signal);
+      if(signal.aborted)return;
+      authorizeHub(true);
+      await waitForHub(lidarConnected,8000,signal);
+      if(signal.aborted)return;
+      if(!rosRestarting())writeFileSync(rosRestartRequest,'',{flag:'wx'});
+      const restartedAt=Date.now();
+      await waitForHub(()=>!rosRestarting()&&driveReady&&!!wheels&&wheels.observedAt>restartedAt&&
+        !!robot.liveScan&&robot.liveScan.observedAt>restartedAt&&!navigationFault(wheels,robot.liveScan),45000,signal);
+      if(signal.aborted)return;
+      hubReady=true;
+      if(process.env.XPLORER_MIXER_CARD)void media.setVolume(savedVolume()).catch(err=>app.log.warn({err},'Speaker volume could not be restored'));
+      launchVoice();
+    })().catch(err=>{
+      if(signal.aborted)return;
+      hubError=err instanceof Error?err.message:String(err);
+      nextHubRetry=performance.now()+10000;
+      app.log.warn({err},'USB hub transition failed');
+    }).finally(()=>{
+      hubTask=undefined;
+      if(signal.aborted)updateHub();
+    });
+  };
+  const syncHub=()=>{
+    const powerOn=energy.mode!=='deep';
+    if(!controlledHub||closing||hubTarget===powerOn)return;
+    hubTarget=powerOn;
+    hubReady=false;hubError=undefined;nextHubRetry=0;
+    hubAbort.abort();hubAbort=new AbortController();
+    updateHub();
+  };
   const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
     try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
     if(mode==='active')wakeTime=Date.now();
     if(!closing) {
+      syncHub();
       if(mode==='deep')void stopListening().catch(err=>app.log.error(err));
       else launchVoice();
       broadcast('state',dashboardState());
@@ -377,9 +447,10 @@ export async function createApp(options:Options) {
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
-  const awake=()=>energy.mode==='active'&&(!wakeTime||!options.rosSocket||
+  const awake=()=>hubReady&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
     (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
   launchVoice();
+  syncHub();
 
   app.setErrorHandler((error,_,reply)=>{
     reply.code(error instanceof z.ZodError?400:409).send({error:error instanceof Error?error.message:String(error)});
@@ -416,16 +487,23 @@ export async function createApp(options:Options) {
   const dashboardState=()=>{
     const checks=mappingChecks();
     return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&awake(),
-      energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz},
-      mappingChecks:checks,mappingReady:Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
+      energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz,hubError,
+        hubWaking:hubTarget===true&&!hubReady},
+      mappingChecks:checks,mappingReady:hubReady&&Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
       imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
       wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
   };
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.addHook('preHandler',async req=>{
-    if(req.method!=='POST'||!req.url.startsWith('/api/')||req.url.startsWith('/api/energy')||
-      ['/api/login','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url))return;
+    const path=req.routeOptions.url;
+    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||
+      ['/api/login','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
+    if(controlledHub&&!hubReady&&
+      /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start|navigation-preview)|voice\/(test|openai\/test)|speaker-volume))/.test(req.url)){
+      await hubTask;
+      if(!hubReady)throw Error('USB-Hub wird wieder verbunden. Bitte erneut versuchen.');
+    }
   });
   app.post('/api/energy',req=>{
     const {mode,settings}=z.object({mode:z.enum(['active','standby','deep']),settings:idleSettings.optional()}).parse(req.body);
@@ -921,18 +999,18 @@ export async function createApp(options:Options) {
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
     // A recovered connection must not replay the last nonzero drive command.
     if(robot.navigating&&activeDrive){
-      try{activeDrive.refresh.check(wheels,robot.liveScan);}
+      try{activeDrive.refresh.check(wheels,robot.liveScan,Date.now(),driveReady&&!activeDrive.stopRequired);}
       catch(error){activeDrive.error=error;}
       if(activeDrive.error||activeDrive.refresh.pending)navigationDuty=[0,0];
     }
-    if(robot.navigating&&(robot.job?.status!=='running'||!driveReady||closing||rosRestarting()||navigationFault(wheels,robot.liveScan))){
+    if(robot.navigating&&(robot.job?.status!=='running'||!hubReady||!driveReady||closing||rosRestarting()||navigationFault(wheels,robot.liveScan))){
       navigationDuty=[0,0];
     }
     let [left,right]=robot.navigating
       ?navigationDuty
       :[manualLease?.left??0,manualLease?.right??0];
     const run=robot.navigating?activeDrive:null;
-    if(run&&(run.failed||legacyDrive||!wheels?.curveReady))left=right=0;
+    if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
     const curve=!!run&&left>0&&right>0&&left!==right;
     if(legacyDrive) {
       // Older bridges use different commands for encoder-balanced straight driving.
@@ -941,18 +1019,31 @@ export async function createApp(options:Options) {
       left=limitWheelDuty(left,legacyDriveLimit);
       right=limitWheelDuty(right,legacyDriveLimit);
     }
-    if(!left&&!right&&!wasDriving) return;
+    if(!left&&!right&&!wasDriving&&!run?.stopRequired) return;
     wasDriving=Boolean(left||right);
     drivePending=true;
     writeManualDrive(options.rosSocket,left,right,(limited,accepted)=>{
       legacyDrive ||= limited;
-      if(run&&!accepted){run.failed=true;if(run===activeDrive)navigationDuty=[0,0];}
+      if(run&&!accepted)wasDriving=true;
+      if(run&&run===activeDrive){
+        if(!accepted){
+          if(!run.stopRequired)console.warn('Navigation: Motorbefehl nicht bestätigt; warte auf Quittung für Stopp');
+          run.stopRequired=true;
+          navigationDuty=[0,0];
+          try{run.refresh.check(wheels,robot.liveScan,Date.now(),false);}
+          catch(error){run.error=error;}
+        }else if(!left&&!right&&run.stopRequired){
+          run.stopRequired=false;
+          run.stoppedAt=Date.now();
+        }
+      }
       drivePending=false;
     },curve);
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{
     media.expire();
+    if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
     if(!options.simulated&&!closing)energy.tick(busy());
     if(energy.mode!=='active')return;
     robot.companionTick();
@@ -966,7 +1057,7 @@ export async function createApp(options:Options) {
     lastState=now;
     broadcast('state',dashboardState());
   },200);
-  app.addHook('preClose',async()=>{closing=true;energy.set('active');});
+  app.addHook('preClose',async()=>{closing=true;hubAbort.abort();await hubTask;energy.set('active');});
   app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
