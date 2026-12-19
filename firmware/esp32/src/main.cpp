@@ -108,12 +108,14 @@ void consume(char c) {
 }
 
 void setup() {
+  for (const int pin : motorPins) {
+    digitalWrite(pin, LOW);
+    pinMode(pin, OUTPUT);
+  }
   for (int i = 0; i < 4; i++) {
-    pinMode(motorPins[i], OUTPUT);
-    digitalWrite(motorPins[i], LOW);
     ledcSetup(i, motorPwmHz, 8);
-    ledcAttachPin(motorPins[i], i);
     ledcWrite(i, 0);
+    ledcAttachPin(motorPins[i], i);
   }
   pinMode(leftA, INPUT);
   pinMode(leftB, INPUT);
