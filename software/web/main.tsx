@@ -3,6 +3,7 @@ import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExter
 import {createRoot} from 'react-dom/client';
 import type {CompanionSettings,Mode} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
+import type {EnergyMode,IdleSettings} from '../server/standby.ts';
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
 import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
@@ -16,6 +17,7 @@ import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
+import {BatteryPower,netWatts} from './battery-power.tsx';
 import {WheelTelemetry} from './wheel-telemetry.tsx';
 import {WheelPath} from './wheel-path.tsx';
 import {dashboardView,dashboardViews,type View} from '../dashboard-views.ts';
@@ -31,13 +33,15 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+const energyLabels={active:'Aktiv',standby:'Standby',deep:'Tiefstandby'};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
   const value=telemetry?.battery??null;
   const minutes=telemetry?.remainingMinutes??null;
-  const charging=telemetry?.charging===true;
-  const chargingLabel=estimated?'Lädt vermutlich':'Lädt';
+  const power=telemetry?.voltage!=null&&telemetry.current!=null?netWatts({voltage:telemetry.voltage,current:telemetry.current}):null;
+  const charging=power===null?telemetry?.charging===true:power>=.005;
+  const chargingLabel=power===null&&estimated?'Lädt vermutlich':'Lädt';
   const label=value===null?'Battery: no live data':`Battery: ${estimated?'approximately ':''}${value}%${charging?`, ${chargingLabel}`:''}`;
   const duration=minutes===null?null:minutes===0?'< 1 min':minutes<60?`${minutes} min`:
     `${Math.floor(minutes/60)} h${minutes%60?` ${minutes%60} min`:''}`;
@@ -50,9 +54,10 @@ function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|nu
       <span className="battery-value" aria-hidden="true">{charging?'⚡︎ ':''}{value===null?'—':`${value}%`}</span>
     </div>
     <div className="battery-runtime" id="battery-runtime" role="tooltip">
-      <strong>{charging?chargingLabel:'Estimated runtime'}</strong><span>{detail}</span>
+      {power!==null&&<BatteryPower power={power}/>}
+      {(!charging||power===null)&&<><strong>{charging?chargingLabel:'Estimated runtime'}</strong><span>{detail}</span></>}
       {telemetry?.voltage!=null&&<span>Akkuspannung: {telemetry.voltage.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} V</span>}
-      {duration&&<span>Estimated from recent pack voltage readings</span>}
+      {!charging&&duration&&<span>Estimated from recent pack voltage readings</span>}
     </div>
   </div>;
 }
@@ -342,11 +347,31 @@ function App() {
     const poll=async()=>{
       try {const value=await api<ScanSample|null>('lidar');if(current) setScan(value);}
       catch {if(current) setScan(null);}
-      if(current) timer=setTimeout(()=>void poll(),220);
+      if(current) timer=setTimeout(()=>void poll(),state?.energy?.mode==='deep'?3000:state?.energy?.mode==='standby'?850:220);
     };
     void poll();
     return ()=>{current=false;clearTimeout(timer);};
-  },[loggedIn,connected,state?.simulated]);
+  },[loggedIn,connected,state?.simulated,state?.energy?.mode]);
+  const energy=state?.energy;
+  const sleeping=!!energy&&energy.mode!=='active';
+  const changeEnergy=(mode:EnergyMode,settings?:IdleSettings)=>run(async()=>{
+    setState(await api<State>('energy',{mode,settings}));
+    if(settings)setNotice('Energiesparzeiten gespeichert.');
+  });
+  useEffect(()=>{
+    if(!connected||!energy)return;
+    let last=-Infinity;
+    const activity=(e:Event)=>{
+      if(!e.isTrusted||(e.target instanceof Element&&e.target.closest('[data-energy]')))return;
+      if(performance.now()-last<5000)return;
+      last=performance.now();
+      void api('energy',{mode:'active'}).catch(()=>{});
+    };
+    const events=['pointerdown','keydown','wheel'];
+    events.forEach(name=>window.addEventListener(name,activity,{passive:true}));
+    return ()=>events.forEach(name=>window.removeEventListener(name,activity));
+  },[connected,energy?.mode]);
+  useEffect(()=>{if(sleeping)setCameraReady(false);},[sleeping]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
   if(loggedIn===null) return <main><p role="status">Connecting…</p></main>;
@@ -356,9 +381,9 @@ function App() {
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
   const hardwareDrive=state?.simulated===false&&driveAuthorized;
-    const canDrive=connected&&state?.mode==='remote'&&state.job?.status!=='running'&&state.job?.status!=='paused'&&(state.simulated||hardwareDrive&&state.driveReady===true);
+  const canDrive=connected&&state?.mode==='remote'&&state.job?.status!=='running'&&state.job?.status!=='paused'&&(state.simulated||hardwareDrive&&state.driveReady===true);
   const driveStatus=!connected?'Connecting…':state?.simulated?'Drive controls unavailable':
-    !driveAuthorized?'Drive requires local network':'Motor controller offline';
+    sleeping?'Standby · zum Aufwecken tippen':!driveAuthorized?'Drive requires local network':'Motor controller offline';
   const keypadProps={
     status:driveStatus,speed:hardwareDrive?driveSpeed:undefined,
     changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
@@ -393,13 +418,15 @@ function App() {
     </div>;
   }
   const headerTools=<>
+        {sleeping?<button className="wake-robot" data-energy="" disabled={!connected} onClick={()=>void changeEnergy('active')}>
+          <small>{energyLabels[energy.mode]}</small>Aufwecken</button>:
         <label className="global-volume" title="Robot volume">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></svg>
           <input aria-label="Robot volume" type="range" min="0" max="100" value={speakerDraft??speakerVolume??30}
             style={{'--volume':`${speakerDraft??speakerVolume??30}%`} as React.CSSProperties}
             disabled={speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
-        </label>
+        </label>}
         {battery}
         <button type="button" className="icon-button theme-toggle" role="switch" aria-label="Dark mode"
           aria-checked={resolvedTheme==='dark'} title={resolvedTheme==='dark'?'Switch to light mode':'Switch to dark mode'}
@@ -410,13 +437,13 @@ function App() {
           </svg>
         </button>
         {(view==='Overview'||view==='Easy')&&systemPower&&<>
-          <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
+          <button type="button" data-energy="" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
               <path d="M12 3v9m-4.9-6a8 8 0 1 0 9.8 0"/>
             </svg>
           </button>
-          <div id="overview-power" className="power-popover" popover="auto" role="group" aria-label="Power options"
+          <div id="overview-power" data-energy="" className="power-popover" popover="auto" role="group" aria-label="Power options"
             onBeforeToggle={event=>{
               if(event.newState!=='open'||CSS.supports('top','anchor(bottom)'))return;
               const menu=event.currentTarget;
@@ -424,6 +451,8 @@ function App() {
               menu.style.inset=`${button.bottom+6}px ${Math.max(8,document.documentElement.clientWidth-button.right)}px auto auto`;
             }}
             onClick={event=>{if(event.target instanceof HTMLButtonElement) event.currentTarget.hidePopover();}}>
+            {energy&&(['active','standby','deep'] as const).map(m=><button key={m} disabled={energy.mode===m}
+              onClick={()=>void changeEnergy(m)}>{m==='active'&&sleeping?'Aufwecken':energyLabels[m]}</button>)}
             <button type="button"
               disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
             <button type="button"
@@ -443,7 +472,7 @@ function App() {
       <div className="header-controls">
         <div className="header-status">
           <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
-          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
+          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{energy?.mode==='deep'?'Mikrofon pausiert':voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
         </div>
         {headerTools}
       </div>
@@ -464,10 +493,10 @@ function App() {
         <section className="overview-content" aria-label="Live overview">
           <div className="card-title overview-title"><h1>Overview</h1></div>
       <div className="overview">
-        <div className="sensor-pane overview-camera"><div className="card-title"><h2>Camera</h2><span>{showRobot?'3D':connected&&cameraReady?'Live':camera?'Connecting':''}</span>
+        <div className="sensor-pane overview-camera"><div className="card-title"><h2>Camera</h2><span>{showRobot?'3D':sleeping?'Pausiert':connected&&cameraReady?'Live':camera?'Connecting':''}</span>
           {camera&&<button onClick={()=>{setCameraReady(false);setShowRobot(!showRobot);}}>{showRobot?'Kamera':'3D-Modell'}</button>}</div>
           <div className="sensor-frame">
-            {camera&&!showRobot?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
+            {sleeping&&!showRobot?<div className="sensor-placeholder">Kamera pausiert</div>:camera&&!showRobot?<img className="video camera-panel" src="/api/camera" alt="Live camera" onLoad={()=>setCameraReady(true)} onError={()=>{setCamera(false);setCameraReady(false);}}/>:
               <div className="sensor-placeholder robot-placeholder">
                 <React.Suspense fallback={<span>3D …</span>}><RobotPreview/></React.Suspense>
                 {!camera&&<div>Kamera offline <button onClick={()=>{setShowRobot(false);setCamera(true);}}>Verbinden</button></div>}
@@ -531,6 +560,23 @@ function App() {
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
+      {energy&&<section data-energy=""><h2>Energiesparen</h2>
+        <p>{energyLabels[energy.mode]} {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
+        <p>Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung. Tippen oder eine Taste drücken weckt den Roboter.</p>
+        <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
+          event.preventDefault();
+          const data=new FormData(event.currentTarget);
+          const standby=Number(data.get('standby')),deep=Number(data.get('deep'));
+          if(deep<=standby)return setNotice('Tiefstandby muss später als Standby beginnen.',true);
+          void changeEnergy('active',{enabled:data.has('enabled'),standby,deep});
+        }}>
+          <label><input type="checkbox" name="enabled" defaultChecked={energy.settings.enabled}/> Automatisch bei Inaktivität</label>
+          <label>Standby nach (Min.) <input type="number" required min="1" max="1439" name="standby" defaultValue={energy.settings.standby}/></label>
+          <label>Tiefstandby nach (Min.) <input type="number" required min="2" max="1440" name="deep" defaultValue={energy.settings.deep}/></label>
+          <button>Speichern</button>
+        </form>
+        {(['active','standby','deep'] as const).map(m=><button key={m} disabled={!connected||energy.mode===m} onClick={()=>void changeEnergy(m)}>{energyLabels[m]}</button>)}
+      </section>}
       <section><h2>Robot name</h2>
         <form onSubmit={event=>{event.preventDefault();void run(async()=>{
           const {name}=await api<{name:string}>('robot-name',{name:nameDraft?.trim()});

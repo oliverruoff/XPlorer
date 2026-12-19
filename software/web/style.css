@@ -288,6 +288,8 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 }
 
 .battery-tooltip { position: relative; }
+.wake-robot { display: grid; line-height: 1.2; font-size: 13px; padding: 4px 8px; }
+.wake-robot small { color: var(--muted); }
 .header-battery { width: 51px; }
 .battery-runtime {
   display: none; position: absolute; z-index: 2; top: calc(100% + 10px); right: 0;
@@ -297,6 +299,12 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 }
 .battery-tooltip:hover .battery-runtime,.battery-tooltip:focus-within .battery-runtime { display: grid; gap: 3px; }
 .battery-runtime span { color: var(--muted); }
+.battery-power { font-variant-numeric: tabular-nums; }
+.battery-runtime .battery-power { font-size: 1rem; margin-bottom: 4px; }
+.power-in { color: #087343; }
+.power-out { color: #bf2538; }
+[data-theme=dark] .power-in { color: #60e7a5; }
+[data-theme=dark] .power-out { color: #ff8994; }
 .toast,.inline-notice { display: flex; align-items: center; gap: 12px; padding: 4px 8px 4px 14px; border-radius: 12px; }
 .toast {
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1;

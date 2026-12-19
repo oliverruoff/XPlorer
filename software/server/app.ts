@@ -18,6 +18,7 @@ import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
+import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
@@ -69,7 +70,7 @@ export async function createApp(options:Options) {
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
-  const stopHardware=options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready,slam)=>{
+  const startHardware=()=>options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready,slam)=>{
     imu=sample;
     wheels=encoders;
     driveReady=ready===true;
@@ -91,7 +92,7 @@ export async function createApp(options:Options) {
     }
     robot.updateScan(scan,moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
-  },()=>robot.navigating):()=>{};
+  },()=>robot.navigating||!!manualLease,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
 
@@ -206,6 +207,7 @@ export async function createApp(options:Options) {
     for(const send of sockets.values()) send(chatThinking());
   };
   const handleChat=(prompt:string,voiceId?:number)=>{
+    energy.set('active');
     if(voiceId===undefined) pendingText++;
     else pendingVoice++;
     publishChatThinking();
@@ -295,10 +297,11 @@ export async function createApp(options:Options) {
   const launchVoice=()=>{
     const language=voiceLanguage();
     const words=wakeWords(language);
-    if(!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
+    if(energy.mode==='deep'||!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
     stopVoice=startVoice(language,words,async detected=>{
       const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
-      if(!word||cloudRequest) return 'skip';
+      if(!word||cloudRequest||energy.mode==='deep') return 'skip';
+      energy.set('active');
       const testing=wakeTestUntil>Date.now();
       voicePhase='wake';
       lastVoiceEvent={type:'wake',at:Date.now(),word};
@@ -356,6 +359,26 @@ export async function createApp(options:Options) {
   media.pauseVoice=async()=>{audioPaused=true;await stopListening();};
   media.resumeVoice=()=>{audioPaused=false;launchVoice();};
   media.voiceLanguage=voiceLanguage;
+  const limit=cpuLimit(!options.simulated&&process.env.XPLORER_CPU_LIMIT==='1');
+  let cpuMHz=limit('active');
+  let wakeTime=0;
+  const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
+    try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
+    if(mode==='active')wakeTime=Date.now();
+    if(!closing) {
+      if(mode==='deep')void stopListening().catch(err=>app.log.error(err));
+      else launchVoice();
+      broadcast('state',dashboardState());
+      camera.pause(mode!=='active');
+    }
+  });
+  const stopHardware=startHardware();
+  const busy=()=>Boolean(robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||
+    robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
+    pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
+    wheels?.motorDuty?.some(d=>d!==0));
+  const awake=()=>energy.mode==='active'&&(!wakeTime||!options.rosSocket||
+    (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
   launchVoice();
 
   app.setErrorHandler((error,_,reply)=>{
@@ -392,12 +415,25 @@ export async function createApp(options:Options) {
   });
   const dashboardState=()=>{
     const checks=mappingChecks();
-    return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady,
+    return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&awake(),
+      energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz},
       mappingChecks:checks,mappingReady:Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
       imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
       wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
   };
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
+  app.addHook('preHandler',async req=>{
+    if(req.method!=='POST'||!req.url.startsWith('/api/')||req.url.startsWith('/api/energy')||
+      ['/api/login','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url))return;
+    energy.set('active');
+  });
+  app.post('/api/energy',req=>{
+    const {mode,settings}=z.object({mode:z.enum(['active','standby','deep']),settings:idleSettings.optional()}).parse(req.body);
+    if(mode!=='active'&&busy())throw Error('Standby während eines laufenden Vorgangs nicht möglich.');
+    if(settings){robot.store.set('standby',settings);energy.settings=settings;}
+    energy.set(mode);
+    return dashboardState();
+  });
   app.post('/api/ros/restart',(req,reply)=>{
     const {host,origin}=req.headers;
     if(options.simulated||!options.rosSocket||!host||
@@ -636,6 +672,7 @@ export async function createApp(options:Options) {
     if(closing)return;
     const busy=Boolean(pendingText||pendingVoice||manualLease||mappingBusy||robot.setupFloor||robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused'||robot.state().lease);
     void cron.tick(Date.now(),busy,prompt=>{
+      energy.set('active');
       const task=chatQueue.then(async()=>{
         if(closing||options.provider==='off')throw Error('Chat unavailable');
         await chat('[Scheduled robot task. Execute only this request. Wait for navigation to succeed before continuing. Stop on failure.]\n'+prompt,
@@ -839,7 +876,8 @@ export async function createApp(options:Options) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
-          if(mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
+          energy.set('active');
+          if(!awake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
           if(robot.navigating) throw new Error('Stop navigation before driving manually');
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
@@ -879,7 +917,7 @@ export async function createApp(options:Options) {
   const timer=setInterval(()=>{
     robot.tick();
     if(!options.rosSocket||options.simulated||drivePending) return;
-    if(!driveReady||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
+    if(!driveReady||!awake()||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
     // A recovered connection must not replay the last nonzero drive command.
     if(robot.navigating&&activeDrive){
@@ -914,11 +952,21 @@ export async function createApp(options:Options) {
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   const companion=setInterval(()=>{
-    robot.companionTick();media.expire();
+    media.expire();
+    if(!options.simulated&&!closing)energy.tick(busy());
+    if(energy.mode!=='active')return;
+    robot.companionTick();
     void robot.proposeChanges(()=>closing||!!manualLease||mappingBusy||rosRestarting()||!!pendingText||!!pendingVoice||!!cron.active)
       .catch(err=>app.log.error({err},'LiDAR review failed'));
   },1000);
-  const telemetry=setInterval(()=>broadcast('state',dashboardState()),200);
+  let lastState=0;
+  const telemetry=setInterval(()=>{
+    const now=performance.now();
+    if(!sockets.size||now-lastState<(energy.mode==='active'?0:energy.mode==='deep'?950:550))return;
+    lastState=now;
+    broadcast('state',dashboardState());
+  },200);
+  app.addHook('preClose',async()=>{closing=true;energy.set('active');});
   app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
   app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};

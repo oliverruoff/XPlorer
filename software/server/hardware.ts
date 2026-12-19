@@ -130,15 +130,16 @@ export function writeManualDrive(socketPath:string,left:number,right:number,done
   request.end(body);
 }
 
-export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean,mappingReady?:boolean)=>void,navigating:()=>boolean=()=>false) {
+export function pollHardware(socketPath:string,update:(power:PowerSample|null,imu:ImuSample|null,scan:ScanSample|null,wheels:WheelSample|null,driveReady?:boolean,mappingReady?:boolean)=>void,navigating:()=>boolean=()=>false,mode:()=>string=()=>'active') {
   let pending=false,last=-Infinity;
   // ESP32 telemetry runs at 10 Hz. During motion sample often enough to
   // catch each report, while retaining the idle 5 Hz rate and one request in flight.
   const timer=setInterval(()=>{
     const now=performance.now();
-    if(pending||(!navigating()&&now-last<190)) return;
+    const energy=mode();
+    if(pending||(!navigating()&&now-last<(energy==='deep'?950:energy==='standby'?450:190))) return;
     pending=true;last=now;
-    const request=get({socketPath,path:'/state',timeout:450},response=>{
+    const request=get({socketPath,path:'/state',headers:{'X-Energy-Mode':energy},timeout:450},response=>{
       let text='';
       response.setEncoding('utf8');
       response.on('data',(chunk:string)=>{

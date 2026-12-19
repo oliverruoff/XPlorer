@@ -11,10 +11,12 @@ from uuid import UUID
 from drive_balance import MAX_DUTY
 
 
-def serve(path, snapshot, manual_drive=None, mapping=None, curve_drive=None):
+def serve(path, snapshot, manual_drive=None, mapping=None, curve_drive=None, energy=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == '/state':
+                if energy:
+                    energy(self.headers.get('X-Energy-Mode', 'active'))
                 value = snapshot()
             elif self.path == '/mapping' and mapping is not None:
                 value = mapping.snapshot()

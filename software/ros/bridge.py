@@ -64,6 +64,9 @@ class Bridge(Node):
         self.latest_power = {}
         self.latest_imu = None
         self.latest_scan = None
+        self.energy_request = ('active', 0.)
+        self.sleeping = False
+        self.last_scan_publish = 0.
         self.latest_wheels = None
         self.laser_yaw = float(transform.split(",")[3]) if transform else None
         self.create_timer(.02, self.poll)
@@ -78,12 +81,27 @@ class Bridge(Node):
             self.get_logger().error(str(error))
             return None
 
+    def energy(self, mode):
+        self.energy_request = (mode, time.monotonic() + 3.)
+
     def poll(self):
         now = time.monotonic()
+        mode, expires_at = self.energy_request
+        if now >= expires_at or self.drive_command[2] > now:
+            mode = 'active'
+        sleeping = mode == 'deep'
+        if sleeping != self.sleeping:
+            self.sleeping = sleeping
+            self.latest_scan = self.last_angle = self.scan_started = None
+            self.samples.clear()
+            self.decoder = Decoder()
+        self.reduced = mode == 'standby'
         if self.lidar:
             try:
-                for angle, distance, intensity in self.decoder.feed(self.lidar.read(4096)):
-                    self.lidar_sample(angle, distance, intensity, now)
+                data = self.lidar.read(4096)
+                if not sleeping:
+                    for angle, distance, intensity in self.decoder.feed(data):
+                        self.lidar_sample(angle, distance, intensity, now)
             except serial.SerialException:
                 self.lidar.close()
                 self.lidar = None
@@ -142,7 +160,9 @@ class Bridge(Node):
 
     def lidar_sample(self, angle, distance, intensity, now):
         if self.last_angle is not None and self.last_angle > 300 and angle < 60:
-            if self.scan_started is not None and len(self.samples.raw) >= 180:
+            if (self.scan_started is not None and len(self.samples.raw) >= 180 and
+                    (not self.reduced or now - self.last_scan_publish >= .4)):
+                self.last_scan_publish = now
                 scan = LaserScan()
                 scan.header.stamp = self.get_clock().now().to_msg()
                 scan.header.frame_id = 'laser'
@@ -260,7 +280,7 @@ class Bridge(Node):
             self.latest_power = dict(voltage=values[0], current=values[1], observedAt=int(time.time()*1000))
 
     def drive_ready(self):
-        return self.esp is not None and time.monotonic() - self.drive_telemetry_at <= .35
+        return not self.sleeping and self.esp is not None and time.monotonic() - self.drive_telemetry_at <= .35
 
     def curve_drive(self, left, right):
         if (not self.drive_ready() or not self.latest_wheels or not self.latest_wheels.get('curveReady') or
@@ -285,7 +305,7 @@ def main():
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
                                     'wheels': node.latest_wheels, 'driveReady': node.drive_ready(),
                                     'mappingReady': bool(node.mapping and node.mapping.ready())},
-                    node.manual_drive, node.mapping, node.curve_drive) if path else None
+                    node.manual_drive, node.mapping, node.curve_drive, node.energy) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

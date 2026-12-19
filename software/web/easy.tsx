@@ -139,15 +139,17 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
     try{await api(path,body)}catch{setError('Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
   const status=!connected?'Offline':trip?trip.status==='paused'?'Pausiert':'Unterwegs':busy?'Beschäftigt':!revision?'Keine aktive Karte':!pose?'Position unbekannt':!ready?'Fahren nicht verfügbar':'Bereit';
-  const statusLabel=`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`;
+  const mode=(state as {energy?:{mode:string}}|null)?.energy?.mode;
+  const sleeping=mode==='standby'||mode==='deep';
+  const statusLabel=sleeping?(mode==='deep'?'Tiefstandby':'Standby'):`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`;
   return <div className="easy"><div className="easy-shell">
     <div className="easy-head">{menu}<div className="easy-title"><strong title={robotName}>{robotName}</strong><div title={statusLabel}><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div></div>
       {headerTools}</div>
     {error&&<div role="alert">{error}</div>}
     <div className="easy-stage">
       <div className={'easy-camera'+(cameraMain?'':' mini')}>
-        {camera!=='failed'&&connected&&<img alt="Livebild" src="/api/camera" onLoad={()=>setCamera('live')} onError={()=>setCamera('failed')}/>}
-        {camera!=='live'&&<span>{!connected||camera==='failed'?'Kamera offline':'Verbinde …'}</span>}
+        {!sleeping&&camera!=='failed'&&connected&&<img alt="Livebild" src="/api/camera" onLoad={()=>setCamera('live')} onError={()=>setCamera('failed')}/>}
+        {(sleeping||camera!=='live')&&<span>{sleeping?'Kamera pausiert':!connected||camera==='failed'?'Kamera offline':'Verbinde …'}</span>}
       </div>
       <div className={'easy-map'+(cameraMain?' mini':'')}>{map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null}
         onDestination={enabled&&!cameraMain?chooseTarget:undefined}

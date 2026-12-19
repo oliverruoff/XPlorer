@@ -28,6 +28,7 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_CHAT=pi` | Use Pi SDK chat with provider credentials in the environment or the isolated `data/chat/agent` directory. Simulator chat is model-free. |
 | `XPLORER_CAMERA=1` | Share 640 × 480, 10 fps MJPEG from host `rpicam-vid` with both mounting flips. |
 | `XPLORER_ROS_SOCKET` | Private Unix telemetry socket path on both processes. |
+| `XPLORER_CPU_LIMIT=1` | Pi 4 only. Install `deploy/xplorer-standby.conf` as `/etc/systemd/system/xplorer-web.service.d/standby.conf` and reload systemd. The drop-in sets this flag, gives the xplorer group write access to the CPU frequency ceiling while the service runs and restores 1500 MHz on stop. |
 | `XPLORER_OPEN_DASHBOARD=1` | Anyone who can reach the dashboard can drive, manage settings, read voice logs and use the enabled Pi terminal without a token. |
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |

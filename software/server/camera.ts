@@ -9,6 +9,12 @@ export class Camera {
   private events=new EventEmitter();
   private snapshots=0;
   private closing=false;
+  private paused=false;
+  pause(paused:boolean){
+    this.paused=paused;
+    if(paused)this.child?.kill();
+    else if(this.viewers.size)this.start();
+  }
   private idleTimer?:ReturnType<typeof setTimeout>;
 
   attach(response:ServerResponse) {
@@ -44,7 +50,7 @@ export class Camera {
 
   private start() {
     clearTimeout(this.idleTimer);
-    if(this.child||this.closing) return;
+    if(this.child||this.closing||this.paused) return;
     this.buffer=Buffer.alloc(0);
     const child=spawn('rpicam-vid',['--nopreview','--timeout','0','--width','640','--height','480','--framerate','10','--codec','mjpeg','--hflip','--vflip','--output','-'],{stdio:['ignore','pipe','ignore']});
     this.child=child;
