@@ -74,9 +74,10 @@ a { color: inherit; text-underline-offset: .25em; }
 .header-controls { justify-content: flex-end; }
 .theme-toggle { width:32px; height:32px; border:1px solid var(--line); color:var(--muted); }
 @media (max-width:430px) { .theme-toggle { width:28px; height:30px; } }
-.power-trigger { color: var(--muted); }
+.power-trigger { color: var(--muted); anchor-name: --power-button; }
 .power-popover {
-  position: fixed; inset: 56px max(16px, calc((100vw - 1224px)/2)) auto auto;
+  position: fixed; position-anchor: --power-button;
+  inset: calc(anchor(bottom) + 6px) max(8px, anchor(right)) auto auto;
   width: 132px; margin: 0; padding: 5px;
   border: 1px solid var(--line); border-radius: 12px;
   color: var(--ink); background: var(--card); box-shadow: var(--shadow);
@@ -208,7 +209,6 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 @media (max-width: 430px) {
   .top-bar { padding-inline: 8px; }
   .brand-icon { display: none; }
-  .power-popover { right: 8px; }
 }
 .connection { display: block; color: var(--muted); font-size: .68rem; white-space: nowrap; }
 
@@ -244,6 +244,7 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .lidar-frame svg { position: absolute; inset: 0; }
 .brand { display: flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 0; box-shadow: none; font-weight: 650; }
 .brand:hover:not(:disabled) { background: transparent; }
+.brand span { max-width: 22vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .view-menu { position: relative; }
 .view-menu summary { cursor: pointer; list-style: none; }
 .view-menu summary:hover { background: var(--well); }

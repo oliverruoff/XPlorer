@@ -284,6 +284,12 @@ test('LAN flow covers map revisions, motion ownership and provider failure',asyn
       return result.json();
     }
     assert.equal((await app.inject({url:'/api/state',headers:{cookie,origin:'http://other.local'}})).statusCode,403);
+    const readName=async()=> (await app.inject({url:'/api/state',headers:{cookie}})).json().robotName;
+    assert.equal(await readName(),'XPlorer');
+    await ok('robot-name',{name:'  Luna  '});
+    assert.equal((await request('robot-name',{name:'  '})).statusCode,400);
+    assert.equal((await request('robot-name',{name:'x'.repeat(33)})).statusCode,400);
+    assert.equal(await readName(),'Luna');
     assert.equal((await request('command/drive-distance',{distance:3})).statusCode,400);
     assert.equal((await request('command/map-activate',{})).statusCode,400);
     await ok('map/start',{floor:'Ground Floor'});

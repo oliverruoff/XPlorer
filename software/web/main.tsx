@@ -7,6 +7,7 @@ import {soundCues,type SoundCue} from '../server/media-schema.ts';
 import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
 import {defaultCompanion} from '../server/schema.ts';
+import {RobotName} from './robot-name.ts';
 import '@fontsource-variable/roboto/wght.css';
 import './style.css';
 import './drive-keys.css';
@@ -91,7 +92,10 @@ function readTheme():Theme {
 }
 
 function App() {
-  const [state,setState]=useState<State|null>(null);
+  const [state,setState]=useState<(State&{robotName?:string})|null>(null);
+  const robotName=state?.robotName??'XPlorer';
+  const [nameDraft,setNameDraft]=useState<string|null>(null);
+  useEffect(()=>{document.title=robotName;},[robotName]);
   const [token,setToken]=useState('');
   const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
   const [connected,setConnected]=useState(false);
@@ -227,12 +231,12 @@ function App() {
   const run=async(action:()=>Promise<unknown>)=>{try {setNotice('');await action();}catch(error){setNotice(String((error as Error).message),true);}};
   const requestPower=async(action:'poweroff'|'reboot')=>{
     const restart=action==='reboot';
-    if(!window.confirm(restart?'Restart XPlorer now?':'Shut down the Raspberry Pi now? Use the main switch to disconnect power.')) return;
+    if(!window.confirm(restart?`Restart ${robotName} now?`:'Shut down the Raspberry Pi now? Use the main switch to disconnect power.')) return;
     setPowerPending(true);
     await run(async()=>{
       try {
         await api('system-power',{action});
-        setNotice(restart?'XPlorer is restarting.':'XPlorer is shutting down.');
+        setNotice(`${robotName} is ${restart?'restarting':'shutting down'}.`);
       } catch(error) {
         setPowerPending(false);
         throw error;
@@ -345,8 +349,8 @@ function App() {
   },[loggedIn,connected,state?.simulated]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
-  if(loggedIn===null) return <main><p role="status">Connecting to XPlorer…</p></main>;
-  if(!loggedIn) return <main className="login"><img className="login-mascot" src={mascot} alt=""/><h1>XPlorer</h1><form onSubmit={event=>{event.preventDefault();void run(async()=>{
+  if(loggedIn===null) return <main><p role="status">Connecting…</p></main>;
+  if(!loggedIn) return <main className="login"><img className="login-mascot" src={mascot} alt=""/><h1>Robot dashboard</h1><form onSubmit={event=>{event.preventDefault();void run(async()=>{
     await api('login',{token});setToken('');setLoggedIn(true);
   });}}><label>LAN access token<input type="password" autoComplete="current-password" value={token} onChange={event=>setToken(event.target.value)} required/></label><button>Connect</button></form>{notice.text&&<p role="alert">{notice.text}</p>}</main>;
 
@@ -383,7 +387,7 @@ function App() {
     return <div className="easy-chat">
       <EasyReply key={output} text={output}/>
       <form onSubmit={event=>{event.preventDefault();sendChat()}}>
-        <input aria-label="Nachricht an XPlorer" placeholder="Frag XPlorer …" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
+        <input aria-label={`Nachricht an ${robotName}`} placeholder={`Frag ${robotName} …`} value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
         <button aria-label="Senden" disabled={!connected||!prompt.trim()||chatThinking}>↑</button>
       </form>
     </div>;
@@ -405,23 +409,7 @@ function App() {
               <path d="M20.9 13A9 9 0 1 1 11 3.1a7 7 0 0 0 9.9 9.9Z"/>}
           </svg>
         </button>
-  </>;
-  if(view==='Easy')return <Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
-    menu={viewMenu} headerTools={headerTools} theme={resolvedTheme} ready={state?.simulated?state.mode==='autonomous':canDrive}
-    controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/>;
-  return <>
-    <header className="top-bar">
-      <div className="identity">
-        {viewMenu}
-        <button className="brand" onClick={()=>navigate('Overview')} aria-label="XPlorer overview"><img className="brand-icon" src={mascot} alt=""/><span>XPlorer</span></button>
-      </div>
-      <div className="header-controls">
-        <div className="header-status">
-          <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
-          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
-        </div>
-        {headerTools}
-        {view==='Overview'&&systemPower&&<>
+        {(view==='Overview'||view==='Easy')&&systemPower&&<>
           <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -429,6 +417,12 @@ function App() {
             </svg>
           </button>
           <div id="overview-power" className="power-popover" popover="auto" role="group" aria-label="Power options"
+            onBeforeToggle={event=>{
+              if(event.newState!=='open'||CSS.supports('top','anchor(bottom)'))return;
+              const menu=event.currentTarget;
+              const button=menu.previousElementSibling!.getBoundingClientRect();
+              menu.style.inset=`${button.bottom+6}px ${Math.max(8,document.documentElement.clientWidth-button.right)}px auto auto`;
+            }}
             onClick={event=>{if(event.target instanceof HTMLButtonElement) event.currentTarget.hidePopover();}}>
             <button type="button"
               disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
@@ -436,6 +430,22 @@ function App() {
               disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shutdown</button>
           </div>
         </>}
+  </>;
+  if(view==='Easy')return <RobotName.Provider value={robotName}><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
+    menu={viewMenu} headerTools={headerTools} theme={resolvedTheme} ready={state?.simulated?state.mode==='autonomous':canDrive}
+    controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></RobotName.Provider>;
+  return <RobotName.Provider value={robotName}>
+    <header className="top-bar">
+      <div className="identity">
+        {viewMenu}
+        <button className="brand" onClick={()=>navigate('Overview')} aria-label={`${robotName} overview`} title={robotName}><img className="brand-icon" src={mascot} alt=""/><span>{robotName}</span></button>
+      </div>
+      <div className="header-controls">
+        <div className="header-status">
+          <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
+          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
+        </div>
+        {headerTools}
       </div>
     </header>
     <main className={view==='Overview'?'overview-main':undefined}>
@@ -471,8 +481,8 @@ function App() {
         {!state?.simulated&&state?.job&&!['navigate-to','navigate-point','drive-distance'].includes(state.job.action)&&
           <p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
-        <section className="chat-panel" aria-label="Chat with XPlorer"><div className="card-title chat-title"><h2>Chat</h2>
-         </div><div className="messages" role="log" ref={messageList}><p><strong>Explorer</strong> Hi :)</p>{chat.map((message,index)=>
+        <section className="chat-panel" aria-label={`Chat with ${robotName}`}><div className="card-title chat-title"><h2>Chat</h2>
+         </div><div className="messages" role="log" ref={messageList}><p><strong>{robotName}</strong> Hi :)</p>{chat.map((message,index)=>
            'tool' in message?<details key={message.tool.id} className="chat-tool">
              <summary>{message.tool.name}</summary>
              <div className="chat-tool-details">
@@ -480,13 +490,13 @@ function App() {
                {message.tool.input&&<><strong>Input</strong><pre>{message.tool.input}</pre></>}
                {message.tool.result&&<><strong>Result</strong><pre>{message.tool.result}</pre></>}
              </div>
-           </details>:<p key={index}><strong>{message.role}</strong> {message.text}</p>)}
-           {chatThinking&&<div className="chat-thinking" role="status" aria-label="Explorer is thinking">
+           </details>:<p key={index}><strong>{message.role==='Explorer'?robotName:message.role}</strong> {message.text}</p>)}
+           {chatThinking&&<div className="chat-thinking" role="status" aria-label={`${robotName} is thinking`}>
              <span aria-hidden="true"/><span aria-hidden="true"/><span aria-hidden="true"/>
            </div>}
          </div>
           <form onSubmit={event=>{event.preventDefault();sendChat()}}>
-            <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder="Ask Explorer…"/><button>Send</button>
+            <input aria-label="Message" value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000} placeholder={`Ask ${robotName}…`}/><button>Send</button>
           </form>
         </section>
       </div></div>}
@@ -499,7 +509,7 @@ function App() {
           <button onClick={()=>navigate('Map')}>Map setup</button>
         </nav>}
       {view==='Sensors'&&state?.job&&<p role="status">{state.job.action} · {state.job.status} {state.job.detail} {state.job.displacement?.toFixed(2)} {state.job.displacement!==undefined?'m':''}</p>}
-      {view==='Sensors'&&state?.batteryHelp&&<p role="status">Low battery. Place Explorer on the charging dock.</p>}
+      {view==='Sensors'&&state?.batteryHelp&&<p role="status">Low battery. Place {robotName} on the charging dock.</p>}
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
       {view==='Pi terminal'&&!state?.piTerminal&&<p>The Pi terminal is unavailable on this dashboard.</p>}
        {view==='Sensors'&&<>
@@ -521,6 +531,17 @@ function App() {
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
+      <section><h2>Robot name</h2>
+        <form onSubmit={event=>{event.preventDefault();void run(async()=>{
+          const {name}=await api<{name:string}>('robot-name',{name:nameDraft?.trim()});
+          setState(old=>old&&{...old,robotName:name});
+          setNameDraft(null);
+          setNotice('Robot name saved');
+        });}}>
+          <label>Name <input required maxLength={32} value={nameDraft??robotName} onChange={event=>setNameDraft(event.target.value)}/></label>
+          <button disabled={!nameDraft?.trim()||nameDraft.trim()===robotName}>Save name</button>
+        </form>
+      </section>
       <section className="workspace"><h2>Appearance</h2>
         <label>Theme <select value={theme} onChange={event=>setTheme(event.target.value as Theme)}>
           <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -702,8 +723,8 @@ function App() {
             preview.current=audio;
             await audio.play();
           })}>Preview</button>
-          <button aria-label={'Play '+sound+' on XPlorer'} disabled={(!mediaCaps?.speaker&&!state?.simulated)||!!mediaActivity}
-            onClick={()=>void run(()=>api('media/play-sound',{sound}))}>Play on XPlorer</button>
+          <button aria-label={`Play ${sound} on ${robotName}`} disabled={(!mediaCaps?.speaker&&!state?.simulated)||!!mediaActivity}
+            onClick={()=>void run(()=>api('media/play-sound',{sound}))}>Play on {robotName}</button>
         </li>)}</ul>
         {heardMood&&<p className="muted">Last played · {heardMood==='wake-acknowledged'?'Wake-word acknowledgement':heardMood}</p>}
         <h2>Media</h2>
@@ -719,7 +740,7 @@ function App() {
           {item.kind==='photo'?<a href={'/api/media/file/'+item.id} target="_blank" rel="noreferrer"><img loading="lazy" src={'/api/media/file/'+item.id} alt="Robot camera photo"/></a>:
             <div><audio controls preload="none" src={'/api/media/file/'+item.id}/>
             <div className="actions">
-              <button disabled={!mediaCaps?.speaker||!!mediaActivity} onClick={()=>void run(()=>api('media/play-audio',{id:item.id}))}>Play on Explorer</button>
+              <button disabled={!mediaCaps?.speaker||!!mediaActivity} onClick={()=>void run(()=>api('media/play-audio',{id:item.id}))}>Play on {robotName}</button>
               <button disabled={!mediaCaps?.localTranscription||!!mediaActivity} onClick={()=>void run(async()=>{
                 const result=await api<{text:string}>('media/transcribe-audio',{id:item.id});
                 setTranscript(result.text||'No words recognized.');
@@ -731,7 +752,7 @@ function App() {
       {view==='Logs'&&<VoiceHistory voice={voice} turns={logs.turns} next={logs.next} error={logError}
         refresh={()=>void loadLogs()} older={()=>{if(logs.next) void loadLogs(logs.next);}}/>}
     </main>
-  </>;
+  </RobotName.Provider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App/>);

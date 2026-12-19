@@ -1,4 +1,6 @@
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import {useRobotName} from './robot-name.ts';
+import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
 import {inside} from '../server/planning.ts';
@@ -23,7 +25,7 @@ type MappingCheck=keyof typeof mappingComponents;
 const mappingCheckNames=Object.keys(mappingComponents) as MappingCheck[];
 type LibraryEntry={active:string|null;map:Revision};
 type Editor={base:Revision;grid:Grid;entries:Annotation[];step:number;creating:boolean};
-type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null};
+type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null;angle:number};
 const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen & Teppiche','Interessante Orte','Übersicht'];
 const kinds={carpet:'Teppich',room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
 const stageKinds=['room','keep-out','poi'] as const;
@@ -34,7 +36,8 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
   const points=entry?.kind==='room'||entry?.kind==='keep-out'||entry?.kind==='carpet'?entry.vertices:
     entry?.kind==='poi'?[entry.center,{x:entry.center.x+entry.radius,y:entry.center.y}]:
     entry?.kind==='pose'?[entry.pose]:entry?.kind==='dock'?[entry.approach]:[];
-  return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null};
+  return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null,
+    angle:entry?.kind==='pose'?entry.pose.heading:0};
 }
 
 export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed}:{
@@ -43,6 +46,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   startDriving:(linear:number,angular:number)=>void;stopDriving:()=>void;
   speed:DriveSpeed;changeSpeed:(speed:DriveSpeed)=>void;
 }) {
+  const robotName=useRobotName();
   const [library,setLibrary]=useState<LibraryEntry[]>([]);
   const [loaded,setLoaded]=useState(false);
   const [selected,setSelected]=useState<Revision|null>(null);
@@ -140,12 +144,12 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     setSelected(next);setRevisions(null);resetRoute();setError('');setStatus('');
   }
 
-  function beginEdit(base:Revision,creating:boolean) {
+  function beginEdit(base:Revision,creating:boolean,position?:Drawing) {
     setTesting(false);
     resetRoute();
-    setEditor({base,grid:base.grid,entries:base.annotations,step:1,creating});
+    setEditor({base,grid:base.grid,entries:base.annotations,step:position?4:1,creating});
     setUndo([]);setRedo([]);
-    setDrawing(null);
+    setDrawing(position??null);
     setStatus('');
   }
 
@@ -168,11 +172,14 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   function updateDrawing() {
     if(!drawing||!editor) return;
     const {kind,name,points,arrival,index}=drawing;
+    if(kind==='pose'&&editor.entries.some((entry,i)=>i!==index&&entry.name.toLowerCase()===name.trim().toLowerCase())){
+      setError('Dieser Name ist bereits vergeben.');return;
+    }
     const first=points[0],last=points.at(-1);
     const shape=kind==='room'?{vertices:points,arrival:arrival&&heading(arrival)}:
       kind==='keep-out'||kind==='carpet'?{vertices:points}:
       kind==='poi'?{center:first,radius:first&&last&&Math.hypot(last.x-first.x,last.y-first.y)}:
-      kind==='dock'?{approach:first&&heading(first)}:{pose:first&&heading(first)};
+      kind==='dock'?{approach:first&&heading(first)}:{pose:first&&{...first,heading:drawing.angle}};
     const result=annotation.safeParse({kind,name,...shape});
     if(!result.success) {
       setError(kind==='poi'?'Setze einen Mittelpunkt und einen Randpunkt im Abstand von 5 cm bis 5 m.':
@@ -210,7 +217,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     }
   }
 
-  function save() {
+  function save(editor:Editor) {
     if(!editor) return;
     void run(async()=>{
       const changes:[number,number][]=[];
@@ -269,7 +276,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
            {extending?<p className="map-instructions">{captureFloor?
              'Fahre langsam in die noch unbekannten Bereiche. Vorhandene Rasterzellen und Markierungen bleiben erhalten.':
              'Stelle den Roboter in einen bereits erfassten Bereich. Er bestimmt seine Position und Blickrichtung per LiDAR. Lass ihn stehen, bis die Live-Karte erscheint.'}</p>:<ul className="map-instructions">
-            <li>Stelle XPlorer auf eine ebene Fläche, öffne die Türen der Etage und starte die Aufnahme.</li>
+            <li>Stelle {robotName} auf eine ebene Fläche, öffne die Türen der Etage und starte die Aufnahme.</li>
             <li>Fahre langsam mit WASD, den Pfeiltasten oder den eingeblendeten Tasten durch alle erreichbaren Räume und Flure. Beim Loslassen hält der Roboter an.</li>
             <li>Beobachte das Kamerabild und die Live-Karte. Fahre in noch nicht erfasste Bereiche und kehre möglichst zum Startpunkt zurück, damit SLAM die Runde abgleichen kann.</li>
             <li>Halte an und prüfe die Abdeckung. Wähle dann „Aufnahme übernehmen“, um Räume, No-Go-Zonen und interessante Orte zu planen.</li>
@@ -284,7 +291,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               <h3>Live-Kamera</h3>
               {state.simulated?<p>In der Simulation gibt es kein Kamerabild.</p>:
                 cameraFailed?<div className="sensor-placeholder"><p>Kamera nicht verfügbar.</p><button onClick={()=>setCameraFailed(false)}>Kamera erneut verbinden</button></div>:
-                  visible&&connected&&<img className="video camera-panel" src="/api/camera" alt="Live-Kamerabild von XPlorer" onError={()=>setCameraFailed(true)}/>}
+                  visible&&connected&&<img className="video camera-panel" src="/api/camera" alt={`Live-Kamerabild von ${robotName}`} onError={()=>setCameraFailed(true)}/>}
               <DriveKeypad mapping simulated={state.simulated} speed={speed} changeSpeed={changeSpeed}
                 enabled={visible&&connected&&!busy&&mappingReady&&(state.simulated||Boolean(grid&&state.setupPose))}
                 status={!connected?'Verbindung unterbrochen':
@@ -399,10 +406,15 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               step===3?'Markiere wichtige Orte, etwa einen Schreibtisch oder den Eingang.':
               'Prüfe die Karte und speichere deine Änderungen. Sie erscheint links in der Kartenliste.'}</p>
             {step===2&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing('carpet',null));setError('');}}>+ Teppich hinzufügen</button>}
+            {step===4&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing('pose',null));setError('');}}>+ Position hinzufügen</button>}
             {stageKind&&<button className="map-outline" disabled={busy} onClick={()=>{setDrawing(editDrawing(stageKind,null));setError('');}}>+ {kinds[stageKind]} hinzufügen</button>}
           </div>}
           {drawing&&<div className="map-instructions map-drawing" style={{borderInlineStartColor:`var(${mapColors[drawing.kind]})`}}>
             <label>Name für {kinds[drawing.kind]}<input maxLength={80} value={drawing.name} onChange={event=>setDrawing({...drawing,name:event.target.value})} autoFocus/></label>
+            {drawing.kind==='pose'&&<label>Ausrichtung: {Math.round(drawing.angle*180/Math.PI)}°
+              <input type="range" min="-180" max="180" value={Math.round(drawing.angle*180/Math.PI)}
+                onChange={event=>setDrawing({...drawing,angle:Number(event.target.value)*Math.PI/180})}/>
+            </label>}
             <p role="status">{drawing.boundary?(drawing.arrival?'Navigationsziel gesetzt. Klicke an eine andere Stelle im Raum, um es zu verschieben.':
               'Wähle das Navigationsziel: Klicke im Raum auf die Stelle, an der der Roboter ankommen soll.'):
               isPolygon(drawing.kind)?`Klicke die Eckpunkte der Reihe nach an. Ab drei Punkten schließt sich die Fläche. (${drawing.points.length} gesetzt)`:
@@ -441,8 +453,20 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           <div className="map-legend" aria-label="Kartenlegende">
             <span style={{color:`var(${mapColors.carpet})`}}>● Teppich · manuell</span><CarpetKey count={areas.length}/>
             <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
-            <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>{testing&&<span className="map-route-key">━ Testroute</span>}
+            <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>
+            <span style={{color:`var(${mapColors.pose})`}}>● Gespeicherte Position</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>
+          {!editor&&!testing&&<div className="map-instructions">
+            <h3>Gespeicherte Positionen</h3>
+            <ul className="map-features">{entries.map((entry,index)=>entry.kind==='pose'&&
+              <li key={index}><strong>{entry.name}</strong><small>{Math.round(entry.pose.heading*180/Math.PI)}°</small>
+                <button disabled={busy} aria-label={`Position „${entry.name}“ bearbeiten`}
+                  onClick={()=>beginEdit(map,false,editDrawing('pose',index,entry))}>Bearbeiten</button>
+                <DeletePosition name={entry.name} disabled={busy||!connected}
+                  onDelete={()=>save({base:map,grid:map.grid,entries:entries.filter((_,i)=>i!==index),step:4,creating:false})}/>
+              </li>)}</ul>
+            <button disabled={busy} onClick={()=>beginEdit(map,false,editDrawing('pose',null))}>+ Position hinzufügen</button>
+          </div>}
           {editor&&step!==5&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind||step===2&&entry.kind==='carpet')&&
             <li key={index}><span style={{color:`var(${mapColors[entry.kind]})`}}>●</span><strong>{entry.name}</strong><small>{kinds[entry.kind]}</small>
               <button disabled={busy} onClick={()=>setDrawing(editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
@@ -457,7 +481,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               (step===1&&!entries.some(entry=>entry.kind==='room'))}
               onClick={()=>setEditor({...editor,step:step+1})}>{step===2&&!entries.some(entry=>entry.kind==='keep-out'||entry.kind==='carpet')||
                 step===3&&!entries.some(entry=>entry.kind==='poi')?'Überspringen':'Weiter'}</button>:
-              <button className="map-primary" disabled={Boolean(drawing)||busy} onClick={save}>Karte speichern</button>}
+              <button className="map-primary" disabled={Boolean(drawing)||busy} onClick={()=>save(editor)}>Karte speichern</button>}
           </footer>:!testing&&<details key={map.floor} className="map-details" onToggle={event=>{
             if(event.currentTarget.open) void run(async()=>setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor))));
           }}>

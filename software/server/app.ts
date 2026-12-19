@@ -383,9 +383,16 @@ export async function createApp(options:Options) {
     sessions.add(id);
     return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
+  let robotName=robot.store.setting<string>('robotName','XPlorer');
+  app.post('/api/robot-name',req=>{
+    const {name}=z.object({name:z.string().trim().min(1).max(32)}).parse(req.body);
+    robot.store.set('robotName',name);
+    robotName=name;
+    return {name};
+  });
   const dashboardState=()=>{
     const checks=mappingChecks();
-    return {...robot.state(),piTerminal:options.piTerminal===true,driveReady,
+    return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady,
       mappingChecks:checks,mappingReady:Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
       imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
       wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};

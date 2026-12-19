@@ -4,6 +4,8 @@ import type {Pose,Revision} from '../server/schema.ts';
 import {MapCanvas,type MapPoint} from './map-canvas.tsx';
 import {TripCard} from './trip-card.tsx';
 import './easy.css';
+import {useRobotName} from './robot-name.ts';
+import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 type Goal=MapPoint&{name?:string;saved?:boolean};
 
@@ -74,6 +76,7 @@ const icons={home:'M3 10 12 3l9 7v11h-7v-7h-4v7H3Z',desk:'M3 4h18v12H3zM12 16v4m
 function icon(key:keyof typeof icons){return <svg aria-hidden width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" strokeLinecap="round"><path d={icons[key]}/></svg>}
 function roomIcon(name:string){return icon(/büro|arbeit/i.test(name)?'desk':/küche|esszimmer/i.test(name)?'food':/wohn/i.test(name)?'sofa':/bad|toilette/i.test(name)?'water':/flur|kammer/i.test(name)?'door':'home')}
 export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;menu:ReactNode;headerTools:ReactNode;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
+  const robotName=useRobotName();
   const [map,setMap]=useState<Revision|null>(null);
   const [cameraMain,setCameraMain]=useState(false);
   const [expanded,setExpanded]=useState(false);
@@ -136,8 +139,9 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
     try{await api(path,body)}catch{setError('Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
   const status=!connected?'Offline':trip?trip.status==='paused'?'Pausiert':'Unterwegs':busy?'Beschäftigt':!revision?'Keine aktive Karte':!pose?'Position unbekannt':!ready?'Fahren nicht verfügbar':'Bereit';
+  const statusLabel=`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`;
   return <div className="easy"><div className="easy-shell">
-    <div className="easy-head">{menu}<div className="easy-title"><strong>XPlorer</strong><div><i style={{background:connected?'#21b284':'#aaa'}}/>{status} · {state?.floor?.replace(/_v\d+$/i,'')??'–'}</div></div>
+    <div className="easy-head">{menu}<div className="easy-title"><strong title={robotName}>{robotName}</strong><div title={statusLabel}><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div></div>
       {headerTools}</div>
     {error&&<div role="alert">{error}</div>}
     <div className="easy-stage">
@@ -186,9 +190,13 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
       <div className="easy-rooms">{rooms.map(room=><button key={room.name} disabled={!enabled} onClick={()=>chooseTarget({...room.arrival,name:room.name})}>{roomIcon(room.name)}{room.name}</button>)}</div>
       {map&&!rooms.length&&'Keine Räume hinterlegt.'}
       <h2>Gespeicherte Positionen</h2>
-      <div className="easy-rooms">{positions.map(position=><button key={position.name} disabled={!enabled} onClick={()=>{
-        chooseTarget({...position.pose,name:position.name,saved:true});
-      }}>{icon('drive')}{position.name}</button>)}</div>
+      <div className="easy-rooms">{map&&positions.map(position=><div className="easy-position" key={position.name}>
+        <button disabled={!enabled} onClick={()=>chooseTarget({...position.pose,name:position.name,saved:true})}>
+          {icon('drive')}{position.name}
+        </button>
+        <DeletePosition name={position.name} disabled={!connected||busy||pending||!!state?.lease||state?.mode==='setup'||map.id!==revision}
+          onDelete={()=>void send('map/edit',{id:map.id,annotations:map.annotations.filter(entry=>entry!==position)})}/>
+      </div>)}</div>
       {map&&!positions.length&&'Noch keine Positionen gespeichert.'}
   </div></div>
 }

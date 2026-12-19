@@ -3,7 +3,9 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {loadXPlorer} from './xplorer-model.ts';
 
+import {useRobotName} from './robot-name.ts';
 export default function RobotPreview(){
+  const robotName=useRobotName();
   const host=useRef<HTMLDivElement>(null);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
@@ -36,5 +38,5 @@ export default function RobotPreview(){
     }).catch(()=>{if(!disposed)setFailed(true);});
     return ()=>{disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);renderer.dispose();renderer.domElement.remove();};
   },[]);
-  return <div ref={host} className="robot-preview" role="img" aria-label="XPlorer · zum Drehen ziehen">{failed&&'3D nicht verfügbar'}</div>;
+  return <div ref={host} className="robot-preview" role="img" aria-label={`${robotName} · zum Drehen ziehen`}>{failed&&'3D nicht verfügbar'}</div>;
 }
