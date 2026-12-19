@@ -15,9 +15,12 @@ def controller_duties(left, right):
 
 
 class DriveBalance:
-    # Nominal drive command: average encoder ticks per second and initial PWM
-    # estimated from the loaded forward trials on the installed motors.
-    PROFILES = {108: (1260, (132, 90)), 144: (1700, (136, 94)), 180: (1950, (147, 111))}
+    # Command: target encoder ticks/s and launch PWM (left, right).
+    PROFILES = {
+        108: (1400, (138, 96)),
+        144: (1850, (146, 108)),
+        180: (2100, (CONTROLLER_LIMIT, CONTROLLER_LIMIT)),
+    }
 
     def __init__(self):
         self.command = None
@@ -103,7 +106,7 @@ class DriveBalance:
             self.duties = tuple(max(54, value - 12) if delta else value
                                 for value, delta in zip(last, distances))
             return
-        sync = max(-400., min(400., 3.2 * lead))
+        sync = max(-600., min(600., 4.0 * lead))
         duties = []
         for index, (distance, setpoint) in enumerate(zip(distances, (target - sync, target + sync))):
             measured = distance / elapsed
@@ -114,7 +117,7 @@ class DriveBalance:
             correction = max(-30., min(30., self.integral[index] + .10 * error * elapsed))
             # Trim the leading wheel directly, even when the trailing motor
             # is already at the ESP32 duty limit.
-            trim = min(24., max(0., (lead if index == 0 else -lead) * .09))
+            trim = min(40., max(0., (lead if index == 0 else -lead) * .14))
             duty = initial[index] + .025 * error + correction - trim
             bounded = max(54, min(CONTROLLER_LIMIT, duty))
             if (duty - bounded) * error <= 0:

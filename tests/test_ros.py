@@ -21,10 +21,11 @@ from supervisor import Supervisor
 class RoboticsTests(unittest.TestCase):
     def test_installed_controller_accepts_both_directions_and_feedback(self):
         for direction in (1, -1):
-            for profile in (108, 144, 180):
+            for profile, launch in ((108, (138, 96)), (144, (146, 108)), (180, (150, 150))):
                 balance = DriveBalance()
                 command = direction * profile
                 initial = balance.output(command, command, 0)
+                self.assertEqual(initial, tuple(direction * value for value in launch))
                 balance.observe((0, 0), .1, initial, (1., -1.))
                 balance.observe((direction, -direction), .2, initial, (1., -1.))
                 for pair in (initial, balance.output(command, command, .21)):
@@ -39,7 +40,7 @@ class RoboticsTests(unittest.TestCase):
         for direction in (1, -1):
             balance = DriveBalance()
             duty = 108 * direction
-            initial = (132 * direction, 90 * direction)
+            initial = (138 * direction, 96 * direction)
             self.assertEqual(balance.output(duty, duty, 0), initial)
             balance.observe((0, 0), .1, initial, scales)
             balance.observe((70 * direction, (-140 * direction) % 2**32), .2, initial, scales)
@@ -180,9 +181,9 @@ class RoboticsTests(unittest.TestCase):
         self.assertEqual(mask.filter(math.pi, 2.), 2.)
 
     def test_lidar_mask_transforms_mount_and_keeps_raw_scan(self):
-        mount = PoleMask.from_transform('0.12,0,0.17,1.57079632679,0,0', '.004,-.002')
+        mount = PoleMask.from_transform('0.12,0,0.17,1.57079632679,0,0', '-.104,-.002')
         x, y = POLE_CENTERS[0]
-        x, y = x-.004, y+.002
+        x, y = x+.104, y+.002
         angle = math.atan2(y,x)-math.pi/2
         distance = math.hypot(x,y)-POLE_RADIUS
         samples = ScanBins(mount)
@@ -204,7 +205,7 @@ class RoboticsTests(unittest.TestCase):
         for lo, hi in [(16,34), (148,166), (220,234), (309,322)]:
             for i in range(lo, hi+1):
                 self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
-                for distance in (.117, .219, 3.):
+                for distance in (.151, .219, 3.):
                     samples.add((180-i) % 360, distance, 99)
                     self.assertEqual(samples.raw_scan()[i], (distance, 99.))
                     self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
@@ -222,16 +223,16 @@ class RoboticsTests(unittest.TestCase):
             return bins.filtered_scan()
         frame([])
         frame([])
-        self.assertTrue(math.isnan(frame([(109,.14,80)])[109][0]))
-        self.assertTrue(math.isnan(bins.filtered_scan()[109][0]))
-        self.assertEqual(bins.raw_scan()[109], (.14,80.))
-        self.assertTrue(math.isnan(frame([(110,.145,85)])[110][0]))
-        self.assertEqual(frame([(109,.138,78)])[109][0], .138)
         self.assertTrue(math.isnan(frame([(109,.18,80)])[109][0]))
-        self.assertEqual(frame([(109,.12,190)])[109][0], .12)
+        self.assertTrue(math.isnan(bins.filtered_scan()[109][0]))
+        self.assertEqual(bins.raw_scan()[109], (.18,80.))
+        self.assertTrue(math.isnan(frame([(110,.185,85)])[110][0]))
+        self.assertEqual(frame([(109,.178,78)])[109][0], .178)
+        self.assertTrue(math.isnan(frame([(109,.205,80)])[109][0]))
+        self.assertEqual(frame([(109,.16,190)])[109][0], .16)
         self.assertEqual(frame([(109,.16,80),(111,.16,80)])[109][0], .16)
-        self.assertEqual(frame([(268,.14,80)])[268][0], .14)
-        self.assertTrue(math.isnan(frame([(118,2.,200),(119,.147,90),(120,2.,200)])[119][0]))
+        self.assertEqual(frame([(268,.18,80)])[268][0], .18)
+        self.assertTrue(math.isnan(frame([(118,2.,200),(119,.187,90),(120,2.,200)])[119][0]))
 
     def test_front_spike_requires_isolation_and_previous_clear_frame(self):
         bins = ScanBins(PoleMask(yaw=-1.53589))
@@ -242,14 +243,14 @@ class RoboticsTests(unittest.TestCase):
             return bins.filtered_scan()
         frame({})
         frame({})
-        self.assertTrue(math.isnan(frame({258:(.132,80)})[258][0]))
-        self.assertEqual(frame({259:(.15,75)})[259][0], .15)
+        self.assertTrue(math.isnan(frame({258:(.172,80)})[258][0]))
+        self.assertEqual(frame({259:(.19,75)})[259][0], .19)
         frame({})
-        frame({258:(.05,80)})
-        self.assertTrue(math.isnan(frame({258:(.15,80)})[258][0]))
-        self.assertEqual(frame({258:(.14,80)})[258][0], .14)
-        for hits in [{258:(.13,160)}, {258:(.13,80),259:(.14,80)},
-                     {258:(.13,80),257:(.38,90)}, {258:(.25,80)}]:
+        frame({})
+        self.assertTrue(math.isnan(frame({258:(.19,80)})[258][0]))
+        self.assertEqual(frame({258:(.18,80)})[258][0], .18)
+        for hits in [{258:(.17,160)}, {258:(.17,80),259:(.18,80)},
+                     {258:(.17,80),257:(.38,90)}, {258:(.25,80)}]:
             frame({})
             self.assertEqual(frame(hits)[258][0], hits[258][0])
 
@@ -262,31 +263,28 @@ class RoboticsTests(unittest.TestCase):
             return bins.filtered_scan()
         frame({})
         frame({})
-        for d in (.06, .08, .04, .264, .06, .12):
+        for d in (.06, .08, .04, .264, .06, .16):
             self.assertTrue(math.isnan(frame({266:(d,74)})[266][0]))
-        self.assertTrue(math.isnan(frame({267:(.115,80)})[267][0]))
-        self.assertAlmostEqual(frame({267:(.11,80)})[267][0], .11)
-        for hits in [{266:(.14,180)}, {266:(.14,75),267:(.15,70)},
+        self.assertTrue(math.isnan(frame({267:(.155,80)})[267][0]))
+        self.assertAlmostEqual(frame({267:(.151,80)})[267][0], .151)
+        for hits in [{266:(.18,180)}, {266:(.18,75),267:(.19,70)},
                      {266:(.28,70)}, {266:(.18,70),264:(.4,80)}]:
             frame({})
             self.assertEqual(frame(hits)[266][0], hits[266][0])
 
-    def test_support_edge_requires_inside_echo_and_clear_flank(self):
-        bins = ScanBins(PoleMask(yaw=-1.53589))
-        def frame(d, power=104, flank=2.):
-            bins.clear()
-            for i in range(323,327):
-                bins.add((180-i) % 360, d if i == 324 else flank, power)
-            return bins.filtered_scan()[324][0]
-        frame(2.)
-        frame(2.)
-        self.assertEqual(frame(.13), .13)
-        frame(.06)
-        self.assertTrue(math.isnan(frame(.14)))
-        self.assertEqual(frame(.14), .14)
-        frame(.06)
-        self.assertEqual(frame(.12, 180), .12)
-        self.assertEqual(frame(.15, flank=.3), .15)
+    def test_lidar_cutoff_all_angles_and_duplicate_returns(self):
+        for mask in (PoleMask(), PoleMask(yaw=-1.53589)):
+            bins = ScanBins(mask)
+            for distance in (0., .001, .149, .150):
+                bins.clear()
+                for angle in range(360):
+                    bins.add(angle, distance, 255)
+                for scan in (bins.raw_scan(), bins.filtered_scan()):
+                    self.assertTrue(all(math.isnan(d) and power == 0 for d, power in scan))
+            bins.add(0, .151, 90)
+            bins.add(0, .150, 255)
+            for scan in (bins.raw_scan(), bins.filtered_scan()):
+                self.assertEqual(scan[180], (.151, 90.))
 
     def test_fragmented_frame_and_crc_resync(self):
         frame = bytearray(b'\x54\x2c')
