@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XPlorer Sound-Studio</title>
+  <style>
+    body { font: 1rem system-ui; color-scheme: dark; background: #171d25; color: #eef4fa; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; }
+    section { background: #222c38; border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+    button, select { font: inherit; margin: .25rem; padding: .5rem; }
+    audio { display: block; width: 100%; margin: .5rem 0; }
+    a { color: #9bd9ff; margin-right: 1rem; }
+    #profile-bars { display: flex; gap: 3px; height: 7rem; }
+    .pitch-bar { position: relative; flex: 1; min-width: 0; background: #171d25; border-radius: 4px; overflow: hidden; }
+    .pitch-bar span { position: absolute; inset: auto 0 0; height: var(--height); background: #559bc1; pointer-events: none; }
+    .pitch-bar input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; writing-mode: vertical-lr; direction: rtl; opacity: 0; cursor: ns-resize; }
+    .pitch-bar:focus-within { outline: 2px solid #fff; }
+    .profile-time { display: flex; justify-content: space-between; font-size: .85rem; }
+  </style>
+</head>
+<body>
+  <h1>XPlorer Sound-Studio</h1>
+  <p>Wähle einen XPlorer-Sound und sprich oder summe ihn vor. Die Aufnahme gibt Rhythmus und Tonbewegung vor, der ausgewählte Sound die ungefähre Tonlage.</p>
+  <section>
+    <label>Sound <select id="cue"></select></label>
+    <label for="reference">Bisheriger Sound</label>
+    <audio id="reference" controls></audio>
+  </section>
+  <section>
+    <button id="record">Aufnehmen</button>
+    <button id="stop" disabled>Stoppen</button>
+    <p id="status" role="status">Die Aufnahme bleibt im Browser.</p>
+    <label for="original">Aufnahme</label>
+    <audio id="original" controls></audio>
+    <label for="preview">Synthetischer Sound</label>
+    <audio id="preview" controls></audio>
+    <p><label for="pitch">Tonhöhe</label>
+      <input id="pitch" type="range" min="-12" max="12" value="0" disabled>
+      <output id="pitch-value" for="pitch">0 Halbtöne</output>
+    </p>
+    <div id="profile" hidden>
+      <p><strong>Tonhöhenprofil</strong> · Balken hoch- oder runterziehen</p>
+      <div id="profile-bars" role="group" aria-label="Tonhöhe nach Zeitpunkt"></div>
+      <div class="profile-time"><span>0 s</span><span id="profile-end"></span></div>
+      <button id="profile-reset">Profil zurücksetzen</button>
+    </div>
+    <a id="download" hidden>WAV speichern</a>
+    <a id="recipe" hidden>Sound-Rezept speichern</a>
+    <button id="collect" disabled>In Sammlung übernehmen</button>
+  </section>
+  <section>
+    <h2>Sammlung</h2>
+    <p id="collection"></p>
+    <button id="export" disabled>Alle neuen Sound-Rezepte exportieren</button>
+    <button id="remove" disabled>Ausgewählten Sound entfernen</button>
+    <p id="collection-status" role="status"></p>
+  </section>
+  <script type="module" src="/software/studio/main.ts"></script>
+</body>
+</html>

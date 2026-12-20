@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
 import {audioRate,robotSound,wav} from './sounds.ts';
+import {robotSpeech} from './speech.ts';
 import {captureTrainedWake,captureWakeWord,voiceEnvironment,voiceModel,type TrainedWake,type VoiceLanguage} from './voice.ts';
 
 type Item={id:string;kind:'photo'|'audio';mimeType:'image/jpeg'|'audio/wav';createdAt:number;seconds?:number;simulated?:boolean};
@@ -86,6 +87,13 @@ export class Media {
     return {status:this.simulated?'simulated':'completed',mood};
   }
 
+  async speak(text:string,mood:Mood='attention',pitch=0,signal?:AbortSignal) {
+    signal?.throwIfAborted();
+    if(!this.simulated) await this.withAudio('playing',signal,abort=>this.speaker(robotSpeech(text,mood,pitch),abort));
+    this.broadcast('mood',mood);
+    return {status:this.simulated?'simulated':'completed',mood};
+  }
+
   private speaker(data:Buffer,signal:AbortSignal) {
     const device=process.env.XPLORER_SPEAKER??'default';
     return run('aplay',['-q','-D',device],signal,13_000,data);
@@ -110,6 +118,10 @@ export class Media {
 
   async command(tool:MediaTool,body:unknown,signal?:AbortSignal):Promise<unknown> {
     signal?.throwIfAborted();
+    if(tool==='speak') {
+      const {text,mood,pitch}=mediaSchemas.speak.parse(body);
+      return this.speak(text,mood,pitch,signal);
+    }
     const args=mediaSchemas[tool].parse(body) as {id?:string;seconds?:number;mood?:Mood};
     switch(tool) {
       case 'get-media-capabilities': return {camera:this.enabled,microphone:!this.simulated,speaker:!this.simulated,

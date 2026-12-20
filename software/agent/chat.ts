@@ -26,6 +26,7 @@ import stopRobot from './tools/stop-robot.ts';
 import transcribeAudio from './tools/transcribe-audio.ts';
 import getMediaCapabilities from './tools/get-media-capabilities.ts';
 import expressMood from './tools/express-mood.ts';
+import speak from './tools/speak.ts';
 import takePhoto from './tools/take-photo.ts';
 import analyzePhoto from './tools/analyze-photo.ts';
 import recordAudio from './tools/record-audio.ts';
@@ -44,7 +45,7 @@ export const robotIdentity='You are XPlorer, a small indoor companion controllin
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean,terminal=false) {
   const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
     replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob,getMap,createPoi,deletePoi];
-  const mediaTools=[getMediaCapabilities,expressMood,takePhoto,analyzePhoto,recordAudio,playAudio,
+  const mediaTools=[getMediaCapabilities,expressMood,speak,takePhoto,analyzePhoto,recordAudio,playAudio,
     listMedia,deleteMedia,transcribeAudio];
   return [...robotTools.map(make=>make(robot)),...mediaTools.map(make=>make(media,supportsVision)),skillTool(robot.store.directory,terminal)];
 }
@@ -138,8 +139,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
       notify(event.type,{
         id:event.toolCallId,name:event.toolName,
         status:event.type==='tool_execution_start'?'running':event.isError?'error':'completed',
-        playedReaction:event.type==='tool_execution_end'&&event.toolName==='express_mood'&&
-          !event.isError&&event.result?.details?.status==='completed',
+        playedReaction:event.type==='tool_execution_end'&&(event.toolName==='express_mood'||event.toolName==='speak')&&
+          !event.isError&&['completed','simulated'].includes(event.result?.details?.status),
         input:event.type==='tool_execution_start'?JSON.stringify(event.args)?.slice(0,8000):undefined,
         result:event.type==='tool_execution_end'?event.result?.content?.flatMap((chunk:{type:string;text?:string})=>
           chunk.type==='text'&&chunk.text?[chunk.text]:[]).join('\n').slice(0,8000):undefined

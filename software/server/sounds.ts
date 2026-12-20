@@ -1,48 +1,10 @@
 import type {SoundCue} from './media-schema.ts';
+import recipes from './sound-recipes.json' with {type:'json'};
 
-type Call={pitches:number[];ms:number;gap?:number;level?:number};
+export type Call={pitches:number[];ms:number;gap?:number;level?:number};
 
-const phrases:Record<SoundCue,Call[]>={
-  greeting:[
-    {pitches:[385,405,460,490,475],ms:520,level:.72,gap:105},
-    {pitches:[420,448,522,553,526],ms:650,level:.82}
-  ],
-  happy:[
-    {pitches:[395,410,453,529,595,585,557],ms:740,level:.87,gap:88},
-    {pitches:[478,520,574,612,581],ms:470,level:.74}
-  ],
-  playful:[
-    {pitches:[410,435,477,535,581,571,529],ms:560,level:.82,gap:118},
-    {pitches:[455,464,500,562,587,550],ms:510,level:.75}
-  ],
-  thinking:[
-    {pitches:[369,375,381,389,391,386],ms:570,level:.66,gap:150},
-    {pitches:[379,383,390,405,420,416],ms:590,level:.72}
-  ],
-  confused:[
-    {pitches:[348,350,358,375,406,452,517,584,638],ms:1350,level:.83}
-  ],
-  annoyed:[
-    {pitches:[388,413,432,441,440,458,464],ms:495,level:.79,gap:105},
-    {pitches:[402,427,445,469,482,482],ms:570,level:.85}
-  ],
-  angry:[
-    {pitches:[350,378,416,453,488,508,510],ms:510,level:.89,gap:80},
-    {pitches:[420,459,504,547,569,569,565],ms:620,level:.95}
-  ],
-  sad:[
-    {pitches:[540,534,518,495,462,427,394,366,345],ms:1490,level:.68}
-  ],
-  surprised:[
-    {pitches:[360,373,438,571,656,661,625,568],ms:1120,level:.86}
-  ],
-  success:[
-    {pitches:[390,409,444,480,522,560,583,583,575],ms:1280,level:.85}
-  ],
-  attention:[
-    {pitches:[440,465,517,553,525],ms:490,level:.87,gap:145},
-    {pitches:[448,473,526,560,532],ms:540,level:.85}
-  ],
+export const phrases:Record<SoundCue,Call[]>={
+  ...Object.fromEntries(recipes.sounds.map(({cue,phrase})=>[cue,phrase])) as Record<Exclude<SoundCue,'wake-acknowledged'>,Call[]>,
   'wake-acknowledged':[
     {pitches:[408,452,437],ms:145,level:.95,gap:29},
     {pitches:[510,585,573,536],ms:215,level:.88,gap:20}
@@ -52,33 +14,44 @@ const phrases:Record<SoundCue,Call[]>={
 export const audioRate=16000;
 
 export function wav(pcm:Buffer) {
-  const header=Buffer.alloc(44);
-  header.write('RIFF',0);
-  header.writeUInt32LE(pcm.length+36,4);
-  header.write('WAVEfmt ',8);
-  header.writeUInt32LE(16,16);
-  header.writeUInt16LE(1,20);
-  header.writeUInt16LE(1,22);
-  header.writeUInt32LE(audioRate,24);
-  header.writeUInt32LE(audioRate*2,28);
-  header.writeUInt16LE(2,32);
-  header.writeUInt16LE(16,34);
-  header.write('data',36);
-  header.writeUInt32LE(pcm.length,40);
-  return Buffer.concat([header,pcm]);
+  return Buffer.from(wavBytes(pcm));
+}
+
+export function wavBytes(pcm:Uint8Array) {
+  const bytes=new Uint8Array(44+pcm.length);
+  const header=new DataView(bytes.buffer);
+  bytes.set(new TextEncoder().encode('RIFF'),0);
+  bytes.set(new TextEncoder().encode('WAVEfmt '),8);
+  bytes.set(new TextEncoder().encode('data'),36);
+  header.setUint32(4,pcm.length+36,true);
+  header.setUint32(16,16,true);
+  header.setUint16(20,1,true);
+  header.setUint16(22,1,true);
+  header.setUint32(24,audioRate,true);
+  header.setUint32(28,audioRate*2,true);
+  header.setUint16(32,2,true);
+  header.setUint16(34,16,true);
+  header.setUint32(40,pcm.length,true);
+  bytes.set(pcm,44);
+  return bytes;
 }
 
 export function robotSound(cue:SoundCue) {
+  return wav(Buffer.from(robotPcm(cue)));
+}
+
+export function robotPcm(cue:SoundCue,phrase=phrases[cue],leadingMs=cue==='wake-acknowledged'?90:0,syllabic=false) {
   const wake=cue==='wake-acknowledged';
-  const attack=wake?.019:cue==='angry'?.026:.038;
-  const release=wake?.085:cue==='angry'?.055:.115;
+  const attack=syllabic?.016:wake||cue==='greeting'?.019:cue==='angry'?.026:.038;
+  const release=syllabic?.045:cue==='greeting'?.06:wake?.085:cue==='angry'?.055:.115;
   const body=wake?-.14:cue==='angry'?.12:cue==='annoyed'?.06:0;
   const samplesPerMs=audioRate/1000;
-  const leadingSamples=wake?90*samplesPerMs:0;
-  const calls=phrases[cue].map(({pitches,ms,gap=0,level=1})=>({
+  const leadingSamples=Math.round(leadingMs*samplesPerMs);
+  const calls=phrase.map(({pitches,ms,gap=0,level=1})=>({
     contour:pitches.map(Math.log2),level,length:Math.round(ms*samplesPerMs),silence:Math.round(gap*samplesPerMs)
   }));
-  const pcm=Buffer.alloc(2*calls.reduce((sum,call)=>sum+call.length+call.silence,leadingSamples));
+  const pcm=new Uint8Array(2*calls.reduce((sum,call)=>sum+call.length+call.silence,leadingSamples));
+  const samples=new DataView(pcm.buffer);
   let offset=leadingSamples*2;
   for(const {contour,level,length,silence} of calls) {
     let phase=0;
@@ -97,10 +70,10 @@ export function robotSound(cue:SoundCue) {
       const envelope=(.5-.5*Math.cos(Math.PI*edge))*(.82+.18*arc);
       const timbre=Math.sin(phase+(.16+body+.08*arc)*Math.sin(2*phase))
         +(.10+.04*arc)*Math.sin(2*phase)+.035*Math.sin(3*phase);
-      pcm.writeInt16LE(Math.round(6500*level*envelope*timbre),offset);
+      samples.setInt16(offset,Math.round(6500*level*envelope*timbre),true);
       offset+=2;
     }
     offset+=2*silence;
   }
-  return wav(pcm);
+  return pcm;
 }

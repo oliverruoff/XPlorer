@@ -265,12 +265,14 @@ export async function createApp(options:Options) {
       if(closing) {stopThinking();return;}
       const tools=new Map<string,VoiceTool>();
       let reacted=false;
+      let reply='';
       if(voiceId!==undefined) voiceLog.status(voiceId,'running');
       try {
         await chat(prompt,(type,data)=>{
           if(closing) return;
           if(type==='chat-done'||(type==='chat-delta'&&typeof data==='string'&&data.trim())) stopThinking();
           if(type==='chat-delta'||type==='chat-done') broadcast(type,data);
+          if(type==='chat-delta'&&typeof data==='string') reply=(reply+data).slice(0,400);
           if(type==='tool_execution_start'||type==='tool_execution_end') {
             const {id,name,status,input,result,playedReaction}=data as VoiceTool&{playedReaction?:boolean};
             const tool={id,name,status,input,result};
@@ -285,7 +287,8 @@ export async function createApp(options:Options) {
           if(type==='chat-delta'&&typeof data==='string') voiceLog.append(voiceId,data);
         });
         if(!reacted&&!closing) {
-          await media.sound('attention').catch(error=>app.log.warn({err:error},'Reply reaction could not play'));
+          const reaction=/[\p{L}\p{N}]/u.test(reply)?media.speak(reply):media.sound('attention');
+          await reaction.catch(error=>app.log.warn({err:error},'Reply reaction could not play'));
         }
         if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'completed');
       } catch(error) {

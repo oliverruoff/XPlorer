@@ -7,6 +7,11 @@ export type SoundCue=(typeof soundCues)[number];
 export const mediaSchemas={
   'get-media-capabilities':z.object({}),
   'express-mood':z.object({mood:z.enum(moods)}),
+  'speak':z.object({
+    text:z.string().trim().min(1).max(400).refine(text=>/[\p{L}\p{N}]/u.test(text)),
+    mood:z.enum(moods).optional(),
+    pitch:z.number().min(-8).max(8).optional()
+  }),
   'take-photo':z.object({}),
   'analyze-photo':z.object({id:z.uuid(),question:z.string().trim().min(1).max(500)}),
   'record-audio':z.object({seconds:z.number().int().min(1).max(10)}),
