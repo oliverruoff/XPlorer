@@ -229,6 +229,7 @@ body.dashboard-model .viewbar{padding:5px 8px}
 <div class="flow">3S2P → HW-375 P+ → Main switch → INA226 SHUNT IN → SHUNT OUT → 2 × DRV8871 VM and buck IN+.</div>
 <p>The VM splice feeds both drivers and buck IN+. A separate P− branch feeds the logic ground splice. SDA, SCL, 3.3 V and logic ground each use one connection from the ESP32 to their own splice. SDA and SCL branch to both sensors. The 3.3 V and logic ground splices also feed compatible encoders.</p>
 <p>P− is the common load ground. Power the Pi from the regulated buck converter through USB-C. Power the ESP32 through a Pi USB port and use the CH340 for serial communication. Leave ESP32 VIN disconnected. The Pi also powers the LD19 adapter, speaker and microphone over USB. Check the total Pi USB power budget. Connect the camera via CSI.</p>
+<p>The modeled LiDAR relay uses Raspberry Pi BCM GPIO17 (physical pin 11) as an active-high control. The model assumes a 5 V relay module with a 3.3 V-compatible input and places COM/NO in the +5 V lead between the USB adapter and the LD19. The USB adapter, the USB hub, and the LD19 ground and signal connections stay connected. Relay type, placement and the actual cut point have not been verified on the robot.</p>
 <p>Run each cable continuously through the tray opening to its destination. Battery leads P0–P3 go directly to the BMS pads B−, B1, B2 and B+. Each motor's M1/M2 leads go to its DRV8871, and its encoder leads go to the ESP32. Dock +/− go to ADM199 VIN and GND IN. The middle cell pair faces the opposite way to shorten the two series links. Red identifies positive terminals and black identifies negative terminals. The marked end of the leftmost pair in the chassis view is pack positive (P3). P0 is pack negative. P1 and P2 are the intermediate cell taps. Red identifies positive battery leads, cell taps and series links. Black identifies negative battery leads. Size wiring, protection and the shunt for actual startup and continuous current. Route encoder and I²C cables away from motor wiring.</p></div>
 <div class="doc-block"><h3>Charging path</h3>
 <p>The ADM199 sits at the rear slot. Charge through its USB-C port or supply 5 V through the pogo dock to VIN and GND IN. Leave the middle pogo contact open. Use one charging input at a time. Before connecting the dock, measure whether the USB-C supply energizes the pogo contacts.</p>
@@ -4586,7 +4587,30 @@ Et(Oi,0,0,27,19.35,2,"#38525f");
 
 Et(Oi,0,0,31,16,.6,"#3e4b55");
 
-mt(Oi,"LD19",-8,7,0,[0,0,-1],4);
+mt(Oi,"LD19 signals / GND",-8,7,0,[0,0,-1],4);
+mt(Oi,"LD19 +5 V",-5,7,0,[0,0,-1],4);
+mt(ha,"LD19 +5 V",-18,3,4,[-1,0,0],4);
+
+// Pin 1 starts at local x = -32; the even pins occupy the outer row.
+mt(Ot,"BCM GPIO17 · pin 11",-19.3,22.25,7.8,[0,0,1],4);
+mt(Ot,"GND · pin 9",-21.84,22.25,7.8,[0,0,1],4);
+mt(Ot,"5 V · pin 2",-32,24.79,7.8,[0,0,1],4);
+
+const lidarRelay=Yn("lidar-relay","LiDAR power relay · GPIO17",2,-22,35,99,36,22,18,
+  "Indicative 36 × 22 mm module","Proposed placement",
+  "Modeled as a 5 V relay module with a 3.3 V-compatible active-high input. GPIO17 high closes COM–NO and powers the LD19; NC is unused. Confirm the installed module and wiring on the robot.",Re.blue);
+et(lidarRelay,0,0,7.6,17,15,12,Re.black);
+for(const [names,x,side,color] of [
+  [["VCC","GND","IN"],-13,-1,Re.black],
+  [["COM","NO","NC"],13,1,Re.blue]
+]){
+  names.forEach((name,index)=>{
+    const y=(index-1)*4;
+    et(lidarRelay,x,y,5,8,3.8,7,color);
+    Et(lidarRelay,x,y,8.65,1.3,.3,Re.metal);
+    mt(lidarRelay,name,x+side*4,y,4,[side,0,0],4);
+  });
+}
 
 var rs=new Xt(new Ur(23,112,96),new Bn({color:"#00a7cf",opacity:.1,transparent:!0,side:_n,depthWrite:!1}));rs.position.z=27;rs.visible=!1;Oi.group.add(rs);// Verified route waypoints for the chassis harness in Fusion coordinates (mm).
 
@@ -4686,7 +4710,7 @@ const routeUpdates = {
 
   "Camera → Pi · CSI": [[-61,-80,128,2],[-42,-70,134,2],[-5,-64,132,2],[13,-56,116,2],[15,-53,107,2]],
 
-  "LD19 → Adapter": [[-8,8,142,2],[-7,12,125,2],[7,27,108,2]],
+  "LD19 → Adapter · Signals / GND": [[-8,8,142,2],[-7,12,125,2],[7,27,108,2]],
 
   "LiDAR-Adapter → Pi · USB": [[58,36,104,2],[66,20,109,2],[65,-30,112,2]],
 
@@ -4888,7 +4912,23 @@ for (const [radius,turns,startZ,rise] of [[10,16,104,34],[7.6,14,138,-30]]) {
 
 ch.push(ee(86,-69,109,2),ee(79,-68,131,2),ee(67,-65,132,2),ee(60,-55,124,2),ee(59,-31,109,2));
 
-at("Microphone → Pi","usb",Tl,"Fixed USB lead",Ot,"USB 3",ch,{radius:1.12,limit:2e3,note:"The coil shows the planned slack. Verify minimum bend radius and actual cable length."});at("Camera → Pi · CSI","ribbon",Fi,"CSI",Ot,"CSI",[ee(-49,-65,133,2),ee(-21,-37,127,2),ee(-6,-23,115,2)],{limit:150,ribbon:!0,note:"The route calls for a 150 mm CSI cable. The existing 100 mm cable leaves insufficient installation slack. Check the camera connector orientation."});at("LD19 → Adapter","charge",Oi,"LD19",ha,"LD19",[ee(-11,23,156,3),ee(-11,25,153,2),ee(-11,25,148,2),ee(-11,25,125,2),ee(-2,33,112,2)],{limit:100,radius:1.3,note:"The cable runs below the scan plane. Verify connector clearance and room for bends on the kit."});at("LiDAR-Adapter → Pi · USB","usb",ha,"USB",Ot,"USB 4",[ee(58,38,108,2),ee(62,6,113,2),ee(51,-.4,118,2)],{limit:130,radius:1.4});at("IMU GY-521 · AD0 → Logic ground splice","ground",Hs,"AD0",logicSplices[1].splice,"7",[ee(-4,-35.2,68),ee(-4,30,68),ee(22.2,30,61)],{radius:.5});
+at("Microphone → Pi","usb",Tl,"Fixed USB lead",Ot,"USB 3",ch,{radius:1.12,limit:2e3,note:"The coil shows the planned slack. Verify minimum bend radius and actual cable length."});at("Camera → Pi · CSI","ribbon",Fi,"CSI",Ot,"CSI",[ee(-49,-65,133,2),ee(-21,-37,127,2),ee(-6,-23,115,2)],{limit:150,ribbon:!0,note:"The route calls for a 150 mm CSI cable. The existing 100 mm cable leaves insufficient installation slack. Check the camera connector orientation."});
+at("LD19 → Adapter · Signals / GND","charge",Oi,"LD19 signals / GND",ha,"LD19",[],{
+  limit:100,radius:1.3,note:"The signal and ground conductors run below the scan plane. The +5 V conductor is routed separately through the relay."
+});
+at("Pi GPIO17 → LiDAR relay IN","signal",Ot,"BCM GPIO17 · pin 11",lidarRelay,"IN",
+  [ee(-9.3,-4,117,2),ee(-10,16,117,2),ee(-46,24,112,2),ee(-46,39,107,2)],{radius:.6,color:"#f3a322"});
+at("Pi GND → LiDAR relay GND","ground",Ot,"GND · pin 9",lidarRelay,"GND",
+  [ee(-11.84,-5,115,2),ee(-13,15,115,2),ee(-45,23,110,2),ee(-45,35,106,2)],{radius:.6});
+at("Pi 5 V → LiDAR relay VCC","power",Ot,"5 V · pin 2",lidarRelay,"VCC",
+  [ee(-22,-4,115,2),ee(-24,14,115,2),ee(-44,22,108,2),ee(-44,31,105,2)],{radius:.6});
+at("LiDAR adapter +5 V → Relay COM","power",ha,"LD19 +5 V",lidarRelay,"COM",
+  [ee(7,40,107,2),ee(2,40,109,2),ee(1,31,108,2)],{radius:.65});
+at("Relay NO → LD19 · Switched +5 V","power",lidarRelay,"NO",Oi,"LD19 +5 V",
+  [ee(1,35,111,2),ee(1,21,121,2),ee(-5,9,140,2)],{
+    radius:.65,note:"Normally open contact: the LD19 supply is interrupted when GPIO17 is low."
+  });
+at("LiDAR-Adapter → Pi · USB","usb",ha,"USB",Ot,"USB 4",[ee(58,38,108,2),ee(62,6,113,2),ee(51,-.4,118,2)],{limit:130,radius:1.4});at("IMU GY-521 · AD0 → Logic ground splice","ground",Hs,"AD0",logicSplices[1].splice,"7",[ee(-4,-35.2,68),ee(-4,30,68),ee(22.2,30,61)],{radius:.5});
 
 for(let i of di)i.mesh.geometry=ef(i,0);var hh=vt("#search"),Od=vt("#rows"),H_=vt("#status"),ra=vt("#details"),W_=new Set(["STEP v102","Manufacturer dimensions","Manufacturer specifications","Dimensioned image","Dimensioned image + measurement","Measurement"]);var tf={power:"Power +",ground:"Ground",logic:"Control",motor:"Motor",usb:"USB",ribbon:"CSI",charge:"Charging / LiDAR",tap:"Battery"},Gs=new Set(Object.keys(tf)),X_=i=>String(i).replace(/[&<>"']/g,e=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[e]),th=i=>new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(i),ln=i=>X_(i),Ws=new En;Ws.name="Highlighted cable and terminals";Ui.add(Ws);var Y_=new Bn({color:"#09bed2",transparent:!0,opacity:.29,depthTest:!1,depthWrite:!1,toneMapped:!1}),Z_=new Bn({color:"#e4fbff",depthTest:!1,depthWrite:!1,toneMapped:!1}),K_=new Ki(2.4,16,12);const relatedCableMaterial=new Bn({color:"#a682ff",side:_n,depthTest:false,depthWrite:false,toneMapped:false});
 const reducedCableMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
