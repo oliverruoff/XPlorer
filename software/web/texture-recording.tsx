@@ -14,6 +14,7 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
   const frames=useMapTextures(target);
   const [recording,setRecording]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [waiting,setWaiting]=useState(false);
+  const [automatic,setAutomatic]=useState(false);
   const pending=useRef(false);
   const shutter=useRef<HTMLButtonElement>(null);
   useEffect(()=>{
@@ -22,12 +23,12 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
     return ()=>onRecordingChange?.(false);
   },[recording,enabled,canCapture,onRecordingChange]);
 
-  async function capture(replace?:string){
+  async function capture(replace?:string,previousSlot?:string){
     if(pending.current)return null;
     pending.current=true;
     try {
       const {frame,grid,waitingForPose}=await api<{frame:MapTexture|null;grid?:Grid;waitingForPose?:boolean}>(
-        'map/camera-sample',{revision,floor,replace,recording});
+        'map/camera-sample',{revision,floor,replace,previousSlot,recording:recording||automatic});
       setWaiting(Boolean(waitingForPose));
       if(grid)onGrid?.(grid);
       if(frame)refreshMapTextures(target);
@@ -47,6 +48,26 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
     return ()=>window.removeEventListener('keydown',keydown);
   },[enabled,canCapture]);
 
+  const latestCapture=useRef(capture);
+  useEffect(()=>{latestCapture.current=capture;});
+  useEffect(()=>{
+    if(!enabled||!canCapture){setAutomatic(false);return;}
+    if(!automatic)return;
+    let active=true,previousSlot:string|undefined,timer:ReturnType<typeof setTimeout>;
+    async function tick(){
+      try {
+        const frame=await latestCapture.current(undefined,previousSlot);
+        if(frame)previousSlot=frame.slot;
+      } catch(error){
+        if(active){setError((error as Error).message);setAutomatic(false);}
+        return;
+      }
+      if(active)timer=setTimeout(tick,1800);
+    }
+    void tick();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[automatic,enabled,canCapture,target,revision,floor]);
+
   async function edit(action:()=>Promise<unknown>){
     setBusy(true);setError('');
     try {await action();}
@@ -60,9 +81,11 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
         setError('');setWaiting(false);setRecording(value=>!value);
       }}>{recording?'Fahransicht schließen':'Fahransicht öffnen'}</button>
       <button ref={shutter} aria-keyshortcuts="T" disabled={!enabled||!canCapture||busy} onClick={()=>void edit(()=>capture())}>Textur aufnehmen (T)</button>
-      <small role="status">{frames.length} Kamerapositionen{waiting?' · Keine Position erkannt. Bitte erneut auslösen.':''}</small>
+      <label><input type="checkbox" checked={automatic} disabled={!enabled||!canCapture||busy}
+        onChange={event=>{setError('');setWaiting(false);setAutomatic(event.target.checked);}}/> Automatische Texturaufnahme</label>
+      <small role="status">{frames.length} Kamerapositionen{waiting?(automatic?' · Warte auf Roboterposition':' · Keine Position erkannt. Bitte erneut auslösen.'):''}</small>
     </div>
-    <small>{canCapture?'Fahre zur gewünschten Stelle und drücke T, um die Textur vor dem Roboter aufzunehmen.':'Für neue Aufnahmen muss diese Karte aktiv sein.'}
+    <small>{automatic?'Automatische Aufnahme läuft. Fahre langsam durch den Raum.':canCapture?'Fahre zur gewünschten Stelle und drücke T, um die Textur vor dem Roboter aufzunehmen.':'Für neue Aufnahmen muss diese Karte aktiv sein.'}
       {floor?' Die Bilder werden mit „Aufnahme übernehmen“ gespeichert.':''}</small>
     {error&&<p role="alert">{error}</p>}
     {recording&&children}
@@ -72,8 +95,8 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
         <a href={textureImage(target,frame.id)} target="_blank" rel="noreferrer">
           Aufnahme {new Date(frame.receivedAt).toLocaleTimeString('de-DE')} ({frame.pose.x.toFixed(1)}, {frame.pose.y.toFixed(1)} m)
         </a>{' '}
-        {!floor&&<button disabled={!enabled||!canCapture||recording||busy} onClick={()=>void edit(()=>capture(frame.id))}>Neu aufnehmen</button>}{' '}
-        <button disabled={!enabled||recording||busy} onClick={()=>void edit(async()=>{
+        {!floor&&<button disabled={!enabled||!canCapture||recording||automatic||busy} onClick={()=>void edit(()=>capture(frame.id))}>Neu aufnehmen</button>}{' '}
+        <button disabled={!enabled||recording||automatic||busy} onClick={()=>void edit(async()=>{
           await api('map/textures/remove',{revision:target,id:frame.id});refreshMapTextures(target);
         })}>Entfernen</button>
       </li>)}</ul>
