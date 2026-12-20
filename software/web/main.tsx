@@ -34,7 +34,7 @@ import {TrainedWakeSettings} from './trained-wake.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean;teachingMovement?:boolean;movementVersion?:number};
 const energyLabels={active:'Aktiv',lidar:'LiDAR aus',standby:'Standby',deep:'Tiefstandby'};
 
 type VoiceSettings=VoiceStatus;
@@ -344,8 +344,8 @@ function App() {
     ['standby',energy.settings.enabled&&energy.settings.autoStandby],
     ['deep',energy.settings.enabled&&energy.settings.autoDeep]
   ] as const).filter(([mode,enabled])=>enabled||mode===selectedEnergy);
-  const changeEnergy=(mode:EnergySelection)=>run(async()=>{
-    setState(await api<State>('energy',{mode}));
+  const changeEnergy=(mode:EnergySelection,wakeLidar=true)=>run(async()=>{
+    setState(await api<State>('energy',{mode,wakeLidar}));
   });
   useEffect(()=>{if(sleeping)setCameraReady(false);},[sleeping]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
@@ -383,9 +383,24 @@ function App() {
   }
   function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
+    const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
     const output=notice.error?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'Hi :)';
+    const phase=connected?voice?.phase:undefined;
+    const hearing=phase==='wake'||phase==='capturing'||phase==='transcribing';
+    const listeningText=phase==='wake'
+      ?voice?.lastEvent?.word?`„${voice.lastEvent.word}“ erkannt`:'Wakeword erkannt'
+      :phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
+    const input=hearing?listeningText:user&&'text' in user?user.text:'';
     return <div className="easy-chat">
-      <EasyReply key={output} text={output}/>
+      <div className="easy-conversation" aria-label="Letzter Dialog">
+        <div className="easy-user-line">
+          {input&&<div className="easy-bubble user" data-listening={hearing}>
+            {hearing&&<span className="easy-listening-dot" aria-hidden="true"/>}
+            <EasyReply key={input} label={hearing?'Spracherkennung':'Du'} text={input}/>
+          </div>}
+        </div>
+        <div className="easy-bubble robot"><EasyReply key={output} label={robotName} text={output}/></div>
+      </div>
       <form onSubmit={event=>{event.preventDefault();sendChat()}}>
         <input aria-label={`Nachricht an ${robotName}`} placeholder={`Frag ${robotName} …`} value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
         <button aria-label="Senden" disabled={!connected||!prompt.trim()||chatThinking}>↑</button>
@@ -443,7 +458,7 @@ function App() {
           </div>
         </>}
   </>;
-  const ready=state?.simulated?state.mode==='autonomous':canDrive;
+  const ready=state?.simulated?state.mode==='autonomous':canDrive&&(state?.lidar?.ready??true);
   const job=state?.job;
   const navigating=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action);
   const status=!connected?'Offline':job?.status==='paused'&&navigating?'Pausiert':
@@ -453,7 +468,7 @@ function App() {
     ?energy?.mode==='deep'?'Mikrofon pausiert':voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)
     :null;
   const statusLabel=view==='Cockpit'
-    ?sleeping?energyLabels[energy.mode]:`${lidarIdle?'LiDAR in Standby':status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`
+    ?`${state?.lastRoom??'Raum unbekannt'} · ${sleeping?energyLabels[energy.mode]:lidarIdle?'LiDAR in Standby':status}`
     :`${state?.simulated?'Simulator':'Hardware'} · ${connected?'Connected':'Reconnecting'}${listening?` · ${listening}`:''}`;
   return <RobotName.Provider value={robotName}>
     <div className="dashboard" data-view={view}>
@@ -467,7 +482,7 @@ function App() {
     </header>
     {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
-       wakeLidar={()=>void changeEnergy('active')} theme={resolvedTheme} ready={ready}
+        wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready}
       controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></main>:
     <main className={view==='Overview'?'overview-main':undefined}>
       {notice.text&&<div role={notice.error?'alert':'status'} className={view==='Overview'?`toast${notice.error?' toast-error':''}`:'inline-notice'}>

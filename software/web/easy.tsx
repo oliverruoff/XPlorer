@@ -11,7 +11,7 @@ import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 type Goal=MapPoint&{name?:string;saved?:boolean};
 
-export function EasyReply({text}:{text:string}){
+export function EasyReply({text,label}:{text:string;label:string}){
   const viewport=useRef<HTMLDivElement>(null);
   const content=useRef<HTMLSpanElement>(null);
   const [duration,setDuration]=useState(0);
@@ -19,12 +19,12 @@ export function EasyReply({text}:{text:string}){
     const box=viewport.current!,line=content.current!;
     const resize=new ResizeObserver(()=>{
       const width=line.getBoundingClientRect().width;
-      setDuration(width>box.clientWidth?(width+48)/95:0);
+      setDuration(width>box.getBoundingClientRect().width+1?Math.max(4,(width+48)/55):0);
     });
     resize.observe(box);resize.observe(line);
     return ()=>resize.disconnect();
   },[]);
-  return <div className="easy-reply" role="status" tabIndex={0} title={text} ref={viewport}>
+  return <div className="easy-reply" role="status" aria-label={label} tabIndex={0} title={text} ref={viewport}>
     <div key={text} className={duration?'easy-ticker':''} style={{animationDuration:`${duration}s`}}>
       <span ref={content}>{text}</span>
       {!!duration&&<span aria-hidden="true">{text}</span>}
@@ -84,13 +84,19 @@ type WakeState=ReturnType<Robot['state']>&{
   lidar?:{enabled:boolean;error?:string};
 };
 
-export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeLidar,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;lidarIdle:boolean;wakeLidar:()=>void;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
+export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeDrive,theme,ready,controls,canDrive}:{chat:ReactNode;state:(ReturnType<Robot['state']>&{teachingMovement?:boolean;movementVersion?:number})|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;lidarIdle:boolean;wakeDrive:()=>void;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
   const [map,setMap]=useState<Revision|null>(null);
   const [stageView,setStageView]=useState<StageView>('map');
   const [expanded,setExpanded]=useState(false);
   const [error,setError]=useState('');
   const [pending,setPending]=useState(false);
   const [camera,setCamera]=useState('');
+  const [movementName,setMovementName]=useState('');
+  const [replaceMovement,setReplaceMovement]=useState(false);
+  const [movementFeedback,setMovementFeedback]=useState('');
+  const [movementPending,setMovementPending]=useState(false);
+  const [movements,setMovements]=useState<{name:string;source:string}[]>([]);
+  const [editingMovement,setEditingMovement]=useState<{name:string;newName:string}|null>(null);
   const saveDialog=useRef<HTMLDialogElement>(null);
   const targetDialog=useRef<HTMLDialogElement>(null);
   const [name,setName]=useState('');
@@ -136,6 +142,37 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const available=connected&&!!map&&map.id===revision&&!busy&&!pending&&!waking&&!state?.lease&&state?.mode!=='setup';
   const canSave=!!pose&&available;
   const enabled=available&&(needsWake?state?.mode==='remote':!!pose&&ready);
+  const teaching=state?.teachingMovement===true;
+  const hardware=state?.simulated===false;
+  useEffect(()=>{
+    if(!expanded||!connected||!hardware)return;
+    let active=true;
+    api<typeof movements>('command/list-movements',{}).then(items=>{if(active)setMovements(items);},
+      (error:Error)=>{if(active)setMovementFeedback(error.message);});
+    return ()=>{active=false;};
+  },[api,expanded,connected,hardware,state?.movementVersion]);
+  async function movementCommand(tool:string,body:unknown){
+    setMovementPending(true);
+    setMovementFeedback('');
+    try{
+      await api('command/'+tool,body);
+      setEditingMovement(null);
+    }catch(error){setMovementFeedback((error as Error).message);}
+    finally{setMovementPending(false);}
+  }
+  async function teach(action:'start'|'save'|'cancel'){
+    setMovementPending(true);
+    setMovementFeedback('');
+    try{
+      await api('command/teach-movement',{action,...(action==='save'?{name:movementName.trim(),replace:replaceMovement}:{})});
+      if(action==='save'){
+        setMovementFeedback(`„${movementName.trim()}“ gespeichert.`);
+        setMovementName('');
+      }
+      if(action!=='start')setReplaceMovement(false);
+    }catch(error){setMovementFeedback((error as Error).message);}
+    finally{setMovementPending(false);}
+  }
   function chooseTarget(point:Goal){
     setGoal(point);setPreview(null);setPreviewError('');
     targetDialog.current?.showModal();
@@ -251,9 +288,43 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
       {chat}
       <h2><button className="easy-toggle" aria-expanded={expanded} aria-controls="easy-controls" onClick={()=>setExpanded(!expanded)}>Steuerung</button></h2>
       <div id="easy-controls" hidden={!expanded}>
-         {canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:lidarIdle?
-           <button type="button" disabled={!connected} onClick={wakeLidar}>LiDAR einschalten</button>:
-           <p>Manuelle Steuerung benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>}
+          {canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:sleeping?
+            <button type="button" disabled={!connected} onClick={wakeDrive}>Fernsteuerung aktivieren</button>:
+              <p>Manuelle Steuerung benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>}
+          {hardware&&<div className="easy-teaching">
+            {teaching?<form onSubmit={event=>{event.preventDefault();void teach('save');}}>
+              <p role="status">Aufnahme läuft · Bewegung vorfahren (bis 5 Sekunden), dann die Fahrtasten loslassen und speichern.</p>
+              <input aria-label="Name der Bewegung" placeholder="z. B. Nicken" value={movementName} maxLength={80}
+                onChange={event=>setMovementName(event.target.value)} />
+              <label><input type="checkbox" checked={replaceMovement}
+                onChange={event=>setReplaceMovement(event.target.checked)}/> Vorhandene ersetzen</label>
+              <button disabled={movementPending||!movementName.trim()||!connected}>Speichern</button>
+              <button type="button" disabled={movementPending||!connected} onClick={()=>void teach('cancel')}>Abbrechen</button>
+            </form>:<button type="button" disabled={movementPending||!canDrive||camera!=='live'}
+              onClick={()=>void teach('start')}>Bewegung aufnehmen</button>}
+            <h3>Bewegungen</h3>
+            <ul className="easy-movements">{movements.map(({name,source})=><li key={name}>
+              {editingMovement?.name===name?<form onSubmit={event=>{
+                event.preventDefault();
+                void movementCommand('edit-movement',{action:'rename',name,newName:editingMovement.newName.trim()});
+              }}>
+                <input aria-label="Neuer Name" value={editingMovement.newName} maxLength={80}
+                  onChange={event=>setEditingMovement({...editingMovement,newName:event.target.value})}/>
+                <button disabled={movementPending||!connected||!editingMovement.newName.trim()}>Speichern</button>
+                <button type="button" onClick={()=>setEditingMovement(null)}>Abbrechen</button>
+              </form>:<>
+                <span>{name} <small>{source==='builtin'?'Standard':'Aufnahme'}</small></span>
+                <button type="button" disabled={movementPending||teaching||!connected}
+                  onClick={()=>void movementCommand('replay-movement',{name})} aria-label={`${name} abspielen`}>Abspielen</button>
+                <button type="button" disabled={movementPending||teaching||!connected}
+                  onClick={()=>setEditingMovement({name,newName:name})} aria-label={`${name} umbenennen`}>Umbenennen</button>
+                <button type="button" disabled={movementPending||teaching||!connected}
+                  onClick={()=>{if(window.confirm(`„${name}“ löschen?`))void movementCommand('edit-movement',{action:'delete',name});}}
+                  aria-label={`${name} löschen`}>Löschen</button>
+              </>}
+            </li>)}</ul>
+            {movementFeedback&&<p role="status">{movementFeedback}</p>}
+          </div>}
       </div>
       <h2>Raumnavigation</h2>
       <div className="easy-rooms">{rooms.map(room=><button key={room.name} disabled={!enabled} onClick={()=>chooseTarget({...room.arrival,name:room.name})}>{roomIcon(room.name)}{room.name}</button>)}</div>

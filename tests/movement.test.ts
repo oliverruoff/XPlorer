@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {MovementCapture,MovementReplay} from '../software/server/movement.ts';
+import {Robot} from '../software/server/robot.ts';
+import {Store} from '../software/server/store.ts';
+import type {WheelSample} from '../software/server/hardware.ts';
+
+test('capture keeps timed changes and pauses; replay stops on an obstacle',()=>{
+  const capture=new MovementCapture();
+  capture.observe(108,108,100);
+  capture.observe(108,108,140);
+  capture.observe(0,0,200);
+  capture.observe(-108,-108,320);
+  capture.observe(0,0,440);
+  const saved=capture.finish()!;
+  assert.deepEqual(saved.steps,[{left:108,right:108,ms:100},{left:0,right:0,ms:120},{left:-108,right:-108,ms:120}]);
+  const wheels:WheelSample={left:0,right:0,observedAt:100,motorDuty:[0,0],
+    pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'test'}};
+  const imu={ax:0,ay:0,az:9.8,yawRate:0,observedAt:100};
+  const scan={yaw:0,ranges:Array<number|null>(360).fill(2),observedAt:100};
+  const replay=new MovementReplay(saved.steps,wheels);
+  assert.deepEqual(replay.update(wheels,imu,null,100).duty,[108,108]);
+  assert.deepEqual(replay.update(wheels,imu,scan,205).duty,[0,0]);
+  scan.ranges[0]=.15;
+  assert.throws(()=>replay.update(wheels,imu,scan,330),/Hindernis/);
+});
+
+test('default gestures can be replaced, renamed and deleted; last room survives localization loss and restart',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'xplorer-movement-'));
+  const store=new Store(directory);
+  try{
+    assert.deepEqual(store.hardwareMovements().map(item=>item.name),['Nicken','Kopfschütteln','Nach links schauen','Nach rechts schauen']);
+    const steps=[{left:108,right:108,ms:200}];
+    store.teachMovement('nicken',steps);
+    assert.equal(store.hardwareMovements()[0].source,'recorded');
+    store.editHardwareMovement('Nicken','Wippen');
+    assert.deepEqual(store.taughtMovement('wippen'),steps);
+    assert.equal(store.builtinMovements().nod,'Wippen');
+    store.editHardwareMovement('Wippen',null);
+    assert.equal(store.builtinMovements().nod,null);
+    assert.equal(store.taughtMovement('Wippen'),undefined);
+
+    store.createFloor('Erdgeschoss');
+    const pose={x:.5,y:.5,heading:0};
+    const room={kind:'room' as const,name:'Flur',vertices:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}],arrival:pose};
+    const map=store.saveDraft('Erdgeschoss',{width:10,height:10,resolution:.1,origin:{x:0,y:0},cells:Array(100).fill(0)},[room]);
+    store.activate(map.floor,map.id);
+    store.set('selectedFloor',map.floor);
+    const robot=new Robot(store,true);
+    robot.pose=pose;
+    assert.equal(robot.state().lastRoom,'Flur');
+    robot.pose=null;
+    assert.equal(robot.state().room,null);
+    assert.equal(new Robot(store,true).state().lastRoom,'Flur');
+  }finally{store.db.close();rmSync(directory,{recursive:true,force:true});}
+});

@@ -13,7 +13,7 @@ from sensor_msgs.msg import Imu, LaserScan, JointState
 from std_msgs.msg import Float32MultiArray
 
 from ld19 import Decoder
-from lidar_mask import IGNORE_THROUGH, PoleMask, SCAN_BINS, ScanBins
+from lidar_mask import MIN_RANGE, PoleMask, SCAN_BINS, ScanBins
 from local_api import serve
 from odometry import WheelOdometry
 from drive_balance import DriveBalance, MAX_DUTY, controller_duties
@@ -182,7 +182,7 @@ class Bridge(Node):
                 scan.angle_increment = math.tau / SCAN_BINS
                 scan.angle_max = scan.angle_min + (SCAN_BINS - 1) * scan.angle_increment
                 scan.scan_time = now - self.scan_started
-                scan.range_min, scan.range_max = IGNORE_THROUGH + .001, 12.
+                scan.range_min, scan.range_max = MIN_RANGE, 12.
                 scan.ranges, scan.intensities = map(list, zip(*self.samples.raw_scan()))
                 self.raw_scan.publish(scan)
                 filtered_ranges, filtered_intensities = map(list, zip(*self.samples.filtered_scan()))

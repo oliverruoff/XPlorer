@@ -26,10 +26,16 @@ const wheelSample=z.object({
 });
 export type WheelSample=z.infer<typeof wheelSample>;
 
-// Check on both the navigation read and the independent motor refresh timer.
-export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now=Date.now()){
+export function odometryFault(wheels:WheelSample|null,now=Date.now()){
   if(!wheels?.pose||wheels.observedAt>now||now-wheels.observedAt>250)return 'No fresh wheel odometry';
   if(!wheels.pose.calibrated)return 'Wheel odometry is not calibrated';
+  return null;
+}
+
+// Check on both the navigation read and the independent motor refresh timer.
+export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now=Date.now()){
+  const fault=odometryFault(wheels,now);
+  if(fault)return fault;
   if(!scan||scan.observedAt>now||now-scan.observedAt>300)return 'No fresh LiDAR measurement';
   if(scan.yaw===null)return 'LiDAR-Ausrichtung fehlt';
   return null;

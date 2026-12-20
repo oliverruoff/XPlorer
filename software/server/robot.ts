@@ -30,6 +30,7 @@ export class Robot extends EventEmitter {
   private mapUpdates=0;
   private currentPose:Pose|null=null;
   private lastKnownPose:{revision:string;pose:Pose}|null=null;
+  private lastRoom:string|null=null;
   get pose(){return this.currentPose;}
   set pose(pose:Pose|null){
     this.currentPose=pose;
@@ -304,6 +305,7 @@ export class Robot extends EventEmitter {
     this.floor=store.setting('selectedFloor',null);
     this.localizationFloor=this.floor;
     this.revision=store.floors().find(row=>row.name===this.floor)?.active??null;
+    this.lastRoom=store.setting('lastRoom',null);
   }
 
   state() {
@@ -315,10 +317,15 @@ export class Robot extends EventEmitter {
       : null;
     const map=this.simulated&&this.revision&&this.pose?this.store.revision(this.revision):this.locationMap;
     const rooms=map?.annotations.filter(entry=>entry.kind==='room'&&this.pose&&inside(this.pose,entry.vertices))??[];
+    const room=rooms.length===1?rooms[0].name:null;
+    if(room&&room!==this.lastRoom){
+      this.lastRoom=room;
+      this.store.set('lastRoom',room);
+    }
     let setupPose=this.setupSimulation?.pose??this.setupSlam?.pose??null;
     const alignment=this.setupAlignment();
     if(setupPose&&alignment) setupPose={...alignment.toMap(setupPose.x,setupPose.y),heading:wrap(setupPose.heading+alignment.angle)};
-    return {setupPose,setupBase:this.setupExtension?.base.id??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,lastKnownPose:this.lastKnownPose,
+    return {setupPose,setupBase:this.setupExtension?.base.id??null,room,lastRoom:this.lastRoom,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,lastKnownPose:this.lastKnownPose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
@@ -663,16 +670,35 @@ export class Robot extends EventEmitter {
     return {status:approve?'deleted':'dismissed'};
   }
 
-  command(tool:ToolName,body:unknown):unknown {
+  gesture?: (args:ReturnType<typeof schemas.gesture.parse>,signal?:AbortSignal)=>Promise<unknown>;
+  teachMovement?: (args:ReturnType<typeof schemas['teach-movement']['parse']>)=>unknown;
+  rememberHardwareMovement?: (name:string,replace:boolean)=>unknown;
+  replayHardwareMovement?: (name:string,signal?:AbortSignal)=>Promise<unknown>;
+  listHardwareMovements?: ()=>unknown;
+  editHardwareMovement?: (args:ReturnType<typeof schemas['edit-movement']['parse']>)=>unknown;
+
+  command(tool:ToolName,body:unknown,signal?:AbortSignal):unknown {
     const args=schemas[tool].parse(body) as Record<string,unknown>;
     const label=String(args.name??'');
     const current=this.revision?this.store.revision(this.revision):null;
     if((tool==='remember-position'||tool==='navigate-to')&&args.revision&&args.revision!==current?.id)
       throw new Error('Die angezeigte Karte ist nicht mehr aktiv.');
     switch(tool) {
+      case 'teach-movement':
+        if(!this.teachMovement)throw Error('Bewegungsaufnahme benötigt den echten Roboter.');
+        return this.teachMovement(schemas['teach-movement'].parse(body));
+      case 'edit-movement':
+        if(!this.editHardwareMovement)throw Error('Bewegungsverwaltung benötigt den echten Roboter.');
+        return this.editHardwareMovement(schemas['edit-movement'].parse(body));
+      case 'replay-movement':
+        if(this.replayHardwareMovement)return this.replayHardwareMovement(label,signal);
+        break;
+      case 'gesture':
+        if(!this.gesture)throw Error('Bewegungsgesten nicht verfügbar.');
+        return this.gesture(schemas.gesture.parse(body),signal);
       case 'stop-robot': this.stop('Stop tool requested'); return {status:'completed'};
       case 'get-job': return this.jobs.get(String(args.id))??{status:'unavailable'};
-      case 'list-movements': return this.store.movements();
+      case 'list-movements': return this.listHardwareMovements?.()??this.store.movements();
       case 'list-places': {
         const floors=this.store.floors().filter(floor=>!args.floor||floor.name.toLowerCase()===String(args.floor).toLowerCase());
         return floors.map(floor=>({
@@ -745,6 +771,7 @@ export class Robot extends EventEmitter {
         if(!this.pose||!current) return {status:'localization required'};
         return this.store.annotate(current.id,[...current.annotations.filter(a=>a.name!==label),{kind:'pose',name:label,pose:this.pose}]);
       case 'remember-movement':
+        if(this.rememberHardwareMovement)return this.rememberHardwareMovement(label,args.replace===true);
         if(!this.moves.length) return {status:'blocked',detail:'No manual movement recorded'};
         this.store.saveMovement(label,this.moves.slice());
         return {status:'completed',segments:this.moves.length};

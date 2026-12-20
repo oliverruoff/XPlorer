@@ -11,7 +11,7 @@ import {Skills} from './skills.ts';
 import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TrainedWake,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
-import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
+import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,odometryFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
@@ -19,13 +19,15 @@ import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
-import {authorizeHub,hubConnected,lidarConnected,switchRelay,waitForHub} from './usb-hub.ts';
+import {authorizeHub,hubConnected,switchRelay,waitForHub} from './usb-hub.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
+import {GestureMotion,type Gesture} from './gesture.ts';
+import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
 import {annotation,companionSettings,defaultCompanion,name,schemas,type Revision,type ToolName} from './schema.ts';
-import {Store} from './store.ts';
+import {Store,defaultMovementNames} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
 
@@ -80,6 +82,12 @@ export async function createApp(options:Options) {
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
   let activeDrive:{stopRequired:boolean;stoppedAt:number;refresh:NavigationRefresh;error?:unknown}|null=null;
+  let gestureRun:{motion:GestureMotion|MovementReplay;capture:MovementCapture;
+    finish:(error?:unknown,result?:unknown)=>void;deadline:number;signal?:AbortSignal;scanRequired:boolean}|null=null;
+  let teaching:{capture:MovementCapture;until:number;first?:number;controller?:string}|null=null;
+  let lastMovement:ReturnType<MovementCapture['finish']>=null;
+  let movementVersion=0;
+  let preparingMovement=0;
   let drivePending=false,wasDriving=false;
   let legacyDrive=false;
   let imuObservedAt=0;
@@ -108,7 +116,7 @@ export async function createApp(options:Options) {
     robot.updateScan(controlledLidar&&(!lidarPowered||!scan||scan.observedAt<=lidarStartedAt)?null:scan,
       moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
-  },()=>robot.navigating||!!manualLease,()=>energy.mode):()=>{};
+  },()=>robot.navigating||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
 
@@ -118,7 +126,7 @@ export async function createApp(options:Options) {
   if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
     if(!lidarReady())throw Error('LiDAR ist ausgeschaltet oder liefert noch keine Scans.');
     if(controlledHub&&!hubReady)throw Error('USB-Hub und LiDAR sind noch nicht bereit.');
-    if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
+    if(teaching||gestureRun||wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
     const observe=floorTrip(robot.store,map,floorRange),generation=floorGeneration;
     const areas=learnFloor?patches(robot.store,map.id):[];
@@ -432,12 +440,9 @@ export async function createApp(options:Options) {
       await waitForHub(hubConnected,8000,signal);
       if(signal.aborted)return;
       authorizeHub(true);
-      await waitForHub(lidarConnected,8000,signal);
-      if(signal.aborted)return;
       if(!rosRestarting())writeFileSync(rosRestartRequest,'',{flag:'wx'});
       const restartedAt=Date.now();
-      await waitForHub(()=>!rosRestarting()&&driveReady&&!!wheels&&wheels.observedAt>restartedAt&&
-        !!robot.liveScan&&robot.liveScan.observedAt>restartedAt&&!navigationFault(wheels,robot.liveScan),45000,signal);
+      await waitForHub(()=>!rosRestarting()&&driveReady&&!!wheels&&wheels.observedAt>restartedAt,45000,signal);
       if(signal.aborted)return;
       hubReady=true;
       if(process.env.XPLORER_MIXER_CARD)void media.setVolume(savedVolume()).catch(err=>app.log.warn({err},'Speaker volume could not be restored'));
@@ -493,12 +498,16 @@ export async function createApp(options:Options) {
     }
   });
   const stopHardware=startHardware();
-  const busy=()=>Boolean(robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
+  const busy=()=>Boolean(teaching||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
-  const awake=()=>hubReady&&lidarReady()&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
-    (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
+  const motorAwake=()=>hubReady&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
+    (!!wheels&&wheels.observedAt>wakeTime));
+  const movementScan=()=>{
+    const scan=robot.liveScan,now=Date.now();
+    return lidarEnabled&&lidarReady()&&scan?.yaw!=null&&scan.observedAt<=now&&now-scan.observedAt<=300?scan:null;
+  };
   const useLidar=()=>{
     lidarParked=false;
     lidarLastUse=performance.now();
@@ -525,8 +534,117 @@ export async function createApp(options:Options) {
   }
   robot.prepareLidar=async(tool,signal)=>{
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
+    if((teaching||gestureRun)&&(navigation||tool==='relocalize'))throw Error('Eine Bewegung läuft oder wird aufgenommen.');
     if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal);
   };
+  const gestureFault=()=>{
+    if(!options.rosSocket||options.simulated||closing||robot.mode!=='remote'||robot.setupFloor||
+        mappingBusy||mappingSession||rosRestarting()||robot.navigating||manualLease)
+      return 'Fahrfreigabe für Bewegungsgeste fehlt.';
+    if(!motorAwake()||!driveReady)return 'Antrieb nicht bereit.';
+    const now=Date.now();
+    if(!imu||imu.observedAt>now||now-imu.observedAt>(gestureRun?230:280))return 'Keine aktuellen Gyro-Daten.';
+    return odometryFault(wheels,now);
+  };
+  async function waitForMovementSensors(signal?:AbortSignal){
+    preparingMovement++;
+    try{
+      const deadline=performance.now()+700;
+      for(;;){
+        signal?.throwIfAborted();
+        const fault=gestureFault();
+        if(!fault)return;
+        if(performance.now()>=deadline||!['No fresh wheel odometry','Keine aktuellen Gyro-Daten.','Antrieb nicht bereit.'].includes(fault))
+          throw Error(fault);
+        await delay(35,undefined,{signal});
+      }
+    }finally{preparingMovement--;}
+  }
+  async function runMovement(create:(wheels:WheelSample,imu:ImuSample)=>GestureMotion|MovementReplay,
+    duration:number,wake:boolean,signal?:AbortSignal){
+    if(options.simulated||!options.rosSocket)throw Error('Bewegungsgesten benötigen den echten Roboter.');
+    if(teaching)throw Error('Bitte erst die Bewegungsaufnahme speichern oder abbrechen.');
+    if(wake&&energy.mode!=='active'&&!gestureRun&&!manualLease&&!robot.navigating&&!mappingBusy&&robot.mode==='remote'){
+      energy.set('active');
+      if(controlledHub&&!hubReady)await hubTask;
+    }
+    signal?.throwIfAborted();
+    await waitForMovementSensors(signal);
+    if(teaching||gestureRun||wasDriving||drivePending||!wheels?.motorDuty?.every(duty=>duty===0)||Math.abs(imu!.yawRate)>.10)
+      throw Error('Der Roboter steht noch nicht still oder wird bereits gesteuert.');
+    const capture=new MovementCapture();
+    lastMovement=null;
+    return new Promise((resolve,reject)=>{
+      gestureRun={motion:create(wheels!,imu!),capture,deadline:performance.now()+duration,signal,scanRequired:!!movementScan(),
+        finish(error,result){
+          gestureRun=null;
+          if(error)reject(error);
+          else{lastMovement=capture.finish();resolve(result);}
+        }};
+    });
+  }
+  robot.gesture=({gesture,intent},signal)=>{
+    if(intent==='reaction'&&gesture!=='nod'&&gesture!=='shake')throw Error('Unbekannte Gesprächsgeste.');
+    const name=robot.store.builtinMovements()[gesture];
+    const learned=robot.store.taughtMovement(defaultMovementNames[gesture]!)??(name?robot.store.taughtMovement(name):undefined);
+    if(learned)return runMovement(w=>new MovementReplay(learned,w),maxMovementMs+750,intent==='request',signal);
+    if(!name)throw Error('Diese Geste wurde gelöscht. Du kannst sie neu aufnehmen.');
+    return runMovement((w,i)=>new GestureMotion(gesture,w,i,gyroBias),4300,intent==='request',signal);
+  };
+  function saveTaughtMovement(name:string,recording:typeof lastMovement,replace=false){
+    if(!recording)throw Error('Keine abgeschlossene Bewegung zum Speichern vorhanden.');
+    if(!replace&&robot.store.taughtMovement(name))
+      throw Error('Dieser Bewegungsname ist bereits vergeben.');
+    robot.store.teachMovement(name,recording.steps,replace);
+    movementVersion++;
+    robot.emit('change');
+    return {status:'completed',name,durationMs:recording.durationMs,segments:recording.steps.length};
+  }
+  function endTeaching(){
+    teaching=null;
+    robot.emit('change');
+  }
+  if(!options.simulated&&options.rosSocket){
+    robot.teachMovement=async({action,name,replace})=>{
+      if(action==='status')return {status:teaching?'recording':'idle',canRemember:!!lastMovement};
+      if(action==='cancel'){
+        endTeaching();
+        return {status:'cancelled'};
+      }
+      if(action==='start'){
+        await waitForMovementSensors();
+        if(teaching||gestureRun||manualLease||wasDriving||drivePending)throw Error('Bitte zuerst die laufende Bewegung beenden.');
+        lastMovement=null;
+        teaching={capture:new MovementCapture(),until:performance.now()+25000};
+        robot.emit('change');
+        return {status:'recording',maxSeconds:maxMovementMs/1000};
+      }
+      if(!teaching||!name)throw Error('Keine Aufnahme aktiv oder Name fehlt.');
+      if(manualLease||wasDriving||drivePending||!wheels?.motorDuty?.every(duty=>duty===0))
+        throw Error('Bitte die Fahrtaste loslassen und kurz warten, bis der Roboter steht.');
+      const saved=saveTaughtMovement(name,teaching.capture.finish(),replace);
+      endTeaching();
+      return saved;
+    };
+    robot.rememberHardwareMovement=(name,replace)=>saveTaughtMovement(name,lastMovement,replace);
+    robot.listHardwareMovements=()=>robot.store.hardwareMovements();
+    robot.editHardwareMovement=({action,name,newName})=>{
+      if(teaching||gestureRun)throw Error('Bitte zuerst die laufende Bewegung oder Aufnahme beenden.');
+      if(action==='rename'&&!newName)throw Error('Neuer Name fehlt.');
+      robot.store.editHardwareMovement(name,action==='rename'?newName!:null);
+      movementVersion++;
+      robot.emit('change');
+      return {status:'completed'};
+    };
+    robot.replayHardwareMovement=(name,signal)=>{
+      const steps=robot.store.taughtMovement(name);
+      if(steps)return runMovement(w=>new MovementReplay(steps,w),maxMovementMs+750,true,signal);
+      const gesture=Object.entries(robot.store.builtinMovements())
+        .find(([,label])=>label?.toLowerCase()===name.toLowerCase())?.[0] as Gesture|undefined;
+      if(!gesture)throw Error('Bewegung nicht gefunden.');
+      return runMovement((w,i)=>new GestureMotion(gesture,w,i,gyroBias),4300,true,signal);
+    };
+  }
   launchVoice();
   syncHub();
   syncLidar();
@@ -565,7 +683,8 @@ export async function createApp(options:Options) {
   });
   const dashboardState=()=>{
     const checks=mappingChecks();
-    return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&awake(),
+    return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&motorAwake()&&!gestureRun,
+      teachingMovement:!!teaching,movementVersion,
       energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz,hubError,
         hubWaking:hubTarget===true&&!hubReady},
       lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,idle:lidarIdle(),ready:lidarReady(),error:lidarError}:undefined,
@@ -577,7 +696,7 @@ export async function createApp(options:Options) {
   app.addHook('preHandler',async req=>{
     const path=req.routeOptions.url;
     if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||path==='/api/energy/settings'||path==='/api/lidar/power'||
-       ['/api/login','/api/map/navigation-preview','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
+       ['/api/login','/api/map/navigation-preview','/api/command/list-movements','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
        /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|openai\/test)|speaker-volume))/.test(req.url)){
@@ -586,13 +705,14 @@ export async function createApp(options:Options) {
     }
   });
   app.post('/api/energy',req=>{
-    const {mode,settings}=z.object({mode:z.enum(['active','lidar','standby','deep']),settings:idleSettings.optional()}).parse(req.body);
+    const {mode,settings,wakeLidar}=z.object({mode:z.enum(['active','lidar','standby','deep']),settings:idleSettings.optional(),
+      wakeLidar:z.boolean().default(true)}).parse(req.body);
     if(mode!=='active'&&busy())throw Error('Standby während eines laufenden Vorgangs nicht möglich.');
     if(mode==='lidar'&&(!controlledLidar||!lidarEnabled))throw Error('LiDAR-Standby ist ohne eingeschaltetes LiDAR-Relais nicht verfügbar.');
     if(settings){robot.store.set('standby',settings);energy.settings=settings;}
     if(mode==='lidar')lidarParked=true;
     energy.set(mode==='lidar'?'active':mode);
-    if(mode==='active')useLidar();else if(mode==='lidar')syncLidar();
+    if(mode==='active'&&wakeLidar)useLidar();else if(mode==='lidar')syncLidar();
     return dashboardState();
   });
   app.post('/api/energy/settings',req=>{
@@ -1105,13 +1225,15 @@ export async function createApp(options:Options) {
             return;
           }
           energy.set('active');
-          useLidar();
-          if(!awake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
-          if(robot.navigating) throw new Error('Stop navigation before driving manually');
+          if(!motorAwake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
+          if(setupFloor)useLidar();
+          if(robot.navigating||gestureRun) throw new Error('Stop the current movement before driving manually');
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
           if(manualLease&&manualLease.until>now&&manualLease.id!==id) throw new Error('Another controller is driving');
+          if(teaching?.controller&&teaching.controller!==id)throw Error('Ein anderer Controller nimmt gerade auf.');
+          if(teaching)teaching.controller=id;
           const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
           const [left,right]=manualWheelDuty(linear,angular,profile);
           manualLease={id,left,right,until:now+200};
@@ -1123,6 +1245,7 @@ export async function createApp(options:Options) {
     });
     const disconnect=()=>{
       if(manualLease?.id===id) manualLease=null;
+      if(teaching?.controller===id)endTeaching();
       robot.release(id);sockets.delete(id);
     };
     socket.on('close',disconnect);
@@ -1139,14 +1262,17 @@ export async function createApp(options:Options) {
     broadcast('state',dashboardState());
   });
   robot.on('stop',()=>{
+    gestureRun?.finish(Error('Bewegungsgeste gestoppt.'));
+    if(teaching)endTeaching();
     manualLease=null;
     navigationDuty=[0,0];
   });
   robot.on('navigation-pause',()=>{navigationDuty=[0,0];});
   const timer=setInterval(()=>{
     robot.tick();
+    if(teaching&&performance.now()>=teaching.until)endTeaching();
     if(!options.rosSocket||options.simulated||drivePending) return;
-    if(!driveReady||!awake()||closing||mappingBusy||(robot.setupFloor&&!mappingReady())||
+    if(!driveReady||!motorAwake()||closing||mappingBusy||rosRestarting()||(robot.setupFloor&&!mappingReady())||
       (manualLease&&manualLease.until<=performance.now())) manualLease=null;
     // A recovered connection must not replay the last nonzero drive command.
     if(robot.navigating&&activeDrive){
@@ -1160,6 +1286,22 @@ export async function createApp(options:Options) {
     let [left,right]=robot.navigating
       ?navigationDuty
       :[manualLease?.left??0,manualLease?.right??0];
+    const gesture=gestureRun;
+    if(gesture){
+      left=right=0;
+      try{
+        gesture.signal?.throwIfAborted();
+        const fault=gestureFault();
+        if(fault)throw Error(fault);
+        const now=performance.now();
+        if(now>=gesture.deadline)throw Error('Zeitgrenze für Bewegungsgeste erreicht.');
+        const scan=movementScan();
+        if(!scan&&gesture.scanRequired)throw Error('LiDAR-Messung während der Bewegung unterbrochen.');
+        const next=gesture.motion.update(wheels!,imu!,scan,now);
+        if(next.duty)[left,right]=next.duty;
+        else gesture.finish(undefined,next.result);
+      }catch(error){gesture.finish(error);}
+    }
     const run=robot.navigating?activeDrive:null;
     if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
     const curve=!!run&&left>0&&right>0&&left!==right;
@@ -1173,8 +1315,22 @@ export async function createApp(options:Options) {
     if(!left&&!right&&!wasDriving&&!run?.stopRequired) return;
     wasDriving=Boolean(left||right);
     drivePending=true;
+    const recording=teaching;
+    const sentAt=performance.now();
     writeManualDrive(options.rosSocket,left,right,(limited,accepted)=>{
       legacyDrive ||= limited;
+      if(accepted){
+        gesture?.capture.observe(left,right,sentAt);
+        if(recording&&recording===teaching&&!run){
+          if(left||right)recording.first??=sentAt;
+          recording.capture.observe(left,right,sentAt);
+          if(recording.first!==undefined&&sentAt-recording.first>maxMovementMs)endTeaching();
+        }
+      }else if(recording&&recording===teaching)endTeaching();
+      if(gesture&&!accepted){
+        wasDriving=true;
+        if(gesture===gestureRun)gesture.finish(Error('Motorbefehl nicht bestätigt.'));
+      }
       if(run&&!accepted)wasDriving=true;
       if(run&&run===activeDrive){
         if(!accepted){
@@ -1197,7 +1353,7 @@ export async function createApp(options:Options) {
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
     if(!options.simulated&&!closing)energy.tick(busy());
     if(controlledLidar){
-      if(activeDrive||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||robot.setupFloor||
+      if(activeDrive||mappingBusy||mappingSession||robot.setupFloor||
         robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused')lidarLastUse=performance.now();
       syncLidar();
     }

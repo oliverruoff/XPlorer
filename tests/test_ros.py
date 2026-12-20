@@ -205,7 +205,7 @@ class RoboticsTests(unittest.TestCase):
         for lo, hi in [(16,34), (148,166), (220,234), (309,322)]:
             for i in range(lo, hi+1):
                 self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
-                for distance in (.151, .219, 3.):
+                for distance in (.170, .219, 3.):
                     samples.add((180-i) % 360, distance, 99)
                     self.assertEqual(samples.raw_scan()[i], (distance, 99.))
                     self.assertTrue(math.isnan(samples.filtered_scan()[i][0]))
@@ -229,8 +229,8 @@ class RoboticsTests(unittest.TestCase):
         self.assertTrue(math.isnan(frame([(110,.185,85)])[110][0]))
         self.assertEqual(frame([(109,.178,78)])[109][0], .178)
         self.assertTrue(math.isnan(frame([(109,.205,80)])[109][0]))
-        self.assertEqual(frame([(109,.16,190)])[109][0], .16)
-        self.assertEqual(frame([(109,.16,80),(111,.16,80)])[109][0], .16)
+        self.assertEqual(frame([(109,.17,190)])[109][0], .17)
+        self.assertEqual(frame([(109,.17,80),(111,.17,80)])[109][0], .17)
         self.assertEqual(frame([(268,.18,80)])[268][0], .18)
         self.assertTrue(math.isnan(frame([(118,2.,200),(119,.187,90),(120,2.,200)])[119][0]))
 
@@ -265,8 +265,9 @@ class RoboticsTests(unittest.TestCase):
         frame({})
         for d in (.06, .08, .04, .264, .06, .16):
             self.assertTrue(math.isnan(frame({266:(d,74)})[266][0]))
-        self.assertTrue(math.isnan(frame({267:(.155,80)})[267][0]))
-        self.assertAlmostEqual(frame({267:(.151,80)})[267][0], .151)
+        self.assertTrue(math.isnan(frame({267:(.176,80)})[267][0]))
+        self.assertTrue(math.isnan(frame({267:(.173,80)})[267][0]))
+        self.assertAlmostEqual(frame({267:(.171,80)})[267][0], .171)
         for hits in [{266:(.18,180)}, {266:(.18,75),267:(.19,70)},
                      {266:(.28,70)}, {266:(.18,70),264:(.4,80)}]:
             frame({})
@@ -275,16 +276,16 @@ class RoboticsTests(unittest.TestCase):
     def test_lidar_cutoff_all_angles_and_duplicate_returns(self):
         for mask in (PoleMask(), PoleMask(yaw=-1.53589)):
             bins = ScanBins(mask)
-            for distance in (0., .001, .149, .150):
+            for distance in (0., .001, .150, .169):
                 bins.clear()
                 for angle in range(360):
                     bins.add(angle, distance, 255)
                 for scan in (bins.raw_scan(), bins.filtered_scan()):
                     self.assertTrue(all(math.isnan(d) and power == 0 for d, power in scan))
-            bins.add(0, .151, 90)
-            bins.add(0, .150, 255)
+            bins.add(0, .170, 90)
+            bins.add(0, .169, 255)
             for scan in (bins.raw_scan(), bins.filtered_scan()):
-                self.assertEqual(scan[180], (.151, 90.))
+                self.assertEqual(scan[180], (.170, 90.))
 
     def test_fragmented_frame_and_crc_resync(self):
         frame = bytearray(b'\x54\x2c')

@@ -76,7 +76,8 @@ function checkedArc(pose:Pose,scan:ScanSample,error:number,length:number,segment
   return {error,left,right};
 }
 
-export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:number=driveSpeeds.slow.maxDuty,direction:1|-1=1) {
+export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:number=driveSpeeds.slow.maxDuty,direction:1|-1=1,
+  gestureSweep?:(x:number,y:number)=>boolean) {
   if(scan.yaw===null) return 'LiDAR-Ausrichtung fehlt';
   const uncertainty=.02;
   const margin=clearance+uncertainty;
@@ -94,7 +95,7 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
     if(Math.abs(scan.yaw+1.53589)<.01&&(
       range<=.20&&supportEchoBins.some(([first,last])=>index>=first&&index<=last)||
       range<=.11&&inChassis(x,y,-.01))) continue;
-    const swept=turn===null
+    const swept=gestureSweep?gestureSweep(x,y):turn===null
       ?x*direction>=0&&x*direction<=forwardReach&&Math.abs(y)<=.1125+margin
       :inChassis(x,y,margin)||sweep.some(({cos,sin})=>{
         const u=(x-lidarBehindAxle)*cos+y*sin+lidarBehindAxle,v=-(x-lidarBehindAxle)*sin+y*cos;

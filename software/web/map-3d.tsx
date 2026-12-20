@@ -155,7 +155,9 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
   const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
   let following=false,pose:Pose|null=null,previous='';
+  let focusPending=compact,focused=false;
   function view(follow:boolean){
+    focused=false;
     following=follow&&!!pose;
     if(following&&pose){
       const forward=new T.Vector3(Math.cos(pose.heading),0,-Math.sin(pose.heading));
@@ -173,16 +175,16 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     }
     controls.update();render();
   }
-  controls.addEventListener('start',()=>{following=false;});
+  controls.addEventListener('start',()=>{following=false;focusPending=false;focused=true;});
   let initial=true;
   const resize=new ResizeObserver(()=>{
     const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;
     renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
-    if(initial||compact){initial=false;view(!overview&&!!pose);}else render();
+    if(!focused&&(initial||compact)){initial=false;view(!overview&&!!pose);}else render();
   });resize.observe(host);
   const markers=new T.Group();scene.add(markers);
   let lastLayer='';
-  return {view,ground(x:number,y:number){
+  return {view(follow:boolean){focusPending=false;view(follow);},ground(x:number,y:number){
     const ray=new T.Raycaster();
     ray.setFromCamera(new T.Vector2(x,y),camera);
     const hit=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());
@@ -220,6 +222,13 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     }
     planned.update(next&&p?[p,...route.slice(next)]:route);
     actual.update(trail);
+    if(focusPending&&position){
+      focusPending=false;
+      focused=true;
+      controls.target.copy(world(position));
+      camera.position.copy(controls.target).add(new T.Vector3(2.2,2.7,3.3));
+      controls.update();
+    }
     if(following)view(!!pose);else render();
   },dispose(){
     disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);

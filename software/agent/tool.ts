@@ -14,7 +14,7 @@ export function robotTool(name:ToolName,description:string) {
         signal?.throwIfAborted();
         await robot.prepareLidar?.(name,signal);
         signal?.throwIfAborted();
-        result=robot.command(name,args);
+        result=await robot.command(name,args,signal);
         if(result && typeof result==='object' && 'id' in result && 'status' in result && result.status==='running') {
           const job=robot.jobs.get(String(result.id))!;
           const pending=()=>job.status==='running'||job.status==='paused';

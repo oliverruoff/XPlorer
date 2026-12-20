@@ -19,7 +19,7 @@ TRAY_SHADOWS = ((17, 33), (149, 165), (221, 233), (310, 321))
 TRAY_BINS = frozenset(i for lo, hi in TRAY_SHADOWS for i in range(lo-1, hi+2))
 # Weak, fluctuating rear echoes observed with 50 cm of clear space.
 REAR_ECHOES = ((108, 110), (119, 119), (141, 144))
-IGNORE_THROUGH = .150
+MIN_RANGE = .170
 
 
 def ray_circle(x, y, radius, dx, dy):
@@ -96,7 +96,7 @@ class ScanBins:
 
     def add(self, clockwise_degrees, distance, intensity):
         index = round((180-clockwise_degrees) % SCAN_BINS) % SCAN_BINS
-        if distance <= IGNORE_THROUGH:
+        if distance < MIN_RANGE:
             # Count the angle for scan completeness, without clearing space
             # or overwriting another usable return in the same angular bin.
             self.raw.setdefault(index, (nan, 0.))

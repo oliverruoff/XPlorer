@@ -4,7 +4,13 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {voltageHistoryWindow} from './battery.ts';
 import type {PowerSample} from './hardware.ts';
+import type {MotorStep} from './movement.ts';
+import type {Gesture} from './gesture.ts';
 import type {Annotation, Grid, Revision, Segment} from './schema.ts';
+
+export const defaultMovementNames:Record<Gesture,string|null>={
+  nod:'Nicken',shake:'Kopfschütteln','look-left':'Nach links schauen','look-right':'Nach rechts schauen'
+};
 
 export class Store {
   readonly db: DatabaseSync;
@@ -20,6 +26,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS revision(id TEXT PRIMARY KEY, floor TEXT NOT NULL REFERENCES floor(name), annotations TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS lidar_draft(id TEXT PRIMARY KEY REFERENCES revision(id) ON DELETE CASCADE, base TEXT NOT NULL, added INTEGER, cleared INTEGER);
       CREATE TABLE IF NOT EXISTS movement(name TEXT PRIMARY KEY, segments TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS taught_movement(name TEXT PRIMARY KEY COLLATE NOCASE, steps TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS battery_voltage(observedAt INTEGER PRIMARY KEY, voltage REAL NOT NULL, current REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
@@ -97,7 +104,45 @@ export class Store {
   }
   saveMovement(name:string,segments:Segment[]) { this.db.prepare('INSERT OR REPLACE INTO movement VALUES (?,?)').run(name,JSON.stringify(segments)); }
   movements() {
-    return this.db.prepare('SELECT name, json_array_length(segments) AS segments FROM movement ORDER BY name').all();
+    return this.db.prepare(`SELECT name, json_array_length(segments) AS segments FROM movement
+      WHERE NOT EXISTS (SELECT 1 FROM taught_movement WHERE taught_movement.name=movement.name COLLATE NOCASE)
+      UNION ALL SELECT name,json_array_length(steps) FROM taught_movement ORDER BY name`).all();
+  }
+  teachMovement(name:string,steps:MotorStep[],replace=false) {
+    this.db.prepare(`INSERT INTO taught_movement VALUES (?,?)${replace?' ON CONFLICT(name) DO UPDATE SET steps=excluded.steps':''}`)
+      .run(name,JSON.stringify(steps));
+  }
+  taughtMovement(name:string):MotorStep[]|undefined {
+    const row=this.db.prepare('SELECT steps FROM taught_movement WHERE name=?').get(name);
+    return row&&JSON.parse(String(row.steps));
+  }
+  builtinMovements(){return this.setting('builtinMovements',defaultMovementNames);}
+  hardwareMovements(){
+    const recorded=this.db.prepare('SELECT name,json_array_length(steps) AS segments FROM taught_movement ORDER BY name')
+      .all() as {name:string;segments:number}[];
+    const builtins=Object.values(this.builtinMovements()).filter((name):name is string=>!!name);
+    return [...builtins.map(name=>{
+      const replacement=recorded.find(item=>item.name.toLowerCase()===name.toLowerCase());
+      return replacement?{...replacement,source:'recorded'}:{name,segments:null,source:'builtin'};
+    }),...recorded.filter(item=>!builtins.some(name=>name.toLowerCase()===item.name.toLowerCase()))
+      .map(item=>({...item,source:'recorded'}))];
+  }
+  editHardwareMovement(name:string,newName:string|null){
+    const names=this.builtinMovements();
+    const slot=(Object.keys(names) as Gesture[]).find(key=>names[key]?.toLowerCase()===name.toLowerCase());
+    const recorded=this.db.prepare('SELECT name FROM taught_movement WHERE name=?').get(name);
+    if(!slot&&!recorded)throw Error('Bewegung nicht gefunden.');
+    if(newName&&newName.toLowerCase()!==name.toLowerCase()&&
+        this.hardwareMovements().some(item=>item.name.toLowerCase()===newName.toLowerCase()))throw Error('Dieser Bewegungsname ist bereits vergeben.');
+    this.db.exec('BEGIN');
+    try{
+      if(recorded){
+        if(newName)this.db.prepare('UPDATE taught_movement SET name=? WHERE name=?').run(newName,name);
+        else this.db.prepare('DELETE FROM taught_movement WHERE name=?').run(name);
+      }
+      if(slot)this.set('builtinMovements',{...names,[slot]:newName});
+      this.db.exec('COMMIT');
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   movement(name:string):Segment[]|undefined {
     const row = this.db.prepare('SELECT segments FROM movement WHERE name=?').get(name);

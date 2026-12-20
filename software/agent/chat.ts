@@ -11,6 +11,8 @@ import getRobotStatus from './tools/get-robot-status.ts';
 import getLidarScan from './tools/get-lidar-scan.ts';
 import relocalize from './tools/relocalize.ts';
 import driveDistance from './tools/drive-distance.ts';
+import gesture from './tools/gesture.ts';
+import teachMovement from './tools/teach-movement.ts';
 import navigateTo from './tools/navigate-to.ts';
 import rememberPosition from './tools/remember-position.ts';
 import rememberMovement from './tools/remember-movement.ts';
@@ -43,7 +45,7 @@ const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'u
 export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
 
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean,terminal=false) {
-  const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,navigateTo,rememberPosition,rememberMovement,
+  const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,gesture,teachMovement,navigateTo,rememberPosition,rememberMovement,
     replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob,getMap,createPoi,deletePoi];
   const mediaTools=[getMediaCapabilities,expressMood,speak,takePhoto,analyzePhoto,recordAudio,playAudio,
     listMedia,deleteMedia,transcribeAudio];

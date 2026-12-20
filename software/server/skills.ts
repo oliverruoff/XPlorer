@@ -27,7 +27,7 @@ function describe(text:string) {
   const optional=name==='home-assistant'?['HOME_ASSISTANT_URL']:metadata?.optionalEnv??[];
   return {name,description,required,keys:[...new Set([...required,...optional])]};
 }
-const defaults=['memory','home-assistant'].map(name=>readFileSync(resolve(bundled,name,'SKILL.md'),'utf8'));
+const defaults=['memory','home-assistant','bewegungen-lernen'].map(name=>readFileSync(resolve(bundled,name,'SKILL.md'),'utf8'));
 type Entry={text:string;enabled:boolean;env:Record<string,string>;builtin:boolean};
 const update=z.discriminatedUnion('action',[
   z.object({action:z.literal('add'),text:markdown}),
@@ -49,7 +49,7 @@ export class Skills {
     return [...defaults.map(text=>{
       const name=describe(text).name;
       const entry=saved.find(item=>item.builtin&&describe(item.text).name===name);
-      return {text,builtin:true,enabled:entry?.enabled??(name==='memory'),env:entry?.env??{}};
+      return {text,builtin:true,enabled:entry?.enabled??(name!=='home-assistant'),env:entry?.env??{}};
     }),...saved.filter(item=>!item.builtin)];
   }
   private runner(name:string) {
