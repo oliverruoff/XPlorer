@@ -21,7 +21,7 @@ test('3D comparison colors added and removed walls even when the map origin shif
   const base=grid([100,0,100]);
   const result=extendGrid(base,grid([100,0,100,-1],-.25),alignment);
   assert.deepEqual(result.grid,grid([100,0,100,100],-.25));
-  const mesh=walls(result.grid,false,undefined,base);
+  const mesh=walls(result.grid,false,base);
   try {
     const positions=mesh.geometry.getAttribute('position'),colors=mesh.geometry.getAttribute('color');
     const topColors=new Set<string>();

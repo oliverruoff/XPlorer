@@ -1,19 +1,54 @@
 import * as T from 'three';
-import type {Grid} from '../server/schema.ts';
+import type {Annotation,Grid} from '../server/schema.ts';
+import {inside} from '../server/planning.ts';
 
 type Sample={x:number;y:number;r:number;g:number;b:number};
 
 // Work on a coarser raster than LiDAR so interpolation stays bounded even on large maps.
-export function collectMapColors({width,height,resolution,origin,cells}:Grid){
+export function collectMapColors({width,height,resolution,origin,cells}:Grid,rooms:Extract<Annotation,{kind:'room'}>[]=[]){
   const step=Math.max(.6,width*resolution/64,height*resolution/64);
   const columns=Math.ceil(width*resolution/step), rows=Math.ceil(height*resolution/step);
   const spanX=width*resolution,spanY=height*resolution;
-  const floor=new Float64Array(columns*rows*6),wall=new Float64Array(floor.length);
+  const floor=new Float64Array(columns*rows*6);
   const clamp=T.MathUtils.clamp;
+  const declaredFloor=new Uint8Array(cells.length);
+  for(const {vertices} of rooms){
+    const xs=vertices.map(point=>point.x),ys=vertices.map(point=>point.y);
+    const left=Math.max(0,Math.floor((Math.min(...xs)-origin.x)/resolution));
+    const right=Math.min(width,Math.ceil((Math.max(...xs)-origin.x)/resolution));
+    const bottom=Math.max(0,Math.floor((Math.min(...ys)-origin.y)/resolution));
+    const top=Math.min(height,Math.ceil((Math.max(...ys)-origin.y)/resolution));
+    for(let j=bottom;j<top;j++)for(let i=left;i<right;i++){
+      const index=j*width+i;
+      if(cells[index]<0&&inside({x:origin.x+(i+.5)*resolution,y:origin.y+(j+.5)*resolution},vertices))
+        declaredFloor[index]=1;
+    }
+  }
+  // Small enclosed holes in the LiDAR raster also belong to the visible floor.
+  const seen=new Uint8Array(cells.length), queue=new Int32Array(cells.length);
+  const maxHole=Math.floor(.75/(resolution*resolution));
+  for(let start=0;start<cells.length;start++){
+    if(cells[start]>=0||seen[start])continue;
+    queue[0]=start;seen[start]=1;
+    let tail=1,enclosed=true;
+    function visit(index:number){
+      if(cells[index]<0&&!seen[index]){seen[index]=1;queue[tail++]=index;}
+    }
+    for(let head=0;head<tail;head++){
+      const index=queue[head],x=index%width,y=Math.floor(index/width);
+      if(x>0)visit(index-1);else enclosed=false;
+      if(x+1<width)visit(index+1);else enclosed=false;
+      if(y>0)visit(index-width);else enclosed=false;
+      if(y+1<height)visit(index+width);else enclosed=false;
+    }
+    if(enclosed&&tail<=maxHole)for(let i=0;i<tail;i++)declaredFloor[queue[i]]=1;
+  }
+  const isFloor=(index:number)=>cells[index]===0||declaredFloor[index]===1;
 
   function add(geometry:T.BufferGeometry,image:ImageData){
     const position=geometry.getAttribute('position'),uv=geometry.getAttribute('uv');
     for(let i=0;i<position.count;i+=4){
+      if(position.getY(i)!==position.getY(i+3))continue;
       const x=(position.getX(i)+position.getX(i+3))/2;
       const y=-(position.getZ(i)+position.getZ(i+3))/2;
       const u=(x-origin.x)/spanX*columns,v=(y-origin.y)/spanY*rows;
@@ -21,9 +56,8 @@ export function collectMapColors({width,height,resolution,origin,cells}:Grid){
       const colPixel=clamp(Math.floor((uv.getX(i)+uv.getX(i+3))/2*image.width),0,image.width-1);
       const rowPixel=clamp(Math.floor((1-(uv.getY(i)+uv.getY(i+3))/2)*image.height),0,image.height-1);
       const pixel=4*(rowPixel*image.width+colPixel), bin=6*(row*columns+column);
-      const sums=position.getY(i)===position.getY(i+3)?floor:wall;
-      sums[bin]+=image.data[pixel];sums[bin+1]+=image.data[pixel+1];sums[bin+2]+=image.data[pixel+2];sums[bin+3]++;
-      sums[bin+4]+=u-.5;sums[bin+5]+=v-.5;
+      floor[bin]+=image.data[pixel];floor[bin+1]+=image.data[pixel+1];floor[bin+2]+=image.data[pixel+2];floor[bin+3]++;
+      floor[bin+4]+=u-.5;floor[bin+5]+=v-.5;
     }
   }
 
@@ -53,18 +87,17 @@ export function collectMapColors({width,height,resolution,origin,cells}:Grid){
   }
 
   function build(){
-    const floorSamples=samples(floor),wallSamples=samples(wall);
-    if(!floorSamples.length&&!wallSamples.length)return null;
-    const ground=interpolate(floorSamples.length?floorSamples:wallSamples);
-    const sides=wallSamples.length&&floorSamples.length?interpolate(wallSamples):ground;
+    const floorSamples=samples(floor);
+    if(!floorSamples.length)return null;
+    const ground=interpolate(floorSamples);
     const texture=new T.DataTexture(ground,columns,rows);
     texture.colorSpace=T.SRGBColorSpace;texture.magFilter=T.LinearFilter;texture.minFilter=T.LinearFilter;
     texture.needsUpdate=true;
     const positions:number[]=[],uvs:number[]=[],indices:number[]=[];
     for(let j=0;j<height;j++)for(let i=0;i<width;){
       const start=i;
-      if(cells[j*width+i++]!==0)continue;
-      while(i<width&&cells[j*width+i]===0)i++;
+      if(!isFloor(j*width+i++))continue;
+      while(i<width&&isFloor(j*width+i))i++;
       const left=origin.x+start*resolution,right=origin.x+i*resolution;
       const near=origin.y+j*resolution,far=near+resolution;
       const k=positions.length/3;
@@ -76,18 +109,7 @@ export function collectMapColors({width,height,resolution,origin,cells}:Grid){
     geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
     geometry.setAttribute('uv',new T.Float32BufferAttribute(uvs,2));geometry.setIndex(indices);
     const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({map:texture,side:T.DoubleSide}));
-    function wallColor(x:number,y:number,target:T.Color){
-      const u=clamp((x-origin.x)/spanX*columns-.5,0,columns-1);
-      const v=clamp((y-origin.y)/spanY*rows-.5,0,rows-1);
-      const col=Math.floor(u),row=Math.floor(v),right=Math.min(col+1,columns-1),above=Math.min(row+1,rows-1);
-      function channel(offset:number){
-        const near=T.MathUtils.lerp(sides[4*(row*columns+col)+offset],sides[4*(row*columns+right)+offset],u-col);
-        const far=T.MathUtils.lerp(sides[4*(above*columns+col)+offset],sides[4*(above*columns+right)+offset],u-col);
-        return T.MathUtils.lerp(near,far,v-row)/255;
-      }
-      return target.setRGB(channel(0),channel(1),channel(2),T.SRGBColorSpace);
-    }
-    return {mesh,texture,wallColor};
+    return {mesh,texture};
   }
   return {add,build};
 }

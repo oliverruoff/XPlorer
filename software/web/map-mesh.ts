@@ -5,7 +5,7 @@ type Point={x:number;y:number};
 export const wallHeight=1,wallFaceHeight=.985;
 // Only the outside boundary is drawn. Interior faces between occupied cells
 // would be visible through transparent surfaces, even with perfectly aligned cells.
-export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,fill?:(x:number,y:number,target:T.Color)=>T.Color,comparison?:Grid){
+export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,comparison?:Grid){
   const positions:number[]=[],colors:number[]=[],indices:number[]=[];
   const normal=[new T.Color(light?0x8791a0:0x263e5c),new T.Color(light?0xd4dae2:0x759ac3),new T.Color(light?0xffffff:0xc8e3f9)] as const;
   const added=[new T.Color(0x107448),new T.Color(0x22b964),new T.Color(0x67f99b)] as const;
@@ -38,19 +38,11 @@ export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,
     if(!occupied(i,j-1))face(u,z,x,z,palette);
     if(!occupied(i,j+1))face(x,v,u,v,palette);
   }
-  if(fill){
-    const color=new T.Color();
-    for(let i=0;i<positions.length;i+=3){
-      fill(positions[i],-positions[i+2],color);
-      color.multiplyScalar(.84+.16*positions[i+1]/wallHeight).toArray(colors,i);
-    }
-  }
   const geometry=new T.BufferGeometry();geometry.setIndex(indices);
   geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3));
   geometry.computeVertexNormals();
-  const material=fill?new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}):
-    new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.92});
+  const material=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.92});
   return new T.Mesh(geometry,material);
 }
 

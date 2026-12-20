@@ -77,18 +77,13 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const bounds=new T.Box3(),raster=new T.Group();
   scene.add(raster);
   let grid=map.grid;
-  let wallMesh:ReturnType<typeof walls>|null=null;
-  let wallColor:Parameters<typeof walls>[2];
-  function drawWalls(){
-    if(wallMesh){raster.remove(wallMesh);release(wallMesh);}
-    wallMesh=walls(grid,light,wallColor,compareWalls?map.grid:undefined);
-    raster.add(wallMesh);
-  }
+  let baseFloor:T.InstancedMesh|null=null;
+  let hasFloorFill=false;
   // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
   function drawGrid({width,height,resolution:r,cells,origin}:Grid){
-    raster.traverse(release);raster.clear();wallMesh=null;
+    raster.traverse(release);raster.clear();
     bounds.makeEmpty();
-    drawWalls();
+    raster.add(walls(grid,light,compareWalls?map.grid:undefined));
     const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
     const runs:T.Matrix4[]=[];
     for(let j=0;j<height;j++) for(let i=0;i<width;){
@@ -103,6 +98,8 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const material=new T.MeshStandardMaterial({color:light?0xbcc5d1:compact?0x343435:0x233349,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     const mesh=new T.InstancedMesh(floor,material,runs.length);
+    baseFloor=mesh;
+    mesh.visible=!hasFloorFill;
     runs.forEach((m,i)=>mesh.setMatrixAt(i,m));raster.add(mesh);
   }
   drawGrid(grid);
@@ -256,8 +253,9 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const textures:T.Texture[]=[];
     const loader=new T.ImageLoader();
     // The driving view shows only measured coverage. Fill the gaps in the finished view.
-    const palette=!cameraView&&photos.length?collectMapColors(grid):null;
-    let fillApplied=false;
+    const palette=!cameraView&&photos.length?collectMapColors(grid,rooms):null;
+    let fill:ReturnType<ReturnType<typeof collectMapColors>['build']>=null;
+    let paletteDirty=false;
     let active=true,next=0,inFlight=0,paint=0;
     function schedule(){
       if(active&&!disposed&&!paint)paint=requestAnimationFrame(batch);
@@ -268,7 +266,8 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       const texture=new T.Texture();
       texture.colorSpace=T.SRGBColorSpace;
       textures.push(texture);
-      const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({map:texture,side:T.DoubleSide}));
+      const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({map:texture,side:T.DoubleSide,
+        polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2}));
       mesh.visible=false;group.add(mesh);
       inFlight++;
       const finish=()=>{inFlight--;schedule();};
@@ -282,7 +281,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
           const context=thumbnail.getContext('2d',{willReadFrequently:!!palette});
           if(!context){finish();return;}
           context.drawImage(image,0,0,thumbnail.width,thumbnail.height);
-          if(palette)palette.add(geometry,context.getImageData(0,0,thumbnail.width,thumbnail.height));
+          if(palette){
+            palette.add(geometry,context.getImageData(0,0,thumbnail.width,thumbnail.height));
+            paletteDirty=true;
+          }
           texture.image=thumbnail;texture.generateMipmaps=false;texture.minFilter=T.LinearFilter;
         }
         texture.needsUpdate=true;mesh.visible=true;finish();
@@ -295,12 +297,17 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
         const {revision,frame}=photos[next++];
         load(revision,frame);
       }
-      if(palette&&next===photos.length&&!inFlight&&!fillApplied){
-        fillApplied=true;
-        const fill=palette.build();
-        if(fill){
-          textures.push(fill.texture);group.add(fill.mesh);
-          wallColor=fill.wallColor;drawWalls();
+      if(palette&&paletteDirty&&(!fill||next===photos.length&&!inFlight)){
+        paletteDirty=false;
+        const updated=palette.build();
+        if(updated){
+          if(fill){
+            group.remove(fill.mesh);release(fill.mesh);fill.texture.dispose();
+          }
+          fill=updated;
+          group.add(fill.mesh);
+          hasFloorFill=true;
+          if(baseFloor)baseFloor.visible=false;
         }
       }
       render();
@@ -311,8 +318,12 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     return ()=>{
       active=false;cancelAnimationFrame(paint);group.removeFromParent();group.traverse(release);
       for(const texture of textures)texture.dispose();
+      fill?.texture.dispose();
       if(!disposed){
-        if(fillApplied&&wallColor){wallColor=undefined;drawWalls();}
+        if(fill){
+          hasFloorFill=false;
+          if(baseFloor)baseFloor.visible=true;
+        }
         render();
       }
     };
