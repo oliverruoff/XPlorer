@@ -5,7 +5,7 @@ type Point={x:number;y:number};
 export const wallHeight=1,wallFaceHeight=.985;
 // Only the outside boundary is drawn. Interior faces between occupied cells
 // would be visible through transparent surfaces, even with perfectly aligned cells.
-export function walls({width,height,resolution:r,origin,cells}:Grid,light=false){
+export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,fill?:(x:number,y:number,target:T.Color)=>T.Color){
   const positions:number[]=[],colors:number[]=[],indices:number[]=[];
   const base=new T.Color(light?0x8791a0:0x263e5c),edge=new T.Color(light?0xd4dae2:0x759ac3),cap=new T.Color(light?0xffffff:0xc8e3f9);
   function pair(x:number,z:number,y:number,top:number,lo:T.Color,hi:T.Color){
@@ -27,11 +27,20 @@ export function walls({width,height,resolution:r,origin,cells}:Grid,light=false)
     if(!occupied(i,j-1))face(u,z,x,z);
     if(!occupied(i,j+1))face(x,v,u,v);
   }
+  if(fill){
+    const color=new T.Color();
+    for(let i=0;i<positions.length;i+=3){
+      fill(positions[i],-positions[i+2],color);
+      color.multiplyScalar(.84+.16*positions[i+1]/wallHeight).toArray(colors,i);
+    }
+  }
   const geometry=new T.BufferGeometry();geometry.setIndex(indices);
   geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3));
   geometry.computeVertexNormals();
-  return new T.Mesh(geometry,new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.92}));
+  const material=fill?new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}):
+    new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.92});
+  return new T.Mesh(geometry,material);
 }
 
 // A continuous strip with soft edges and a distance-based tail. Round only

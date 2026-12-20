@@ -3,6 +3,7 @@ import * as T from 'three';
 import {loadXPlorer} from './xplorer-model.ts';
 import {ribbon,walls} from './map-mesh.ts';
 import {mapCamera,photoGeometry} from './map-photo.ts';
+import {collectMapColors} from './map-color-fill.ts';
 import {textureImage,useMapTextures} from './map-textures.ts';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {Line2} from 'three/addons/lines/Line2.js';
@@ -76,11 +77,18 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const bounds=new T.Box3(),raster=new T.Group();
   scene.add(raster);
   let grid=map.grid;
+  let wallMesh:ReturnType<typeof walls>|null=null;
+  let wallColor:Parameters<typeof walls>[2];
+  function drawWalls(){
+    if(wallMesh){raster.remove(wallMesh);release(wallMesh);}
+    wallMesh=walls(grid,light,wallColor);
+    raster.add(wallMesh);
+  }
   // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
   function drawGrid({width,height,resolution:r,cells,origin}:Grid){
-    raster.traverse(release);raster.clear();
+    raster.traverse(release);raster.clear();wallMesh=null;
     bounds.makeEmpty();
-    raster.add(walls(grid,light));
+    drawWalls();
     const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
     const runs:T.Matrix4[]=[];
     for(let j=0;j<height;j++) for(let i=0;i<width;){
@@ -247,6 +255,9 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const covered=new Set<number>(), group=new T.Group();
     const textures:T.Texture[]=[];
     const loader=new T.ImageLoader();
+    // The driving view shows only measured coverage. Fill the gaps in the finished view.
+    const palette=!cameraView&&photos.length?collectMapColors(grid):null;
+    let fillApplied=false;
     let active=true,next=0,inFlight=0,paint=0;
     function schedule(){
       if(active&&!disposed&&!paint)paint=requestAnimationFrame(batch);
@@ -268,7 +279,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
         }else{
           const thumbnail=document.createElement('canvas');
           thumbnail.width=256;thumbnail.height=192;
-          thumbnail.getContext('2d')!.drawImage(image,0,0,thumbnail.width,thumbnail.height);
+          const context=thumbnail.getContext('2d',{willReadFrequently:!!palette});
+          if(!context){finish();return;}
+          context.drawImage(image,0,0,thumbnail.width,thumbnail.height);
+          if(palette)palette.add(geometry,context.getImageData(0,0,thumbnail.width,thumbnail.height));
           texture.image=thumbnail;texture.generateMipmaps=false;texture.minFilter=T.LinearFilter;
         }
         texture.needsUpdate=true;mesh.visible=true;finish();
@@ -281,6 +295,14 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
         const {revision,frame}=photos[next++];
         load(revision,frame);
       }
+      if(palette&&next===photos.length&&!inFlight&&!fillApplied){
+        fillApplied=true;
+        const fill=palette.build();
+        if(fill){
+          textures.push(fill.texture);group.add(fill.mesh);
+          wallColor=fill.wallColor;drawWalls();
+        }
+      }
       render();
       if(next<photos.length&&inFlight<6)schedule();
     }
@@ -289,7 +311,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     return ()=>{
       active=false;cancelAnimationFrame(paint);group.removeFromParent();group.traverse(release);
       for(const texture of textures)texture.dispose();
-      if(!disposed)render();
+      if(!disposed){
+        if(fillApplied&&wallColor){wallColor=undefined;drawWalls();}
+        render();
+      }
     };
   },view(follow:boolean){focusPending=false;following=follow;view();focused=true;},ground(x:number,y:number){
     const ray=new T.Raycaster();
