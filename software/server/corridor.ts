@@ -1,5 +1,5 @@
 import {inside,navigationGrid,segmentFree} from './planning.ts';
-import {chassisRadius,clearance} from './chassis.ts';
+import {navigationRadius} from './chassis.ts';
 import type {Pose,Revision} from './schema.ts';
 
 // Search the safe cells, but prefer the middle of openings over grazing corners.
@@ -48,7 +48,7 @@ function* searchCorridor(map:Revision,start:Pose,goal:Pose,reserve:number):Gener
       for(let x=x1;x<=x2;x++)if(inside(center(y*w+x),z.vertices))zoneMask[y*w+x]=1;
     }
   }
-  const margin=chassisRadius+clearance,radius=Math.ceil((margin+reserve)/r);
+  const margin=navigationRadius,radius=Math.ceil((margin+reserve)/r);
   const offsets:{x:number;y:number;gap:number}[]=[];
   for(let y=-radius;y<=radius;y++)for(let x=-radius;x<=radius;x++){
     const gap=Math.hypot(Math.max(0,Math.abs(x)-.5),Math.max(0,Math.abs(y)-.5))*r;
@@ -64,7 +64,7 @@ function* searchCorridor(map:Revision,start:Pose,goal:Pose,reserve:number):Gener
       const j=i+d.x+w*d.y;
       if(x+d.x<0||y+d.y<0||x+d.x>=w||y+d.y>=h||cells[j]!==0||zoneMask[j]){
         const free=d.gap-margin;
-        return costs[i]=free<=0?Infinity:1+5*(1-free/reserve)**3;
+        return costs[i]=free<-1e-9?Infinity:1+5*(1-Math.max(0,free)/reserve)**3;
       }
     }
     return costs[i]=1;

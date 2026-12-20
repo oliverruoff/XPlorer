@@ -3,7 +3,8 @@ import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {defaultCompanion,schemas,type Annotation,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {defaultCompanion,defaultDocking,schemas,type Annotation,type DockingSettings,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {dockStart} from '../docking.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
 import {changes} from './changes.ts';
@@ -12,7 +13,7 @@ import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
 import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
-import {demoGrid,inside,mapCell,navigationGrid,route,segmentFree,smoothPath} from './planning.ts';
+import {demoGrid,dockSegmentFree,inside,mapCell,navigationGrid,route,segmentFree,smoothPath} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
 type Job = {id:string;action:string;status:'running'|'paused'|'completed'|'blocked'|'cancelled'|'localization required';detail?:string;displacement?:number;
@@ -42,6 +43,14 @@ export class Robot extends EventEmitter {
   batteryHelp=false;
   private activityAfter=performance.now()+60_000;
   private activityAllowed=false;
+  dockingSettings:DockingSettings;
+  private dockIdleSince=performance.now();
+  private nextDockAttempt=0;
+  private dockingCancelled=false;
+  private dockPreparing:AbortSignal|null=null;
+  private dockPowerBaseline:PowerSample|null=null;
+  private powerMoving=false;
+  prepareDock?: (signal:AbortSignal)=>Promise<void>;
   power:PowerSample|null=null;
   batteryCapacityAh:number|null;
   private batteryEstimate=new BatteryEstimate();
@@ -51,6 +60,7 @@ export class Robot extends EventEmitter {
 
   updatePower(sample:PowerSample|null,moving=false) {
     this.power=sample;
+    this.powerMoving=moving;
     this.chargingEstimate.update(sample,moving);
     if(!sample) return;
     this.batteryEstimate.update(sample);
@@ -139,9 +149,9 @@ export class Robot extends EventEmitter {
   private previousMatch:{id:string;pose:Pose}|null=null;
   private localizationFloor:string|null=null;
   readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
-  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error})=>Promise<number>)|null=null;
+  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error},dockStraight?:boolean)=>Promise<number>)|null=null;
   get navigating() {
-    return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point','drive-distance'].includes(this.job.action);
+    return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point','drive-distance','dock'].includes(this.job.action);
   }
 
   controlNavigation(id:string,action:'pause'|'resume'|'cancel') {
@@ -171,7 +181,7 @@ export class Robot extends EventEmitter {
     this.scan=scan;
     const now=Date.now();
     if(moving) this.lastMotion=now;
-    if(!this.simulated&&this.navigating) {
+    if(!this.simulated&&this.navigating&&!this.dockPreparing) {
       this.lastMotion=now;
       this.previousMatch=null;
       return;
@@ -301,6 +311,7 @@ export class Robot extends EventEmitter {
     super();
     this.store=store;
     this.simulated=simulated;
+    this.dockingSettings=store.setting('docking',defaultDocking);
     this.batteryCapacityAh=store.setting('batteryCapacityAh',null);
     this.floor=store.setting('selectedFloor',null);
     this.localizationFloor=this.floor;
@@ -310,7 +321,8 @@ export class Robot extends EventEmitter {
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
-    const charging=this.simulated?this.charging:power&&this.chargingEstimate.detected()?true:null;
+    const charging=this.simulated?this.charging:power&&(this.chargingEstimate.detected()||
+      !this.powerMoving&&(power.current<=-.08||this.dockPowerBaseline&&this.hasDockPower(power,this.dockPowerBaseline)))?true:null;
     const estimate=power?this.batteryEstimate.reading(this.batteryCapacityAh):null;
     const packCharge=power&&power.voltage>0
       ? estimate?.percent??Math.round(100*batteryCharge(power.voltage))
@@ -329,11 +341,12 @@ export class Robot extends EventEmitter {
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
-      proposals:[...this.proposals].map(([id,value])=>({id,...value})),
+      dockingSettings:this.dockingSettings,proposals:[...this.proposals].map(([id,value])=>({id,...value})),
       mapUpdates:this.mapUpdates,poiDeletions:[...this.poiDeletions].map(([id,value])=>({id,...value}))};
   }
 
   stop(reason='Stopped by operator') {
+    if(this.navigating&&this.job?.action==='dock')this.dockingCancelled=true;
     this.lease=null;
     this.activityAllowed=false;
     this.work?.abort();
@@ -369,17 +382,7 @@ export class Robot extends EventEmitter {
     if(this.simulatedBattery<=settings.lowBattery&&!this.charging) {
       if(this.batteryHelp) return;
       const map=this.revision?this.store.revision(this.revision):null;
-      if(!this.pose||!map||map.annotations.filter(entry=>entry.kind==='dock').length!==1) {
-        this.batteryHelp=true;
-        return;
-      }
-      const job=this.command('dock',{}) as Job;
-      const update=()=>{
-        if(job.status==='running') return;
-        this.off('change',update);
-        this.batteryHelp=job.status==='blocked'||job.status==='localization required';
-      };
-      this.on('change',update);
+      this.batteryHelp=!this.pose||!map?.annotations.some(entry=>entry.kind==='dock'&&entry.finalApproach);
       return;
     }
     this.batteryHelp=false;
@@ -387,6 +390,138 @@ export class Robot extends EventEmitter {
     this.activityAfter=now+120_000;
     if(settings.greeting) this.emit('greeting','Hello!');
 
+  }
+
+  dockActivity() {
+    this.dockIdleSince=performance.now();
+    this.dockingCancelled=false;
+    this.dockPowerBaseline=null;
+    if(this.simulated)this.charging=false;
+  }
+
+  setDocking(settings:DockingSettings) {
+    this.store.set('docking',settings);
+    this.dockingSettings=settings;
+    this.dockingCancelled=false;
+    this.dockIdleSince=performance.now();
+    this.nextDockAttempt=0;
+  }
+
+  dockingTick(busy:boolean,now=performance.now()) {
+    if(busy||this.work||this.lease||this.mode==='setup'){
+      this.dockIdleSince=now;
+      return;
+    }
+    const settings=this.dockingSettings;
+    if((!settings.lowBatteryEnabled&&!settings.idleEnabled)||this.dockingCancelled||now<this.nextDockAttempt||
+      !this.revision||!this.simulated&&!this.hardwareNavigation) return;
+    const {battery,charging}=this.state().telemetry;
+    if(charging||!(settings.lowBatteryEnabled&&battery!==null&&battery<=settings.batteryPercent||
+      settings.idleEnabled&&now-this.dockIdleSince>=settings.idleMinutes*60_000))return;
+    const map=this.store.revision(this.revision);
+    if(!map.annotations.some(a=>a.kind==='dock'&&a.finalApproach))return;
+    this.startDock(map,'');
+    this.nextDockAttempt=now+60_000;
+  }
+
+  private hasDockPower(sample:PowerSample,baseline:PowerSample) {
+    // Compare stopped readings to avoid interpreting motor load or braking as contact.
+    return sample.current<=-.08&&baseline.current-sample.current>=.10||
+      sample.voltage-baseline.voltage>=.25&&sample.current<=baseline.current+.05;
+  }
+
+  private async dockPower(signal:AbortSignal,baseline?:PowerSample) {
+    const start=Date.now();
+    let deadline=performance.now()+(baseline?10_000:4000);
+    let first=0,last=0;
+    while(performance.now()<deadline){
+      deadline+=await this.waitForNavigation(signal);
+      const sample=this.power;
+      if(sample&&sample.voltage>0&&!this.powerMoving&&sample.observedAt>=start+650&&Date.now()-sample.observedAt<1500&&sample.observedAt>last){
+        if(!baseline)return sample;
+        if(!this.hasDockPower(sample,baseline))first=0;
+        else{
+          if(!first||sample.observedAt-last>1500)first=sample.observedAt;
+          if(sample.observedAt-first>=1800)return sample;
+        }
+        last=sample.observedAt;
+      }
+      await delay(100,undefined,{signal});
+    }
+    if(!baseline||!last||Date.now()-last>=1500)throw Error('Keine aktuellen Strom- und Spannungswerte zum Andocken.');
+    return null;
+  }
+
+  private dockPath(map:Revision,origin:Pose,tip:Pose) {
+    const heading=tip.heading;
+    const entry={...dockStart(tip),heading},target={...tip,heading};
+    if(!dockSegmentFree(map,entry,target))throw Error('Die letzten 30 cm zur Ladestation sind nicht frei.');
+    return {entry,target,path:this.navigationPath(map,origin,entry,null)};
+  }
+
+  private startDock(map:Revision,label:string) {
+    if(this.mode==='setup'||!this.simulated&&!this.hardwareNavigation)throw Error('Andocken ist derzeit nicht verfügbar.');
+    const stations=map.annotations.filter((a):a is Extract<Annotation,{kind:'dock'}>=>
+      a.kind==='dock'&&a.finalApproach===true&&(!label||a.name.toLowerCase()===label.toLowerCase()));
+    return this.startJob('dock',async signal=>{
+      const status=(detail:string)=>{
+        if(signal.aborted)return;
+        this.job!.detail=detail;
+        this.emit('change');
+      };
+      if(!stations.length)return {status:'blocked',detail:'Keine Ladestation mit Anfahrpfeil auf dieser Karte.'};
+      status('Antrieb und LiDAR für die Ladefahrt vorbereiten …');
+      this.dockPreparing=signal;
+      try{await this.prepareDock?.(signal);}
+      finally{if(this.dockPreparing===signal)this.dockPreparing=null;}
+      signal.throwIfAborted();
+      if(!this.pose||this.revision!==map.id||this.store.floors().find(row=>row.name===map.floor)?.active!==map.id)
+        return {status:'localization required',detail:'Roboter nicht auf der Karte der Ladestation lokalisiert.'};
+      const origin=this.pose;
+      const activeMap=this.navigationMap(map);
+      // Try the closest station first, skipping any whose route or final approach is blocked.
+      const nearest=stations.map(station=>({station,distance:Math.hypot(station.approach.x-origin.x,station.approach.y-origin.y)}))
+        .sort((a,b)=>a.distance-b.distance);
+      let chosen:(ReturnType<Robot['dockPath']>&{station:(typeof stations)[number]})|undefined;
+      for(const {station} of nearest){
+        try{
+          chosen={...this.dockPath(activeMap,origin,station.approach),station};
+          break;
+        }catch{continue;}
+      }
+      if(!chosen)return {status:'blocked',detail:'Keine Ladestation mit freier, erreichbarer Anfahrt.'};
+      const {entry,target,path,station}=chosen;
+      const drive=(points:Pose[],straight=false)=>this.hardwareNavigation&&!this.simulated
+        ?this.hardwareNavigation(this.navigationMap(map),points,signal,!straight,undefined,straight)
+        :this.follow(map,points,signal,straight);
+      this.job!.route={revision:map.id,points:[origin,...path,target]};
+      status(`Zum Beginn des Anfahrpfeils: ${station.name}`);
+      let displacement=await drive(path);
+      for(let attempt=1;;attempt++){
+        await this.waitForNavigation(signal);
+        signal.throwIfAborted();
+        if(!this.pose||Math.hypot(this.pose.x-entry.x,this.pose.y-entry.y)>.05||
+          Math.abs(wrap(this.pose.heading-entry.heading))>.13)throw Error('Start des Anfahrpfeils nicht genau genug erreicht.');
+        const baseline=this.simulated?null:await this.dockPower(signal);
+        await this.waitForNavigation(signal);
+        signal.throwIfAborted();
+        status(`Letzte 30 cm vorwärts · Versuch ${attempt}`);
+        displacement+=await drive([target],true);
+        status('Ladekontakt wird über Strom und Spannung geprüft …');
+        if(this.simulated){
+          this.charging=true;
+          return {detail:'Ladekontakt in der Simulation bestätigt.',displacement};
+        }
+        if(baseline&&await this.dockPower(signal,baseline)){
+          this.dockPowerBaseline=baseline;
+          return {detail:'Ladekontakt bestätigt.',displacement};
+        }
+        await this.waitForNavigation(signal);
+        signal.throwIfAborted();
+        status('Kein Ladekontakt. Zurück zum Pfeilanfang für einen neuen Versuch …');
+        displacement+=await drive([entry],true);
+      }
+    });
   }
 
   select(floor:string) {
@@ -442,6 +577,7 @@ export class Robot extends EventEmitter {
     if(!this.simulated||this.mode==='autonomous'||this.work) throw new Error('Manual drive unavailable');
     if(this.lease&&this.lease.owner!==owner&&this.lease.until>performance.now()) throw new Error('Another controller holds the lease');
     if(linear===0&&angular===0) { this.release(owner); return; }
+    if(!this.lease&&(linear||angular))this.dockActivity();
     this.lease={owner,linear,angular,until:performance.now()+250};
   }
 
@@ -503,7 +639,7 @@ export class Robot extends EventEmitter {
     this.moves.push({distance,turn});
   }
 
-  private safeSegment(map:Revision,from:Pose,to:Pose) {
+  private safeSegment(map:Revision,from:Pick<Pose,'x'|'y'>,to:Pick<Pose,'x'|'y'>) {
     return segmentFree(map,from,to);
   }
 
@@ -529,11 +665,12 @@ export class Robot extends EventEmitter {
     return job;
   }
 
-  private async follow(map:Revision,path:Pose[],signal:AbortSignal) {
+  private async follow(map:Revision,path:Pose[],signal:AbortSignal,dockStraight=false) {
     let displacement=0;
     for(const target of path) {
       if(signal.aborted) return displacement;
-      if(!this.pose||!this.safeSegment(map,this.pose,target)) throw new Error('Path intersects unavailable space');
+      if(!this.pose||!(dockStraight?dockSegmentFree(map,this.pose,target):this.safeSegment(map,this.pose,target)))
+        throw new Error('Path intersects unavailable space');
       const initial=this.pose;
       const length=Math.hypot(target.x-initial.x,target.y-initial.y);
       const turn=wrap(target.heading-initial.heading);
@@ -600,8 +737,12 @@ export class Robot extends EventEmitter {
     if(this.store.floors().find(row=>row.name===map.floor)?.active!==map.id) throw new Error('Die aktive Karte wurde geändert');
     let goal:Pose;
     if('name' in destination){
-      const matches=map.annotations.filter(a=>a.kind==='pose'&&a.name.toLowerCase()===destination.name.toLowerCase());
+      const matches=map.annotations.filter(a=>(a.kind==='pose'||a.kind==='dock'&&a.finalApproach)&&a.name.toLowerCase()===destination.name.toLowerCase());
       const place=matches[0];
+      if(matches.length===1&&place.kind==='dock'){
+        const {path,target}=this.dockPath(map,this.pose,place.approach);
+        return {revision,points:[this.pose,...carpetPlan(map,this.pose,path),target]};
+      }
       if(matches.length!==1||place.kind!=='pose')throw Error('Gespeicherte Position nicht eindeutig gefunden');
       goal=place.pose;
     }else{
@@ -766,7 +907,11 @@ export class Robot extends EventEmitter {
           if(this.work||this.lease||this.mode==='setup')throw new Error('Bitte zuerst die Fahrt oder Aufnahme beenden.');
           if(current.annotations.some(a=>a.name.toLowerCase()===label.toLowerCase()))throw new Error('Dieser Name ist bereits vergeben.');
           if(current.annotations.length>=500)throw new Error('Die Karte enthält bereits 500 Einträge.');
-          return {revision:this.updatePlaces(current,[...current.annotations,{kind:'pose',name:label,pose:this.pose}])};
+          const dock=args.dock as Pose|undefined;
+          if(dock&&Math.hypot(dock.x-this.pose.x,dock.y-this.pose.y)>.07)
+            throw Error('Der Roboter hat sich seit dem Öffnen des Dialogs bewegt. Bitte speichere die Position erneut.');
+          const place:Annotation=dock?{kind:'dock',name:label,approach:dock,finalApproach:true}:{kind:'pose',name:label,pose:this.pose};
+          return {revision:this.updatePlaces(current,[...current.annotations,place])};
         }
         if(!this.pose||!current) return {status:'localization required'};
         return this.store.annotate(current.id,[...current.annotations.filter(a=>a.name!==label),{kind:'pose',name:label,pose:this.pose}]);
@@ -798,12 +943,18 @@ export class Robot extends EventEmitter {
           return {detail:'Simulator pose verified'};
         });
     }
+    if(tool==='dock'||tool==='navigate-to'&&current?.annotations.some(a=>a.kind==='dock'&&a.finalApproach&&a.name.toLowerCase()===label.toLowerCase())){
+      if(!current)return {status:'localization required'};
+      if(args.revision&&args.revision!==current.id)throw Error('Die angezeigte Karte ist nicht mehr aktiv.');
+      return this.startDock(current,label);
+    }
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
     const hardware=navigation&&!this.simulated&&this.mode==='remote'?this.hardwareNavigation:null;
     const simulatedDrive=this.simulated&&(this.mode==='autonomous'||(this.mode==='remote'&&tool==='drive-distance'));
     if(tool==='drive-distance'&&this.navigating)throw new Error('Es läuft bereits eine Fahrt. Bitte zuerst beenden.');
     if(!hardware&&!simulatedDrive) throw new Error(tool==='drive-distance'?'Streckenfahrt nicht verfügbar. Fahrfreigabe und Kartenaufnahme prüfen.':'Autonomous driving unavailable');
     if(tool==='navigate-point'&&args.revision!==current?.id) throw new Error('The displayed map is not the localized map');
+    if(!this.work&&!this.lease)this.dockActivity();
     return this.startJob(tool,async signal=>{
       if(!this.pose||!current) return {status:'localization required'};
       if(navigation&&this.store.floors().find(row=>row.name===current.floor)?.active!==current.id) {
@@ -835,7 +986,7 @@ export class Robot extends EventEmitter {
         return {displacement};
       }
       const matches=tool==='navigate-point'?[{kind:'pose' as const,pose:{x:Number(args.x),y:Number(args.y),heading:origin.heading}}]:
-        current.annotations.filter(a=>tool==='dock'?a.kind==='dock':a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out'&&a.kind!=='carpet');
+        current.annotations.filter(a=>a.name.toLowerCase()===label.toLowerCase()&&a.kind!=='keep-out'&&a.kind!=='carpet');
       if(matches.length!==1) {
         const otherFloor=this.store.floors().some(f=>f.name!==current.floor&&f.active&&this.store.revision(f.active).annotations.some(a=>a.name.toLowerCase()===label.toLowerCase()));
         return {status:'blocked',detail:matches.length?'Ambiguous target':otherFloor?'Target is on another floor':'Unknown target'};
@@ -861,7 +1012,6 @@ export class Robot extends EventEmitter {
         return {detail,displacement:await hardware(navigationMap,path,signal,tool!=='navigate-point'&&target.kind!=='poi')};
       }
       const displacement=await this.follow(current,path,signal);
-      if(tool==='dock'&&!signal.aborted) { this.charging=true; return {detail:'Simulated charging confirmed',displacement}; }
       return {displacement};
     });
   }

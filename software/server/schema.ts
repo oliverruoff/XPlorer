@@ -14,8 +14,14 @@ export const annotation = z.discriminatedUnion('kind', [
   z.object({kind:z.literal('carpet'), name, vertices:polygon}),
   z.object({kind:z.literal('poi'), name, center:point, radius:z.number().min(.05).max(5)}),
   z.object({kind:z.literal('pose'), name, pose}),
-  z.object({kind:z.literal('dock'), name, approach:pose})
+  z.object({kind:z.literal('dock'), name, approach:pose, finalApproach:z.literal(true).optional()})
 ]);
+export const dockingSettings=z.object({
+  lowBatteryEnabled:z.boolean(),batteryPercent:z.int().min(1).max(100),
+  idleEnabled:z.boolean(),idleMinutes:z.int().min(1).max(1440)
+});
+export type DockingSettings=z.infer<typeof dockingSettings>;
+export const defaultDocking:DockingSettings={lowBatteryEnabled:false,batteryPercent:20,idleEnabled:false,idleMinutes:10};
 export const segment = z.object({distance:z.number().min(-2).max(2), turn:z.number().min(-Math.PI).max(Math.PI)});
 export const schemas = {
   'stop-robot':z.object({}),
@@ -32,13 +38,16 @@ export const schemas = {
   'get-map':z.object({floor:name.optional(),at:point.optional()}),
   'create-poi':z.object({name,floor:name.optional(),center:point.optional(),radius:z.number().min(.05).max(5).default(.15)}),
   'delete-poi':z.object({name,floor:name.optional()}),
-  'remember-position':z.object({name,revision:z.uuid().optional()}),
+  'remember-position':z.union([
+    z.object({name,revision:z.uuid(),dock:pose}),
+    z.object({name,revision:z.uuid().optional(),dock:z.never().optional()})
+  ]),
   'remember-movement':z.object({name,replace:z.boolean().optional()}),
   'replay-movement':z.object({name}),
   'teach-movement':z.object({action:z.enum(['start','save','cancel','status']),name:name.optional(),replace:z.boolean().optional()}),
   'edit-movement':z.object({action:z.enum(['rename','delete']),name,newName:name.optional()}),
   'create-zone':z.object({zone:annotation.refine(a => a.kind==='room'||a.kind==='keep-out')}),
-  'dock':z.object({}),
+  'dock':z.object({name:name.optional(),revision:z.uuid().optional()}),
   'set-wake-word':z.object({word:name})
 };
 export type ToolName = keyof typeof schemas;

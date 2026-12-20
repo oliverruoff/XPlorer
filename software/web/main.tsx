@@ -87,6 +87,7 @@ function App() {
   const currentMappingSpeed=useRef<DriveSpeed>('slow');
   const [systemPower,setSystemPower]=useState(false);
   const [powerPending,setPowerPending]=useState(false);
+  const [dockPending,setDockPending]=useState(false);
   const [notice,setNoticeState]=useState({text:'',error:false});
   const setNotice=(text:string,error=false)=>setNoticeState({text,error});
   const [prompt,setPrompt]=useState('');
@@ -441,7 +442,7 @@ function App() {
               <path d="M20.9 13A9 9 0 1 1 11 3.1a7 7 0 0 0 9.9 9.9Z"/>}
           </svg>
         </button>
-        {(view==='Overview'||view==='Cockpit')&&systemPower&&<>
+        {(view==='Overview'||view==='Cockpit')&&<>
           <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -452,15 +453,23 @@ function App() {
             onBeforeToggle={positionHeaderPopover}
             onClick={event=>{if(event.target instanceof HTMLButtonElement) event.currentTarget.hidePopover();}}>
             <button type="button"
-              disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
-            <button type="button"
-              disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shutdown</button>
+              disabled={!connected||dockPending||powerPending||!state?.revision||state.mode==='setup'||state.lease||
+                state.job?.status==='running'||state.job?.status==='paused'}
+              onClick={()=>void run(async()=>{
+                setDockPending(true);
+                try{await api('command/dock',{revision:state?.revision});}
+                finally{setDockPending(false);}
+              })}>⚡ Zur Ladestation fahren</button>
+            {systemPower&&<>
+              <button type="button" disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
+              <button type="button" disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shutdown</button>
+            </>}
           </div>
         </>}
   </>;
   const ready=state?.simulated?state.mode==='autonomous':canDrive&&(state?.lidar?.ready??true);
   const job=state?.job;
-  const navigating=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action);
+  const navigating=job&&['navigate-to','navigate-point','drive-distance','dock'].includes(job.action);
   const status=!connected?'Offline':job?.status==='paused'&&navigating?'Pausiert':
     job?.status==='running'&&navigating?'Unterwegs':job?.status==='running'||job?.status==='paused'?'Beschäftigt':
     !state?.revision?'Keine aktive Karte':!state.pose?'Position unbekannt':!ready?'Fahren nicht verfügbar':'Bereit';
@@ -514,7 +523,7 @@ function App() {
          <OverviewMap state={state} api={api} theme={resolvedTheme} connected={connected} openMap={()=>navigate('Map')}
            canNavigate={state?.simulated?state.mode==='autonomous':hardwareDrive&&state?.mode==='remote'&&state.driveReady===true}/>
       </div>
-        {!state?.simulated&&state?.job&&!['navigate-to','navigate-point','drive-distance'].includes(state.job.action)&&
+        {!state?.simulated&&state?.job&&!['navigate-to','navigate-point','drive-distance','dock'].includes(state.job.action)&&
           <p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
         </section>
         <section className="chat-panel" aria-label={`Chat with ${robotName}`}><div className="card-title chat-title"><h2>Chat</h2>
@@ -571,6 +580,30 @@ function App() {
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
+       {state?.dockingSettings&&<section className="energy-settings"><h2>Ladestation</h2>
+         <p>Beide Auslöser lassen sich unabhängig aktivieren. Der Roboter fährt eine erreichbare Ladestation auf der aktuellen Karte an.</p>
+         <form key={JSON.stringify(state.dockingSettings)} onSubmit={event=>{
+           event.preventDefault();
+           const fields=new FormData(event.currentTarget);
+           void run(async()=>{
+             await api('docking/settings',{
+               lowBatteryEnabled:fields.has('lowBatteryEnabled'),batteryPercent:Number(fields.get('batteryPercent')),
+               idleEnabled:fields.has('idleEnabled'),idleMinutes:Number(fields.get('idleMinutes'))
+             });
+             setNotice('Ladeoptionen gespeichert.');
+           });
+         }}>
+           <fieldset><legend>Akkustand</legend>
+             <label><input type="checkbox" name="lowBatteryEnabled" defaultChecked={state.dockingSettings.lowBatteryEnabled}/> Bei niedrigem Akku automatisch laden</label>
+             <label>Bei oder unter <input aria-label="Akkuschwelle in Prozent" type="number" name="batteryPercent" required min="1" max="100" defaultValue={state.dockingSettings.batteryPercent}/> %</label>
+           </fieldset>
+           <fieldset><legend>Inaktivität</legend>
+             <label><input type="checkbox" name="idleEnabled" defaultChecked={state.dockingSettings.idleEnabled}/> Bei Inaktivität automatisch laden</label>
+             <label>Nach <input aria-label="Inaktivität in Minuten" type="number" name="idleMinutes" required min="1" max="1440" defaultValue={state.dockingSettings.idleMinutes}/> Minuten</label>
+           </fieldset>
+           <button disabled={!connected}>Ladeoptionen speichern</button>
+         </form>
+       </section>}
        {state?.lidar&&<section><h2>LiDAR</h2>
         <label><input type="checkbox" checked={state.lidar.enabled} disabled={!connected} onChange={event=>{
           const enabled=event.currentTarget.checked;

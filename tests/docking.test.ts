@@ -1,0 +1,131 @@
+import {test,type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {Robot} from '../software/server/robot.ts';
+import {Store} from '../software/server/store.ts';
+import {defaultDocking,type Pose} from '../software/server/schema.ts';
+import {dockSegmentFree,segmentFree} from '../software/server/planning.ts';
+import {corridor} from '../software/server/corridor.ts';
+
+function fixture(t:TestContext,simulated:boolean) {
+  const directory=mkdtempSync(join(tmpdir(),'xplorer-docking-'));
+  const store=new Store(directory);
+  const robot=new Robot(store,simulated);
+  t.after(()=>{robot.stop();store.db.close();rmSync(directory,{recursive:true,force:true});});
+  store.createFloor('Test');
+  const map=store.saveDraft('Test',{width:60,height:60,resolution:.1,origin:{x:-3,y:-3},cells:Array(3600).fill(0)});
+  store.activate(map.floor,map.id);
+  robot.select(map.floor);
+  robot.pose={x:1,y:0,heading:Math.PI};
+  robot.command('remember-position',{name:'Ladestation',revision:map.id,dock:{...robot.pose,heading:0}});
+  const dock=store.revision(robot.revision!).annotations[0];
+  assert.deepEqual(dock,{kind:'dock',name:'Ladestation',approach:{x:1,y:0,heading:0},finalApproach:true});
+  robot.pose={x:-.5,y:0,heading:0};
+  return robot;
+}
+
+for(const trigger of ['battery','idle'] as const){
+  test(`automatic docking with only the ${trigger} trigger enabled`,async t=>{
+    const robot=fixture(t,true);
+    robot.simulatedBattery=15;
+    robot.dockingTick(false,performance.now()+120_000);
+    assert.equal(robot.job,null);
+    robot.setDocking({...defaultDocking,lowBatteryEnabled:trigger==='battery',idleEnabled:trigger==='idle',idleMinutes:1});
+    const now=performance.now()+120_000;
+    robot.dockingTick(true,now);
+    assert.equal(robot.job,null);
+    robot.dockingTick(false,now+61_000);
+    const job=robot.job!;
+    assert.equal(job.action,'dock');
+    for(let i=0;i<100&&job.status==='running';i++)await delay(35);
+    assert.equal(job.status,'completed');
+    assert.equal(job.route?.points.at(-2)?.x,.7);
+    assert.deepEqual(robot.pose,{x:1,y:0,heading:0});
+    assert.equal(robot.state().telemetry.charging,true);
+  });
+}
+
+test('docking retries the same final segment and requires fresh electrical contact to complete', {timeout:20_000},async t=>{
+  const robot=fixture(t,false);
+  const legs:{target:Pose;straight:boolean}[]=[];
+  let electricalContact=false;
+  const timer=setInterval(()=>robot.updatePower({voltage:12,current:electricalContact?-.3:.2,observedAt:Date.now()}),100);
+  t.after(()=>clearInterval(timer));
+  robot.hardwareNavigation=async(_map,path,_signal,_align,_failure,straight=false)=>{
+    const target=path.at(-1)!;
+    legs.push({target,straight});
+    robot.pose=target;
+    if(legs.length===4)electricalContact=true;
+    return .3;
+  };
+  robot.command('dock',{name:'Ladestation',revision:robot.revision});
+  const job=robot.job!;
+  while(legs.length<4&&job.status==='running')await delay(100);
+  assert.equal(job.status,'running');
+  assert.deepEqual(legs.map(({target,straight})=>[target.x,target.heading,straight]),[
+    [.7,0,false],[1,0,true],[.7,0,true],[1,0,true]
+  ]);
+  while(job.status==='running')await delay(100);
+  assert.equal(job.status,'completed');
+  assert.equal(robot.state().telemetry.charging,true);
+});
+
+for(const blocked of [false,true]){
+  test(`automatic docking selects the nearest reachable station (nearest blocked: ${blocked})`,async t=>{
+    const robot=fixture(t,true);
+    const origin=robot.pose!;
+    robot.pose={x:.2,y:.5,heading:Math.PI};
+    robot.command('remember-position',{name:'Nah',revision:robot.revision,dock:robot.pose});
+    if(blocked){
+      const map=robot.store.revision(robot.revision!);
+      robot.editMap(map,map.grid,[...map.annotations,{kind:'keep-out',name:'Sperre',vertices:[
+        {x:.15,y:.45},{x:.25,y:.45},{x:.25,y:.55},{x:.15,y:.55}
+      ]}]);
+    }
+    robot.pose=origin;
+    robot.simulatedBattery=15;
+    robot.setDocking({...defaultDocking,lowBatteryEnabled:true});
+    robot.dockingTick(false);
+    const job=robot.job!;
+    for(let i=0;i<100&&job.status==='running';i++)await delay(35);
+    assert.equal(job.status,'completed',job.detail);
+    assert.equal(job.route?.points.at(-1)?.x,blocked?1:.2);
+  });
+}
+
+test('a station can be saved on a white centerline without authorizing a drive through insufficient clearance',async t=>{
+  const robot=fixture(t,true);
+  const map=robot.store.revision(robot.revision!);
+  const cells=map.grid.cells.map((cell,index)=>Math.floor(index/map.grid.width)===31?-1:cell);
+  robot.editMap(map,{...map.grid,cells},[]);
+  robot.pose={x:1,y:.04,heading:0};
+  robot.command('remember-position',{name:'Schmale Anfahrt',revision:robot.revision,dock:robot.pose});
+  assert.equal(robot.store.revision(robot.revision!).annotations[0].kind,'dock');
+  robot.command('dock',{});
+  const job=robot.job!;
+  await delay(20);
+  assert.equal(job.status,'blocked');
+  assert.equal(job.route,undefined);
+});
+
+test('ordinary navigation and docking fit a 26 cm corridor in either orientation',()=>{
+  for(const vertical of [false,true]){
+    const grid={width:51,height:51,resolution:.02,origin:{x:-.51,y:-.51},
+      cells:Array.from({length:51*51},(_,i)=>{
+        const lane=vertical?i%51:Math.floor(i/51);
+        return lane>=19&&lane<=31?0:100;
+      })};
+    const map={id:'test',floor:'Test',grid,annotations:[]};
+    const target=vertical?{x:0,y:.30,heading:Math.PI/2}:{x:.30,y:0,heading:0};
+    const from={x:0,y:0,heading:target.heading};
+    assert.equal(dockSegmentFree(map,from,target),true);
+    assert.equal(segmentFree(map,from,target),true);
+    assert.deepEqual(corridor(map,from,target)?.at(-1),target);
+    grid.cells[vertical?25*51+19:19*51+25]=100;
+    assert.equal(dockSegmentFree(map,from,target),false);
+    assert.equal(segmentFree(map,from,target),false);
+  }
+});

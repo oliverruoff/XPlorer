@@ -249,6 +249,52 @@ try {
   await button('Speichern').click();
   await button('Fensterplatz').waitFor({timeout:5000});
   assert.deepEqual(robot.store.revision(robot.revision).annotations.find(a=>a.name==='Fensterplatz').pose,savedPose);
+  await button('＋ Aktuelle Position speichern').click();
+  const dockDialog=page.getByRole('dialog',{name:'Position speichern'});
+  await dockDialog.getByLabel('Wie soll die Position heißen?').fill('Pogo-Dock');
+  await dockDialog.getByLabel('Als Ladestation speichern').check();
+  assert.equal(await dockDialog.getByRole('button',{name:'Speichern',exact:true}).isEnabled(),false);
+  const dockCanvas=dockDialog.getByLabel('Anfahrpfeil einstellen').locator('canvas');
+  const dockBox=await dockCanvas.boundingBox();
+  const dockCheckbox=dockDialog.getByLabel('Als Ladestation speichern');
+  const checkboxBox=await dockCheckbox.boundingBox();
+  const checkboxText=await dockDialog.getByText('Als Ladestation speichern',{exact:true}).boundingBox();
+  assert.ok(Math.abs(checkboxBox.y+checkboxBox.height/2-checkboxText.y-checkboxText.height/2)<3);
+  assert.ok(checkboxText.x-checkboxBox.x-checkboxBox.width<=12);
+  assert.ok(await dockCanvas.evaluate(canvas=>{
+    const {width,height}=canvas;
+    const {data}=canvas.getContext('2d').getImageData(0,0,width,height);
+    let left=width,right=0,top=height,bottom=0;
+    for(let i=0;i<data.length;i+=4)if(data[i]>190&&data[i+1]<90&&data[i+2]<110){
+      const x=i/4%width,y=Math.floor(i/4/width);
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+    }
+    return Math.hypot(right-left,bottom-top)>.17*width&&right>left&&bottom>top;
+  }));
+  const beforeZoom=await dockCanvas.getAttribute('width');
+  await dockDialog.getByRole('button',{name:'Verkleinern',exact:true}).click();
+  assert.notEqual(await dockCanvas.getAttribute('width'),beforeZoom);
+  await dockDialog.getByRole('button',{name:'Vergrößern',exact:true}).click();
+  assert.equal(await dockCanvas.getAttribute('width'),beforeZoom);
+  await screenshot('ladestation-detail');
+  const initialArrow=await dockCanvas.evaluate(canvas=>canvas.toDataURL());
+  await page.mouse.move(dockBox.x+dockBox.width*.25,dockBox.y+dockBox.height*.55);
+  await page.mouse.down();
+  assert.notEqual(await dockCanvas.evaluate(canvas=>canvas.toDataURL()),initialArrow);
+  await page.mouse.move(dockBox.x+dockBox.width*.15,dockBox.y+dockBox.height*.5);
+  await page.mouse.up();
+  const direction=await dockDialog.getByRole('slider').boundingBox();
+  await page.mouse.click(direction.x+direction.width/2,direction.y+direction.height/2);
+  const [savedDock]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith('/api/command/remember-position')),
+    dockDialog.getByRole('button',{name:'Speichern',exact:true}).click()
+  ]);
+  assert.ok(savedDock.ok(),await savedDock.text());
+  await page.getByRole('button',{name:/Ladestation.*Pogo-Dock/}).waitFor();
+  const dock=robot.store.revision(robot.revision).annotations.find(a=>a.name==='Pogo-Dock');
+  assert.equal(dock.kind,'dock');
+  assert.equal(dock.finalApproach,true);
+  assert.ok(Math.abs(dock.approach.heading)<.25);
   robot.setMode('autonomous');
   await page.locator('.easy-rooms button:enabled').first().waitFor({timeout:5000});
   const canvas=await page.locator('.easy-map canvas').boundingBox();
@@ -395,6 +441,13 @@ try {
   assert.equal(preview.headers()['content-type'],'audio/wav');
   await page.getByLabel('Menu',{exact:true}).click();
   await page.getByRole('button',{name:'Settings',exact:true}).click();
+  await page.getByLabel('Bei niedrigem Akku automatisch laden').check();
+  await page.getByLabel('Akkuschwelle in Prozent').fill('25');
+  await page.getByLabel('Bei Inaktivität automatisch laden').check();
+  await page.getByLabel('Inaktivität in Minuten').fill('35');
+  await button('Ladeoptionen speichern').click();
+  await waitUntil(()=>robot.dockingSettings.batteryPercent===25);
+  assert.deepEqual(robot.dockingSettings,{lowBatteryEnabled:true,batteryPercent:25,idleEnabled:true,idleMinutes:35});
   const words=page.getByRole('list',{name:'Wake words'});
   await words.getByText('Explorer',{exact:true}).waitFor();
   await page.getByLabel('New wake word').fill('Hello robot');
@@ -417,6 +470,14 @@ try {
   await page.getByRole('button',{name:'Logs',exact:true}).click();
   await page.getByRole('heading',{name:'Voice logs'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Stop',exact:true}).count(),0);
+  await open('Cockpit');
+  await page.getByRole('button',{name:'Power options',exact:true}).click();
+  const [dockResponse]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith('/api/command/dock')),
+    page.getByRole('button',{name:'⚡ Zur Ladestation fahren',exact:true}).click()
+  ]);
+  assert.equal((await dockResponse.json()).action,'dock');
+  await page.getByLabel('Navigationsstatus').getByText('Ladekontakt bestätigt',{exact:true}).first().waitFor();
   assert.deepEqual(errors,[]);
   console.log('Browser smoke test passed');
 } finally {

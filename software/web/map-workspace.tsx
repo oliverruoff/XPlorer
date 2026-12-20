@@ -4,11 +4,13 @@ import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
 import {inside} from '../server/planning.ts';
+import {dockBearing} from '../docking.ts';
 import {corridor} from '../server/corridor.ts';
 import {carpetPlan} from '../server/carpet.ts';
 import type {Robot} from '../server/robot.ts';
 import {LiveKey,useOverlay} from './live-overlay.tsx';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
+import {DockApproachEditor} from './dock-approach-editor.tsx';
 import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
@@ -25,7 +27,7 @@ type MappingCheck=keyof typeof mappingComponents;
 const mappingCheckNames=Object.keys(mappingComponents) as MappingCheck[];
 type LibraryEntry={active:string|null;map:Revision};
 type Editor={base:Revision;grid:Grid;entries:Annotation[];step:number;creating:boolean};
-type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null;angle:number};
+type Drawing={kind:Annotation['kind'];index:number|null;name:string;points:MapPoint[];boundary:boolean;arrival:MapPoint|null;angle:number;dockAngle?:number};
 const steps=['LiDAR-Aufnahme','Räume','No-Go-Zonen & Teppiche','Interessante Orte','Übersicht'];
 const kinds={carpet:'Teppich',room:'Raum','keep-out':'No-Go-Zone',poi:'Interessanter Ort',pose:'Gespeicherte Position',dock:'Ladestation'};
 const stageKinds=['room','keep-out','poi'] as const;
@@ -37,7 +39,7 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
     entry?.kind==='poi'?[entry.center,{x:entry.center.x+entry.radius,y:entry.center.y}]:
     entry?.kind==='pose'?[entry.pose]:entry?.kind==='dock'?[entry.approach]:[];
   return {kind,index,name:entry?.name??'',points,boundary:false,arrival:entry?.kind==='room'?entry.arrival:null,
-    angle:entry?.kind==='pose'?entry.pose.heading:0};
+    angle:entry?.kind==='pose'?entry.pose.heading:0,dockAngle:entry?.kind==='dock'&&entry.finalApproach?entry.approach.heading:undefined};
 }
 
 export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed}:{
@@ -80,6 +82,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
+  const dockTip=drawing?.kind==='dock'?drawing.points[0]:undefined;
   const {areas,display}=useCarpets(map,api,connected);
   const step=editor?.step??0;
   const stageKind=step>=1&&step<=3?stageKinds[step-1]:null;
@@ -174,14 +177,14 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   function updateDrawing() {
     if(!drawing||!editor) return;
     const {kind,name,points,arrival,index}=drawing;
-    if(kind==='pose'&&editor.entries.some((entry,i)=>i!==index&&entry.name.toLowerCase()===name.trim().toLowerCase())){
+    if((kind==='pose'||kind==='dock')&&editor.entries.some((entry,i)=>i!==index&&entry.name.toLowerCase()===name.trim().toLowerCase())){
       setError('Dieser Name ist bereits vergeben.');return;
     }
     const first=points[0],last=points.at(-1);
     const shape=kind==='room'?{vertices:points,arrival:arrival&&heading(arrival)}:
       kind==='keep-out'||kind==='carpet'?{vertices:points}:
       kind==='poi'?{center:first,radius:first&&last&&Math.hypot(last.x-first.x,last.y-first.y)}:
-      kind==='dock'?{approach:first&&heading(first)}:{pose:first&&{...first,heading:drawing.angle}};
+      kind==='dock'?{approach:first&&{...first,heading:drawing.dockAngle},finalApproach:true}:{pose:first&&{...first,heading:drawing.angle}};
     const result=annotation.safeParse({kind,name,...shape});
     if(!result.success) {
       setError(kind==='poi'?'Setze einen Mittelpunkt und einen Randpunkt im Abstand von 5 cm bis 5 m.':
@@ -217,6 +220,12 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
       const result=corridor(map,heading(start),heading(point));
       setPath(result?[start,...carpetPlan(map,heading(start),result)]:null);
     }
+  }
+
+  function aimDock(tail:MapPoint){
+    if(!drawing?.points[0])return;
+    const dockAngle=dockBearing(drawing.points[0],tail);
+    if(dockAngle!==undefined){setDrawing({...drawing,dockAngle});setError('');}
   }
 
   function save(editor:Editor) {
@@ -413,6 +422,16 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </div>}
           {drawing&&<div className="map-instructions map-drawing" style={{borderInlineStartColor:`var(${mapColors[drawing.kind]})`}}>
             <label>Name für {kinds[drawing.kind]}<input maxLength={80} value={drawing.name} onChange={event=>setDrawing({...drawing,name:event.target.value})} autoFocus/></label>
+            {(drawing.kind==='pose'||drawing.kind==='dock')&&<label className="dock-checkbox">
+              <input type="checkbox" checked={drawing.kind==='dock'} onChange={event=>{
+                setError('');
+                setDrawing({...drawing,kind:event.target.checked?'dock':'pose'});
+              }}/><span>Als Ladestation speichern</span>
+            </label>}
+            {drawing.kind==='dock'&&drawing.points.length>0&&<label>Anfahrtrichtung: {Math.round((drawing.dockAngle??0)*180/Math.PI)}°
+              <input type="range" min="-180" max="180" value={Math.round((drawing.dockAngle??0)*180/Math.PI)}
+                onChange={event=>setDrawing({...drawing,dockAngle:Number(event.target.value)*Math.PI/180})}/>
+            </label>}
             {drawing.kind==='pose'&&<label>Ausrichtung: {Math.round(drawing.angle*180/Math.PI)}°
               <input type="range" min="-180" max="180" value={Math.round(drawing.angle*180/Math.PI)}
                 onChange={event=>setDrawing({...drawing,angle:Number(event.target.value)*Math.PI/180})}/>
@@ -421,19 +440,23 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               'Wähle das Navigationsziel: Klicke im Raum auf die Stelle, an der der Roboter ankommen soll.'):
               isPolygon(drawing.kind)?`Klicke die Eckpunkte der Reihe nach an. Ab drei Punkten schließt sich die Fläche. (${drawing.points.length} gesetzt)`:
               drawing.kind==='poi'?(drawing.points.length===1?'Klicke auf den Rand des gewünschten Bereichs.':'Setze den Mittelpunkt oder klicke erneut, um den Kreis neu zu zeichnen.'):
-               'Klicke auf die gewünschte Position.'}</p>
+               drawing.kind==='dock'?(drawing.points.length?
+                 '2. Ziehe den weißen Griff auf die Anfahrseite. Der 30-cm-Pfeil zeigt zum festen roten Ladepunkt.':
+                 '1. Tippe auf den Ladepunkt. Dort wird die Pfeilspitze fixiert.'):'Klicke auf die gewünschte Position.'}</p>
             {drawing.kind==='room'&&<small>{drawing.boundary?
               `Wenn du den Roboter ${drawing.name.trim()?`in „${drawing.name.trim()}“`:'in diesen Raum'} schickst, fährt er zu diesem Punkt. Wähle eine freie, gut erreichbare Stelle mit Abstand zu Wänden und Möbeln.`:
               'Schritt 1 von 2: Raumumriss zeichnen. Danach legst du das Navigationsziel im Raum fest.'}</small>}
             <div className="map-actions">
               <button onClick={()=>{setDrawing(null);setError('');}}>Abbrechen</button>
               <button disabled={!drawing.points.length} onClick={()=>{
-                setDrawing(drawing.boundary?{...drawing,boundary:false,arrival:null}:{...drawing,points:drawing.points.slice(0,-1),arrival:null});setError('');
+                setDrawing(drawing.boundary?{...drawing,boundary:false,arrival:null}:{...drawing,points:drawing.points.slice(0,-1),arrival:null,dockAngle:undefined});setError('');
               }}>{drawing.boundary?'Ecken weiter bearbeiten':'Letzten Punkt entfernen'}</button>
-              {drawing.points.length>0&&<button onClick={()=>setDrawing({...drawing,points:[],arrival:null,boundary:false})}>Neu zeichnen</button>}
+              {drawing.points.length>0&&<button onClick={()=>setDrawing({...drawing,points:[],arrival:null,boundary:false,dockAngle:undefined})}>Neu zeichnen</button>}
               {drawing.kind==='room'&&!drawing.boundary?<button className="map-primary" disabled={drawing.points.length<3} onClick={()=>setDrawing({...drawing,boundary:true})}>Weiter: Navigationsziel wählen</button>:
                 <button className="map-primary" disabled={!drawing.name.trim()||(drawing.kind==='room'?!drawing.arrival:
-                  isPolygon(drawing.kind)?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:!drawing.points.length)} onClick={updateDrawing}>{kinds[drawing.kind]} übernehmen</button>}
+                  isPolygon(drawing.kind)?drawing.points.length<3:drawing.kind==='poi'?drawing.points.length<2:
+                  !drawing.points.length||drawing.kind==='dock'&&drawing.dockAngle===undefined)} onClick={updateDrawing}>
+                  {drawing.kind==='dock'?'3. Ladestation übernehmen':`${kinds[drawing.kind]} übernehmen`}</button>}
             </div>
           </div>}
           {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
@@ -441,7 +464,11 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
              <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map} pose={visibleRobot} lastKnownPose={lastKnownPose}/></Suspense>
           </details>}
           {overlay&&<LiveKey/>}
-          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas overlay={overlay} grid={editor?.grid??map.grid} theme={theme} annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
+          {dockTip?<DockApproachEditor map={{...map,grid:editor?.grid??map.grid,annotations:entries}}
+            theme={theme} tip={{...dockTip,heading:drawing?.dockAngle??0}} onAim={busy?undefined:aimDock}/>:
+          <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}>
+            <MapCanvas overlay={overlay} grid={editor?.grid??map.grid} theme={theme}
+              annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
             cellPixels={editor&&step===5?cellPixels:undefined}
              marks={drawing?.points} drawing={drawing?.kind} robot={visibleRobot??lastKnownPose} lastKnown={!visibleRobot} arrival={drawnArrival} start={start} goal={goal} path={path}
             onPoint={drawing||testing?putPoint:undefined}
@@ -450,20 +477,20 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               previousPaint.current=point;
               setEditor(current=>current?{...current,grid:paintGrid(current.grid,from,point,brushSize,brush)}:current);
             }:undefined}
-            onPaintStart={()=>{if(editor) {setUndo(current=>[...current.slice(-29),editor.grid]);setRedo([]);previousPaint.current=null;}}}
-            onPaintEnd={()=>{previousPaint.current=null;}}/></div>
+            onPaintStart={()=>{if(editor&&step===5) {setUndo(current=>[...current.slice(-29),editor.grid]);setRedo([]);previousPaint.current=null;}}}
+            onPaintEnd={()=>{previousPaint.current=null;}}/></div>}
           <div className="map-legend" aria-label="Kartenlegende">
             <span style={{color:`var(${mapColors.carpet})`}}>● Teppich · manuell</span><CarpetKey count={areas.length}/>
             <span style={{color:`var(${mapColors.room})`}}>● Raum</span><span style={{color:`var(${mapColors['keep-out']})`}}>● No-Go-Zone</span>
             <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>
-            <span style={{color:`var(${mapColors.pose})`}}>● Gespeicherte Position</span>{testing&&<span className="map-route-key">━ Testroute</span>}
+            <span style={{color:`var(${mapColors.pose})`}}>● Gespeicherte Position</span><span>⚡ Ladestation</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>
           {!editor&&!testing&&<div className="map-instructions">
             <h3>Gespeicherte Positionen</h3>
-            <ul className="map-features">{entries.map((entry,index)=>entry.kind==='pose'&&
-              <li key={index}><strong>{entry.name}</strong><small>{Math.round(entry.pose.heading*180/Math.PI)}°</small>
+            <ul className="map-features">{entries.map((entry,index)=>(entry.kind==='pose'||entry.kind==='dock')&&
+              <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?'⚡ Ladestation':`${Math.round(entry.pose.heading*180/Math.PI)}°`}</small>
                 <button disabled={busy} aria-label={`Position „${entry.name}“ bearbeiten`}
-                  onClick={()=>beginEdit(map,false,editDrawing('pose',index,entry))}>Bearbeiten</button>
+                  onClick={()=>beginEdit(map,false,editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
                 <DeletePosition name={entry.name} disabled={busy||!connected}
                   onDelete={()=>save({base:map,grid:map.grid,entries:entries.filter((_,i)=>i!==index),step:4,creating:false})}/>
               </li>)}</ul>

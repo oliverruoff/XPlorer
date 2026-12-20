@@ -121,6 +121,9 @@
 .easy-dialog form{display:block;margin:0}
 .easy-dialog label{display:block;font-weight:600}
 .easy-dialog input{display:block;width:100%;margin:12px 0 18px;font-size:16px;background:#eff4fa;color:#182337}
+.easy-save-dialog{max-height:92dvh;overflow:auto}
+.easy-save-dialog .dock-checkbox{margin-block:4px 14px}
+.easy-save-dialog ol{padding-inline-start:1.5em}
 .easy-dialog div{display:flex;justify-content:flex-end;gap:8px}
 .easy-dialog button{background:#edf3fa;color:#244466;border:0;border-radius:13px;padding:12px}
 .easy-dialog button:last-child{background:#1769cf;color:white}

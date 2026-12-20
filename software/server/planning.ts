@@ -1,5 +1,5 @@
 import type {Pose, Revision} from './schema.ts';
-import {chassisRadius,clearance} from './chassis.ts';
+import {navigationRadius} from './chassis.ts';
 type Point = Pick<Pose,'x'|'y'>;
 export function mapCell({origin,resolution,width,height,cells}:Revision['grid'],point:Point) {
   const col=Math.floor((point.x-origin.x)/resolution),row=Math.floor((point.y-origin.y)/resolution);
@@ -22,12 +22,12 @@ export function navigationGrid(map:Revision,extra=0) {
   };
   const center=(id:number)=>({x:origin.x+(id%width+.5)*resolution,y:origin.y+(Math.floor(id/width)+.5)*resolution});
   const keepOut=map.annotations.filter(a=>a.kind==='keep-out');
-  const clearanceRadius=chassisRadius+clearance+Math.max(0,extra);
+  const clearanceRadius=navigationRadius+Math.max(0,extra);
   const radius=Math.ceil(clearanceRadius/resolution);
   const offsets:Point[]=[];
   for(let y=-radius;y<=radius;y++) for(let x=-radius;x<=radius;x++) {
     const gap=Math.hypot(Math.max(0,Math.abs(x)-.5),Math.max(0,Math.abs(y)-.5))*resolution;
-    if(gap<=clearanceRadius) offsets.push({x,y});
+    if(gap<clearanceRadius-1e-9) offsets.push({x,y});
   }
   const checked=new Map<number,boolean>();
   const free=(id:number)=>{
@@ -55,6 +55,33 @@ export function navigationGrid(map:Revision,extra=0) {
 
 export function segmentFree(map:Revision,from:Point,to:Point,extra=0) {
   return navigationGrid(map,extra).segment(from,to);
+}
+
+export function dockSegmentFree(map:Revision,from:Point,to:Pose) {
+  const {origin,resolution,width,height,cells}=map.grid;
+  const c=Math.cos(to.heading),s=Math.sin(to.heading);
+  const x=(from.x+to.x)/2,y=(from.y+to.y)/2;
+  const dx=to.x-from.x,dy=to.y-from.y;
+  const halfLength=navigationRadius+Math.abs(dx*c+dy*s)/2;
+  const halfWidth=navigationRadius+Math.abs(-dx*s+dy*c)/2;
+  const extentX=Math.abs(c)*halfLength+Math.abs(s)*halfWidth;
+  const extentY=Math.abs(s)*halfLength+Math.abs(c)*halfWidth;
+  const minCol=Math.floor((x-extentX-origin.x)/resolution+1e-8);
+  const maxCol=Math.ceil((x+extentX-origin.x)/resolution-1e-8)-1;
+  const minRow=Math.floor((y-extentY-origin.y)/resolution+1e-8);
+  const maxRow=Math.ceil((y+extentY-origin.y)/resolution-1e-8)-1;
+  if(minCol<0||minRow<0||maxCol>=width||maxRow>=height)return false;
+  const keepOut=map.annotations.filter(zone=>zone.kind==='keep-out');
+  // Test intersection against grid cells in both axes of the swept rectangle.
+  const cellReach=(Math.abs(c)+Math.abs(s))*resolution/2;
+  for(let row=minRow;row<=maxRow;row++)for(let col=minCol;col<=maxCol;col++){
+    const center={x:origin.x+(col+.5)*resolution,y:origin.y+(row+.5)*resolution};
+    const offsetX=center.x-x,offsetY=center.y-y;
+    if(Math.abs(offsetX*c+offsetY*s)>=halfLength+cellReach-1e-9||
+      Math.abs(-offsetX*s+offsetY*c)>=halfWidth+cellReach-1e-9)continue;
+    if(cells[row*width+col]!==0||keepOut.some(zone=>inside(center,zone.vertices)))return false;
+  }
+  return true;
 }
 
 export function smoothPath(map:Revision,start:Pose,path:Pose[],extra=0) {

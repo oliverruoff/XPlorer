@@ -4,6 +4,7 @@ import {loadXPlorer} from './xplorer-model.ts';
 import {ribbon,walls} from './map-mesh.ts';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import type {Pose,Revision} from '../server/schema.ts';
+import {dockApproachDistance} from '../docking.ts';
 
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
@@ -92,7 +93,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     for(const a of [...pinned,...rooms,...other]){
       const element=document.createElement('span');
       element.className='easy-label';
-      element.textContent=a.name;
+      element.textContent=a.kind==='dock'?`⚡ ${a.name}`:a.name;
       host.append(element);
       const anchor='vertices' in a
         ?a.vertices.reduce((c,v)=>({x:c.x+v.x/a.vertices.length,y:c.y+v.y/a.vertices.length}),{x:0,y:0})
@@ -113,11 +114,32 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
         pin.setAttribute('aria-hidden','true');
         host.append(pin);
         labels.unshift({element:pin,point,kind:'pin'});
-      }else if(!('vertices' in a)){
-        const pin=new T.Mesh(new T.RingGeometry(.05,.14,32),new T.MeshBasicMaterial({color:0x125593,side:T.DoubleSide}));
-        pin.rotation.x=-Math.PI/2;pin.position.copy(world(anchor,.01));scene.add(pin);
       }
     }
+  }
+  for(const a of map.annotations)if(a.kind==='dock'){
+    const marker=new T.Group();
+    marker.position.copy(world(a.approach,.035));
+    marker.rotation.y=a.approach.heading;
+    const red=new T.MeshBasicMaterial({color:0xf32b40,depthTest:false,depthWrite:false,side:T.DoubleSide});
+    const white=new T.MeshBasicMaterial({color:0xffffff,depthTest:false,depthWrite:false,side:T.DoubleSide});
+    const add=(geometry:T.BufferGeometry,material:T.Material,order:number)=>{
+      const mesh=new T.Mesh(geometry,material);
+      mesh.rotation.x=-Math.PI/2;
+      mesh.renderOrder=order;
+      marker.add(mesh);
+    };
+    if(a.finalApproach){
+      const head=new T.Shape();
+      head.moveTo(-dockApproachDistance,-.025);
+      head.lineTo(-.11,-.025);head.lineTo(-.11,-.072);head.lineTo(0,0);
+      head.lineTo(-.11,.072);head.lineTo(-.11,.025);head.lineTo(-dockApproachDistance,.025);
+      head.closePath();
+      add(new T.ShapeGeometry(head),red,12);
+    }
+    add(new T.CircleGeometry(.039,24),white,13);
+    add(new T.CircleGeometry(.027,24),red,14);
+    scene.add(marker);
   }
   if(overview&&rooms.length){
     bounds.setFromPoints(rooms.flatMap(room=>room.vertices.map(v=>world(v))));

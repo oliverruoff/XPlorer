@@ -4,10 +4,12 @@ import type {Pose,Revision} from '../server/schema.ts';
 import type {ScanSample} from '../server/hardware.ts';
 import {LidarView} from './live-sensors.tsx';
 import {RecoveryChat} from './recovery-chat.tsx';
-import {MapCanvas,type MapPoint} from './map-canvas.tsx';
+import {cropMap,MapCanvas,type MapPoint} from './map-canvas.tsx';
+import {DockApproachEditor} from './dock-approach-editor.tsx';
 import {TripCard} from './trip-card.tsx';
 import './easy.css';
 import {DeletePosition} from './position-delete.tsx';
+import {dockBearing} from '../docking.ts';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 type Goal=MapPoint&{name?:string;saved?:boolean};
 
@@ -43,7 +45,7 @@ function RoutePreview({map,path,goal,theme}:{map:Revision;path:Pose[];goal:Goal;
     return ()=>observer.disconnect();
   },[]);
   const grid=useMemo(()=>{
-    const {resolution,origin,width,height,cells}=map.grid;
+    const {resolution}=map.grid;
     // Include every bend, plus context beyond the endpoints even at the map edge.
     const extent=(axis:'x'|'y')=>{
       let min=goal[axis],max=min;
@@ -58,13 +60,7 @@ function RoutePreview({map,path,goal,theme}:{map:Revision;path:Pose[];goal:Goal;
     const margin=Math.max(.25,span*.13);
     const h=Math.ceil(Math.max(y.max-y.min+2*margin,(x.max-x.min+2*margin)/aspect)/resolution)+1;
     const w=Math.ceil(h*aspect);
-    const left=Math.round(((x.min+x.max)/2-origin.x)/resolution-w/2);
-    const bottom=Math.round(((y.min+y.max)/2-origin.y)/resolution-h/2);
-    return {...map.grid,width:w,height:h,origin:{...origin,x:origin.x+left*resolution,y:origin.y+bottom*resolution},
-      cells:Array.from({length:w*h},(_,i)=>{
-        const col=left+i%w,row=bottom+Math.floor(i/w);
-        return col>=0&&col<width&&row>=0&&row<height?cells[row*width+col]:-1;
-      })};
+    return cropMap(map.grid,{x:(x.min+x.max)/2,y:(y.min+y.max)/2},w,h);
   },[map,path,goal,aspect]);
   const distance=path.reduce((sum,p,i)=>i?sum+Math.hypot(p.x-path[i-1].x,p.y-path[i-1].y):0,0);
   return <>
@@ -101,6 +97,10 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const targetDialog=useRef<HTMLDialogElement>(null);
   const [name,setName]=useState('');
   const [saveError,setSaveError]=useState('');
+  const [savePose,setSavePose]=useState<Pose|null>(null);
+  const [saveRevision,setSaveRevision]=useState<string|null>(null);
+  const [isDock,setIsDock]=useState(false);
+  const [dockHeading,setDockHeading]=useState<number|null>(null);
   const [goal,setGoal]=useState<Goal|null>(null);
   const [preview,setPreview]=useState<Pose[]|null>(null);
   const [previewError,setPreviewError]=useState('');
@@ -132,10 +132,10 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     return ()=>{current=false};
   },[api,revision,connected,state?.mapUpdates]);
   const rooms=map?.annotations.filter(a=>a.kind==='room')??[];
-  const positions=map?.annotations.filter(a=>a.kind==='pose')??[];
+  const positions=map?.annotations.filter(a=>a.kind==='pose'||a.kind==='dock')??[];
   const job=state?.job;
   const busy=job&&(job.status==='running'||job.status==='paused');
-  const navigation=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action)?job:null;
+  const navigation=job&&['navigate-to','navigate-point','drive-distance','dock'].includes(job.action)?job:null;
   const trip=busy?navigation:null;
   const pose=connected?state?.pose:null;
   const lastKnownPose=map&&state?.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
@@ -178,13 +178,19 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     targetDialog.current?.showModal();
   }
   async function savePosition(){
-    if(!canSave||!name.trim())return;
+    if(!canSave||!name.trim()||revision!==saveRevision||isDock&&(!savePose||dockHeading===null))return;
     setPending(true);setSaveError('');
     try{
-      await api('command/remember-position',{name:name.trim(),revision});
+      await api('command/remember-position',{name:name.trim(),revision,
+        ...(isDock&&savePose&&dockHeading!==null?{dock:{...savePose,heading:dockHeading}}:{})});
       saveDialog.current?.close();
     }catch(reason){setSaveError((reason as Error).message)}
     finally{setPending(false)}
+  }
+  function aimDock(tail:MapPoint){
+    if(!savePose)return;
+    const heading=dockBearing(savePose,tail);
+    if(heading!==undefined){setDockHeading(heading);setSaveError('');}
   }
   async function send(path:string,body:unknown){
     setError('');setPending(true);
@@ -258,16 +264,35 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
        <RecoveryChat api={api} connected={connected}/>
       {!trip&&<button className="easy-save" disabled={!canSave} onClick={()=>{
-        setName('');setSaveError('');saveDialog.current?.showModal();
+         setName('');setSaveError('');setIsDock(false);setDockHeading(null);
+         setSavePose(pose??null);setSaveRevision(revision??null);saveDialog.current?.showModal();
       }}>＋ Aktuelle Position speichern</button>}
-      <dialog className="easy-dialog" ref={saveDialog} aria-label="Position speichern">
+       <dialog className="easy-dialog easy-save-dialog" ref={saveDialog} aria-label="Position speichern">
         <form onSubmit={event=>{event.preventDefault();void savePosition()}}>
-          <label>Wie soll die Position heißen?
+           <label>Wie soll die Position heißen?
             <input autoFocus required maxLength={80} value={name} onChange={event=>setName(event.target.value)}/>
-          </label>
-          {saveError&&<p role="alert">{saveError}</p>}
+           </label>
+           <label className="dock-checkbox">
+             <input type="checkbox" checked={isDock} onChange={event=>setIsDock(event.target.checked)}/>
+             <span>Als Ladestation speichern</span>
+           </label>
+           {isDock&&map&&savePose&&<>
+             <ol>
+               <li>Der rote Punkt ist der feste Ladepunkt.</li>
+               <li>Ziehe den weißen Griff auf die Anfahrseite. Der Pfeil bleibt 30 cm lang und zeigt zum Ladepunkt.</li>
+               <li>Prüfe die Richtung und speichere.</li>
+             </ol>
+             <DockApproachEditor map={map} theme={theme} tip={{...savePose,heading:dockHeading??savePose.heading}} onAim={aimDock}/>
+             <label>Anfahrtrichtung: {Math.round((dockHeading??savePose.heading)*180/Math.PI)}°
+               <input type="range" min="-180" max="180" value={Math.round((dockHeading??savePose.heading)*180/Math.PI)}
+                 onChange={event=>setDockHeading(Number(event.target.value)*Math.PI/180)}/>
+             </label>
+             {dockHeading===null&&<button type="button" onClick={()=>setDockHeading(savePose.heading)}>Aktuelle Roboterausrichtung übernehmen</button>}
+           </>}
+           {revision!==saveRevision&&<p role="alert">Die Karte hat sich geändert. Öffne den Dialog erneut.</p>}
+           {saveError&&<p role="alert">{saveError}</p>}
           <div><button type="button" onClick={()=>saveDialog.current?.close()}>Abbrechen</button>
-            <button disabled={!canSave||!name.trim()}>Speichern</button></div>
+             <button disabled={!canSave||!name.trim()||revision!==saveRevision||isDock&&dockHeading===null}>Speichern</button></div>
         </form>
       </dialog>
        <dialog className="easy-dialog navigation-confirmation" ref={targetDialog} aria-label="Fahrt bestätigen" onClose={()=>{
@@ -331,8 +356,9 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
       {map&&!rooms.length&&'Keine Räume hinterlegt.'}
       <h2>Gespeicherte Positionen</h2>
       <div className="easy-rooms">{map&&positions.map(position=><div className="easy-position" key={position.name}>
-        <button disabled={!enabled} onClick={()=>chooseTarget({...position.pose,name:position.name,saved:true})}>
-          {icon('drive')}{position.name}
+        <button disabled={!enabled||position.kind==='dock'&&!position.finalApproach}
+          onClick={()=>chooseTarget({...position.kind==='dock'?position.approach:position.pose,name:position.name,saved:true})}>
+          {position.kind==='dock'?<span aria-label="Ladestation">⚡</span>:icon('drive')}{position.name}
         </button>
         <DeletePosition name={position.name} disabled={!connected||busy||pending||!!state?.lease||state?.mode==='setup'||map.id!==revision}
           onDelete={()=>void send('map/edit',{id:map.id,annotations:map.annotations.filter(entry=>entry!==position)})}/>

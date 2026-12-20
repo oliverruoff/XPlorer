@@ -1,5 +1,5 @@
 import {navigationGrid} from './planning.ts';
-import {chassisRadius,clearance} from './chassis.ts';
+import {navigationRadius} from './chassis.ts';
 import type {Pose,Revision} from './schema.ts';
 
 export type Review={id:string;first:number;x:number;y:number;added:number[];cleared:number[];status:string};
@@ -40,7 +40,7 @@ export function reviewPatch(base:Revision,added:number[],cleared:number[],learne
   if(ids.length<3||ids.length>256||r<.025||added.some(i=>cells[i]!==0)||
     cleared.some(i=>cells[i]!==100||!learned.includes(i))||doorway(base,added))return null;
   const xs=ids.map(i=>i%width),ys=ids.map(i=>Math.floor(i/width));
-  const pad=Math.ceil((chassisRadius+clearance+1)/r)+2;
+  const pad=Math.ceil((navigationRadius+1)/r)+2;
   const x0=Math.max(0,Math.min(...xs)-pad),x1=Math.min(width-1,Math.max(...xs)+pad);
   const y0=Math.max(0,Math.min(...ys)-pad),y1=Math.min(height-1,Math.max(...ys)+pad);
   if((x1-x0+1)*(y1-y0+1)>12000)return null;
@@ -53,7 +53,7 @@ export function reviewPatch(base:Revision,added:number[],cleared:number[],learne
     if(!point)continue;
     const i=before.cell(point);
     if(before.free(i)&&!after.free(i))return null;
-    if(added.some(id=>{const p=before.center(id);return Math.hypot(p.x-point.x,p.y-point.y)<chassisRadius+clearance+(a.kind==='poi'?a.radius:.15);}))return null;
+    if(added.some(id=>{const p=before.center(id);return Math.hypot(p.x-point.x,p.y-point.y)<navigationRadius+(a.kind==='poi'?a.radius:.15);}))return null;
   }
   const neighbors=(i:number)=>[i-width,i+width,i-1,i+1].filter(j=>j%width>=x0&&j%width<=x1&&Math.floor(j/width)>=y0&&Math.floor(j/width)<=y1);
   const lost=new Set<number>(),rim=new Set<number>();

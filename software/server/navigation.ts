@@ -5,11 +5,11 @@ import {defaultCompanion,type Grid,type Pose,type Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
 import {corridor,replanCorridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
-import {inside,route,segmentFree,navigationGrid} from './planning.ts';
+import {dockSegmentFree,inside,route,segmentFree,navigationGrid} from './planning.ts';
 import {driveSpeeds,pivotWheelDuty} from '../drive-speed.ts';
 import {RollingFix} from './rolling-fix.ts';
 import {scanMatcher} from './scan-map.ts';
-import {chassisRadius,clearance,inChassis,lidarBehindAxle} from './chassis.ts';
+import {clearance,inChassis,lidarBehindAxle,navigationRadius} from './chassis.ts';
 import {liveMap,type Observe,type MovingBuffer} from './live-map.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
@@ -71,7 +71,7 @@ function checkedArc(pose:Pose,scan:ScanSample,error:number,length:number,segment
     if(r===null||r>.75)continue;
     const angle=(bin-180)*Math.PI/180+scan.yaw+pose.heading;
     const x=r*Math.cos(angle),y=r*Math.sin(angle);
-    if(sweep.some(p=>(p.x-x)**2+(p.y-y)**2<=(chassisRadius+clearance+.04)**2))return;
+    if(sweep.some(p=>(p.x-x)**2+(p.y-y)**2<=(navigationRadius+.04)**2))return;
   }
   return {error,left,right};
 }
@@ -96,10 +96,10 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
       range<=.20&&supportEchoBins.some(([first,last])=>index>=first&&index<=last)||
       range<=.11&&inChassis(x,y,-.01))) continue;
     const swept=gestureSweep?gestureSweep(x,y):turn===null
-      ?x*direction>=0&&x*direction<=forwardReach&&Math.abs(y)<=.1125+margin
+      ?x*direction>=0&&x*direction<=forwardReach&&Math.abs(y)<navigationRadius-1e-9
       :inChassis(x,y,margin)||sweep.some(({cos,sin})=>{
         const u=(x-lidarBehindAxle)*cos+y*sin+lidarBehindAxle,v=-(x-lidarBehindAxle)*sin+y*cos;
-        return inChassis(u,v,margin)||Math.hypot(u,v)<=chassisRadius+clearance+.005;
+        return inChassis(u,v,margin)||Math.hypot(u,v)<=navigationRadius+.005;
       });
     if(swept) return `LiDAR: Hindernis im Fahrbereich (${Math.round(range*100)} cm vom Sensor, ${Math.round(Math.abs(angle)*180/Math.PI)}° ${angle>=0?'links':'rechts'} von vorn)`;
     sectors.add(Math.floor((angle+Math.PI)/(Math.PI/6)));
@@ -157,6 +157,7 @@ class NoTravelProgress extends Error {}
 
 type NavigationIO={
   straightOnly?:boolean;
+  dockStraight?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   noProgressSeconds?:number;
@@ -363,7 +364,8 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       }
       if(io.straightOnly){
         // A distance request never authorizes a turn, detour or recovery manoeuvre.
-        const target=targets[0],c=Math.cos(start.heading),s=Math.sin(start.heading);
+        const target=targets[0],axis=io.dockStraight?target.heading:start.heading;
+        const c=Math.cos(axis),s=Math.sin(axis);
         const requested=(target.x-start.x)*c+(target.y-start.y)*s;
         const direction=requested<0?-1:1;
         const dx=pose.x-start.x,dy=pose.y-start.y;
@@ -372,8 +374,11 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(!Number.isFinite(remaining)||travelled<-.02||Math.abs(dx*s-dy*c)>.05||Math.abs(wrap(pose.heading-start.heading))>.15)
           throw Error('Geradeausfahrt gestoppt: Abweichung von der Fahrtrichtung.');
         if(remaining<-.05)throw Error('Streckenfahrt gestoppt: Ziel überschritten.');
-        if(remaining<=Math.min(.02,Math.abs(requested)*.1))return travelled;
-        if(!segmentFree(map,pose,target))throw Error('Gerade Strecke durch Live-Karte blockiert.');
+        if(io.dockStraight&&(Math.abs((pose.x-target.x)*s-(pose.y-target.y)*c)>.035||Math.abs(wrap(pose.heading-axis))>.13))
+          throw Error('Andocken gestoppt: Roboter ist neben dem Anfahrpfeil.');
+        if(remaining<=Math.min(io.dockStraight?.008:.02,Math.abs(requested)*.1))return travelled;
+        if(!(io.dockStraight?dockSegmentFree(map,pose,target):segmentFree(map,pose,target)))
+          throw Error('Gerade Strecke durch Live-Karte blockiert.');
         const duty=driveSpeeds.slow.maxDuty;
         const obstacle=scanObstruction(scan,null,duty,direction);
         if(obstacle)throw Error(obstacle);

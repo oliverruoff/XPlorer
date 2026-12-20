@@ -1,6 +1,6 @@
 import type {Pose,Revision} from './schema.ts';
 import type {ScanSample} from './hardware.ts';
-import {inChassis,chassisRadius,clearance} from './chassis.ts';
+import {inChassis,navigationRadius} from './chassis.ts';
 
 // Session-local evidence: never overwrite the learned map or its keep-out zones.
 export type Observe=(hits:Set<number>,free:Set<number>,now:number)=>void;
@@ -63,11 +63,11 @@ export function liveMap(base:Revision,observe?:Observe,movingBuffer?:MovingBuffe
       evidence.set(id,2);
       if(cells[id]!==100) { cells[id]=100; changed=true; }
     }
-    // The planner already expands obstacles by chassis radius and clearance.
+    // The planner already expands obstacles by the navigation radius.
     // Add the remaining distance around moving returns before checking the route.
     if(movingBuffer){
       const {ids,distance}=movingBuffer();
-      const radius=Math.max(0,distance-chassisRadius-clearance)/resolution;
+      const radius=Math.max(0,distance-navigationRadius)/resolution;
       const n=Math.floor(radius);
       for(const id of ids){
         const x=id%width,y=Math.floor(id/width);

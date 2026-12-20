@@ -1,4 +1,4 @@
-import {chassisRadius,clearance,lidarBehindAxle as offset} from './chassis.ts';
+import {clearance,navigationRadius,lidarBehindAxle as offset} from './chassis.ts';
 import {inside} from './planning.ts';
 import type {Pose,Revision} from './schema.ts';
 
@@ -17,13 +17,14 @@ export function localSpace(map:Revision,p:Pose){
     nearby.push({x:u-p.x,y:v-p.y});
   }
   const ax=offset*Math.cos(p.heading),ay=offset*Math.sin(p.heading);
+  const bodyRadius=navigationRadius-clearance;
   const gap=(x:number,y:number)=>{
     let best=.36**2;
     for(const point of nearby){
       const dx=Math.max(0,Math.abs(point.x-x)-r/2),dy=Math.max(0,Math.abs(point.y-y)-r/2);
       best=Math.min(best,dx*dx+dy*dy);
     }
-    return Math.sqrt(best)-chassisRadius;
+    return Math.sqrt(best)-bodyRadius;
   };
   function steering(bearing:number,remaining:number){
     if(remaining<.14||nearby.length===0)return bearing;
@@ -58,7 +59,7 @@ export function localSpace(map:Revision,p:Pose){
     for(let i=1;i<=4;i++){
       const a=p.heading+Math.sign(right-left)*.32*i/4;
       const d=(left===right?Math.sign(left)*.045*i/4:0)-offset;
-      if(gap(ax+d*Math.cos(a),ay+d*Math.sin(a))<clearance+.005)return false;
+      if(gap(ax+d*Math.cos(a),ay+d*Math.sin(a))<clearance-1e-9)return false;
     }
     return true;
   }
@@ -77,5 +78,5 @@ export function localSpace(map:Revision,p:Pose){
     const other=delta-Math.sign(delta)*Math.PI*2;
     return Math.abs(delta)>.12&&sweep(delta)<.035&&sweep(other)>.04?other:delta;
   }
-  return {steering,clear,alignment,openDisk:()=>gap(0,0)+chassisRadius>=.36};
+  return {steering,clear,alignment,openDisk:()=>gap(0,0)+bodyRadius>=.36};
 }

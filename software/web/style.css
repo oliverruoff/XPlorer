@@ -24,6 +24,7 @@
   --map-poi: #896229;
   --map-place: #735a9a;
   --map-route: #215ec7;
+  --map-dock: #df2035;
   --map-robot: #305b93;
   --map-robot-end: #287c82;
 }
@@ -52,6 +53,7 @@
   --map-poi: #e1bc81;
   --map-place: #cbb4f5;
   --map-route: #80aeff;
+  --map-dock: #ff4254;
   --map-robot: #35649d;
   --map-robot-end: #2b8588;
 }
@@ -82,7 +84,7 @@ a { color: inherit; text-underline-offset: .25em; }
   border: 1px solid var(--line); border-radius: 12px;
   color: var(--ink); background: var(--card); box-shadow: var(--shadow);
 }
-.power-popover { position-anchor: --power-button; }
+.power-popover { position-anchor: --power-button; width: min(230px,calc(100vw - 16px)); }
 .battery-menu { position-anchor: --battery-button; width: min(220px,calc(100vw - 16px)); }
 .header-popover:popover-open { display: grid; }
 .header-popover button { text-align: left; }
@@ -419,9 +421,18 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .map-capture-drive .drive-speed-selector { grid-template-rows:repeat(2,minmax(0,1fr)); }
 .map-drawing { border-inline-start:4px solid; }
 .map-drawing label { max-width:330px; margin-bottom:8px; }
+.easy-save-dialog .dock-checkbox,.map-drawing .dock-checkbox { display:flex; align-items:center; gap:9px; width:fit-content; cursor:pointer; }
+.dock-checkbox input[type=checkbox] { flex:0 0 auto; width:1rem; height:1rem; margin:0; accent-color:var(--accent); }
 .map-board { display:flex; justify-content:center; background:var(--well); border-radius:13px; padding:8px; margin:10px 0 6px; }
 #map .map-board canvas { display:block; width:auto; height:auto; max-width:100%; max-height:510px; margin:0; border:0; border-radius:7px; cursor:default; object-fit:contain; }
 #map .map-board canvas.map-interactive { cursor:crosshair; }
+.dock-approach-editor { width:min(100%,360px); margin:10px auto; }
+.dock-approach-editor figure { position:relative; margin:0 0 6px; background:var(--map-unknown); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.dock-approach-editor figure canvas,#map .dock-approach-editor figure canvas { display:block; width:100%!important; height:auto; margin:0; border:0; }
+.dock-approach-editor nav { position:absolute; top:7px; right:7px; display:flex; gap:4px; }
+.dock-approach-editor nav button,.easy-dialog .dock-approach-editor nav button:last-child { display:grid; place-items:center; width:30px; height:30px; min-height:0;
+  padding:0; border:1px solid var(--line); border-radius:5px; background:var(--card); color:var(--ink); font-size:17px; line-height:1; }
+.dock-approach-editor small { display:block; }
 .map-empty { min-height:180px; display:grid; align-content:center; background:var(--well); border-radius:13px; padding:24px; color:var(--muted); }
 .map-empty h2 { color:var(--ink); }
 .map-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:.83rem; }
