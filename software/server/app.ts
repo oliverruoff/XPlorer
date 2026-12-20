@@ -717,7 +717,20 @@ export async function createApp(options:Options) {
     robotName=name;
     return {name};
   });
+  let cpuTemperature:{celsius:number;observedAt:number}|null=null;
+  let nextCpuTemperatureRead=0;
   const dashboardState=()=>{
+    const now=Date.now();
+    if(!options.simulated&&now>=nextCpuTemperatureRead) {
+      nextCpuTemperatureRead=now+500;
+      try {
+        const raw=readFileSync('/sys/class/thermal/thermal_zone0/temp','utf8').trim();
+        const celsius=Number(raw)/1000;
+        cpuTemperature=raw&&Number.isFinite(celsius)?{celsius,observedAt:now}:null;
+      } catch {
+        cpuTemperature=null;
+      }
+    }
     const checks=mappingChecks();
     return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&motorAwake()&&!gestureRun,
        teachingMovement:!!teaching,movementVersion,textureSession:mappingSession,
@@ -726,8 +739,8 @@ export async function createApp(options:Options) {
         hubWaking:hubTarget===true&&!hubReady},
       lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,idle:lidarIdle(),ready:lidarReady(),error:lidarError}:undefined,
       mappingChecks:checks,mappingReady:hubReady&&Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
-      imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
-      wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
+       imu:imu&&now-imu.observedAt<1500?imu:null,imuRest:imuRest??null,cpuTemperature,
+       wheels:wheels&&now-wheels.observedAt<1500?wheels:null};
   };
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.addHook('preHandler',async req=>{

@@ -78,14 +78,15 @@ void telemetry(uint32_t now) {
   uint8_t imu[14], bus[2], shunt[2];
   const bool imuOk = readRegisters(imuAddress, 0x3b, imu, sizeof imu);
   const bool powerOk = readRegisters(powerAddress, 2, bus, 2) && readRegisters(powerAddress, 1, shunt, 2);
-  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d %d\n",
+  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d %d %d %.2f\n",
     left, right, imuOk, powerOk,
     imuOk ? signedWord(imu) : 0, imuOk ? signedWord(imu + 2) : 0,
     imuOk ? signedWord(imu + 4) : 0, imuOk ? signedWord(imu + 12) : 0,
     powerOk ? uint16_t(signedWord(bus)) * .00125 : 0.0,
     powerOk ? signedWord(shunt) * .00125 : 0.0, driveProtocol,
     static_cast<unsigned long>(now), la, lb, ra, rb, leftMoved, rightMoved,
-    int(ledcRead(0)) - int(ledcRead(1)), int(ledcRead(3)) - int(ledcRead(2)));
+    int(ledcRead(0)) - int(ledcRead(1)), int(ledcRead(3)) - int(ledcRead(2)),
+    imuOk ? signedWord(imu + 6) : 0, temperatureRead());
 }
 
 void consume(char c) {

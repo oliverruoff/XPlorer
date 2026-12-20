@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {driveSpeeds} from '../drive-speed.ts';
 
 const sample=z.object({voltage:z.number(),current:z.number(),observedAt:z.number()});
-const imuSample=z.object({ax:z.number(),ay:z.number(),az:z.number(),yawRate:z.number(),observedAt:z.number()});
+const imuSample=z.object({ax:z.number(),ay:z.number(),az:z.number(),yawRate:z.number(),observedAt:z.number(),temperatureC:z.number().optional()});
 const scanSample=z.object({
   ranges:z.array(z.number().min(.03).max(12).nullable()).length(360),
   yaw:z.number().nullable(),observedAt:z.number()
@@ -14,6 +14,7 @@ export type ImuSample=z.infer<typeof imuSample>;
 const motorDuty=z.int().min(-driveSpeeds.fast.maxDuty).max(driveSpeeds.fast.maxDuty);
 const wheelSample=z.object({
   left:z.int(),right:z.int(),observedAt:z.number(),
+  espTemperatureC:z.number().optional(),
   motorDuty:z.tuple([motorDuty,motorDuty]).optional(),
   curveReady:z.boolean().optional(),
   channels:z.tuple([z.int(),z.int(),z.int(),z.int()]).optional(),

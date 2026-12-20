@@ -34,7 +34,8 @@ import {TrainedWakeSettings} from './trained-wake.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean;teachingMovement?:boolean;movementVersion?:number};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean;teachingMovement?:boolean;movementVersion?:number;
+  cpuTemperature?:{celsius:number;observedAt:number}|null};
 const energyLabels={active:'Aktiv',lidar:'LiDAR aus',standby:'Standby',deep:'Tiefstandby'};
 
 type VoiceSettings=VoiceStatus;
@@ -577,7 +578,8 @@ function App() {
       </div>
       {view==='Sensors'&&<>
         {state?.simulated===false&&<VoltageChart connected={connected} load={loadVoltageHistory}/>}
-        <ImuChart sample={connected?state?.imu??null:null}/>
+        <ImuChart sample={connected?state?.imu??null:null} cpu={connected?state?.cpuTemperature??null:null}
+          wheels={connected?state?.wheels??null:null}/>
       </>}
       {view==='Settings'&&<>
        {state?.dockingSettings&&<section className="energy-settings"><h2>Ladestation</h2>

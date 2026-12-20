@@ -205,10 +205,12 @@ class Bridge(Node):
     def controller_sample(self, line):
         try:
             tag, left, right, imu, power, ax, ay, az, gz, volts, amps, protocol, *extra = line.decode('ascii').split()
-            if tag != 'T' or len(extra) not in (0, 7, 8, 9):
+            if tag != 'T' or len(extra) not in (0, 7, 8, 9, 11):
                 return
             diagnostics = list(map(int, extra[:7]))
-            motor_duty = list(map(int, extra[7:]))
+            motor_duty = list(map(int, extra[7:9]))
+            temperature = int(extra[9]) / 340 + 36.53 if len(extra) == 11 else None
+            esp_temperature = float(extra[10]) if len(extra) == 11 else None
             # Controller labels are reversed on the installed robot. Map first,
             # then apply the forward polarity of each physical wheel in odometry.
             counts = [int(right), int(left)]
@@ -253,6 +255,8 @@ class Bridge(Node):
             distance=self.preview.travel,
         )
         wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose)
+        if esp_temperature is not None and math.isfinite(esp_temperature):
+            wheels['espTemperatureC'] = esp_temperature
         if diagnostics:
             wheels['channels'] = diagnostics[3:5] + diagnostics[1:3]
         if len(motor_duty) == 2 and max(map(abs, motor_duty)) <= MAX_DUTY:
@@ -287,6 +291,8 @@ class Bridge(Node):
             reading.linear_acceleration.x, reading.linear_acceleration.y, reading.linear_acceleration.z = a
             self.imu.publish(reading)
             self.latest_imu = dict(ax=a[0], ay=a[1], az=a[2], yawRate=yaw, observedAt=int(time.time()*1000))
+            if temperature is not None:
+                self.latest_imu['temperatureC'] = temperature
         if power == '1':
             reading = Float32MultiArray()
             reading.data = values

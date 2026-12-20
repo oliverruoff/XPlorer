@@ -1,52 +1,95 @@
 import React,{useEffect,useState} from 'react';
-import type {ImuSample} from '../server/hardware.ts';
+import type {ImuSample,WheelSample} from '../server/hardware.ts';
 
 const windowMs=20_000;
 const acceleration=[{key:'ax',label:'X',dash:undefined},{key:'ay',label:'Y',dash:'7 3'},{key:'az',label:'Z',dash:'2 3'}] as const;
 const rotation=[{key:'yawRate',label:'Z',dash:undefined}] as const;
-type Series=(typeof acceleration)[number]|(typeof rotation)[number];
+const temperature=[
+  {key:'mpu',label:'MPU6050',dash:undefined},
+  {key:'pi',label:'Raspberry Pi CPU',dash:'7 3'},
+  {key:'esp',label:'ESP32 (approx.)',dash:'2 3'}
+] as const;
+type Series=(typeof acceleration)[number]|(typeof rotation)[number]|(typeof temperature)[number];
+type PlotSample={observedAt:number}&Partial<Record<Series['key'],number>>;
 
-function Plot({title,unit,values,series,scale}:{title:string;unit:string;values:ImuSample[];series:readonly Series[];scale:number}) {
+function Plot({title,unit,values,series,scale,center=0}:{title:string;unit:string;values:PlotSample[];series:readonly Series[];scale:number;center?:number}) {
   const latest=values.at(-1)!;
-  const limit=Math.max(scale,...values.flatMap(sample=>series.map(axis=>Math.abs(sample[axis.key]))));
+  const limit=Math.max(scale,...values.flatMap(sample=>series.flatMap(axis=>{
+    const value=sample[axis.key];
+    return value===undefined?[]:[Math.abs(value-center)];
+  })));
   const x=(time:number)=>48+432*(1+(time-latest.observedAt)/windowMs);
-  const y=(value:number)=>68-54*value/limit;
+  const y=(value:number)=>68-54*(value-center)/limit;
   return <figure>
     <figcaption>{title} ({unit})</figcaption>
     <svg viewBox="0 0 492 150" role="img" aria-label={title+' over the last 20 seconds'}>
-      {[limit,0,-limit].map(value=><g key={value}>
+      {[center+limit,center,center-limit].map(value=><g key={value}>
         <line x1="48" x2="480" y1={y(value)} y2={y(value)} stroke="var(--line)"/>
         <text x="43" y={y(value)+4} textAnchor="end">{value.toFixed(1)}</text>
       </g>)}
       {series.map(axis=>{
         let previous=0;
         const path=values.map(sample=>{
+          const value=sample[axis.key];
+          if(value===undefined) {
+            previous=0;
+            return '';
+          }
           const command=sample.observedAt-previous>1000?'M':'L';
           previous=sample.observedAt;
-          return command+x(sample.observedAt).toFixed(1)+','+y(sample[axis.key]).toFixed(1);
+          return command+x(sample.observedAt).toFixed(1)+','+y(value).toFixed(1);
         }).join(' ');
+        const current=latest[axis.key];
         return <g key={axis.key}><path d={path} fill="none" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
-          <circle cx="480" cy={y(latest[axis.key])} r="3" fill="currentColor"/></g>;
+          {current!==undefined&&<circle cx="480" cy={y(current)} r="3" fill="currentColor"/>}</g>;
       })}
       <text x="48" y="143">−20 s</text><text x="480" y="143" textAnchor="end">Now</text>
     </svg>
-    <p>{series.map(axis=><span key={axis.key}>{axis.label} {latest[axis.key].toFixed(2)} {unit}</span>)}</p>
+    <p>{series.map(axis=>{
+      const current=latest[axis.key];
+      return <span key={axis.key}>
+        <svg className="plot-swatch" viewBox="0 0 24 8" aria-hidden="true">
+          <line x1="0" x2="24" y1="4" y2="4" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
+        </svg>
+        {axis.label} {current===undefined?'—':`${current.toFixed(2)} ${unit}`}
+      </span>;
+    })}</p>
   </figure>;
 }
 
-export function ImuChart({sample}:{sample:ImuSample|null}) {
+export function ImuChart({sample,cpu,wheels}:{sample:ImuSample|null;cpu:{celsius:number;observedAt:number}|null;wheels:WheelSample|null}) {
   const [values,setValues]=useState<ImuSample[]>([]);
+  const [temperatures,setTemperatures]=useState<PlotSample[]>([]);
   useEffect(()=>{
     if(!sample) return;
     setValues(history=>history.at(-1)?.observedAt===sample.observedAt?history:
       [...history.filter(value=>value.observedAt>sample.observedAt-windowMs&&value.observedAt<sample.observedAt),sample]);
   },[sample]);
 
+  const observedAt=Math.max(sample?.observedAt??0,cpu?.observedAt??0,wheels?.observedAt??0);
+  const mpu=sample?.temperatureC,pi=cpu?.celsius,esp=wheels?.espTemperatureC;
+  useEffect(()=>{
+    if(!observedAt) {
+      setTemperatures([]);
+      return;
+    }
+    setTemperatures(history=>{
+      const previous=history.at(-1);
+      if(previous?.observedAt===observedAt&&previous.mpu===mpu&&previous.pi===pi&&previous.esp===esp) return history;
+      return [...history.filter(value=>value.observedAt>observedAt-windowMs&&value.observedAt<observedAt),{observedAt,mpu,pi,esp}];
+    });
+  },[observedAt,mpu,pi,esp]);
+  const readings=temperatures.flatMap(value=>temperature.flatMap(({key})=>value[key]??[]));
+  const center=readings.length?Math.round((Math.min(...readings)+Math.max(...readings))/2):0;
   return <section className="imu"><h2>MPU6050</h2>
     {!sample&&<p>No live IMU data.</p>}
-    {values.length>0&&<div className="imu-plots">
-      <Plot title="Acceleration" unit="m/s²" values={values} series={acceleration} scale={12}/>
-      <Plot title="Yaw rate" unit="rad/s" values={values} series={rotation} scale={.1}/>
-    </div>}
+    <div className="imu-plots">
+      {values.length>0&&<>
+        <Plot title="Acceleration" unit="m/s²" values={values} series={acceleration} scale={12}/>
+        <Plot title="Yaw rate" unit="rad/s" values={values} series={rotation} scale={.1}/>
+      </>}
+      {readings.length?<Plot title="Chip temperatures" unit="°C" values={temperatures} series={temperature} scale={1} center={center}/>:
+        <figure><figcaption>Chip temperatures (°C)</figcaption><p>No live temperature data.</p></figure>}
+    </div>
   </section>;
 }
