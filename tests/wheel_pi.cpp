@@ -10,13 +10,13 @@ int main() {
   assert(!parseDuty("V 181 0", l, r, 'V'));
   WheelDrive d;
   d.update(120, 120, 0, 0, 0);
-  assert(d.left.duty == 138 && d.right.duty == 96);
+  assert(d.left.duty == 138 && d.right.duty == 97);
   d.update(120, 120, -40u, 16, 20);
   assert(d.left.duty == 150 && d.right.duty < 96);
   d.update(-120, 180, -80u, 32, 40);
   assert(d.left.duty == -138 && d.right.duty > 96);
   d.update(-120, 0, -80u, 4, 60);
-  assert(d.left.duty == -138 && !d.right.duty);
+  assert(d.left.duty == -137 && !d.right.duty);
   for (int t = 80; t <= 380; t += 20) d.update(-120, 0, -80u, 4, t);
   assert(d.fault && !d.left.duty && !d.right.duty);
   d.update(180, 180, 0, 0, 400);

@@ -12,7 +12,8 @@ struct WheelPI {
   bool update(int command, uint32_t ticks, uint32_t now, bool left) {
     if (!command) { *this = WheelPI{}; return true; }
     const int dir = command > 0 ? 1 : -1;
-    const float target = std::abs(command) * (2100.f / 180.f);
+    // Installed ROS calibration: 86.4 / 84.0 micrometres per tick.
+    const float target = std::abs(command) * (2100.f / 180.f) * (left ? 85.2f / 86.4f : 85.2f / 84.f);
     // Interpolate the measured launch duties at 1400 and 1850 ticks/s.
     const float base = left ? 138.f + (target - 1400) * (8.f / 450)
                             : 96.f + (target - 1400) * (12.f / 450);
