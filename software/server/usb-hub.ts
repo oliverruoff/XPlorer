@@ -16,7 +16,7 @@ export function authorizeHub(on:boolean) {
   writeFileSync(`${hub}/authorized`,on?'1':'0');
 }
 
-export function switchHub(on:boolean) {
+export function switchRelay(on:boolean) {
   execFileSync('/usr/bin/pinctrl',['set','17','op',on?'dh':'dl'],{timeout:1000});
 }
 

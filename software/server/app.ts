@@ -19,7 +19,7 @@ import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
-import {authorizeHub,hubConnected,lidarConnected,switchHub,waitForHub} from './usb-hub.ts';
+import {authorizeHub,hubConnected,lidarConnected,switchRelay,waitForHub} from './usb-hub.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
 import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
@@ -62,7 +62,12 @@ export async function createApp(options:Options) {
   const mappingReady=()=>Object.values(mappingChecks()).every(Boolean);
   const rosRestartRequest='/run/xplorer-power/ros-restart';
   const rosRestarting=()=>Boolean(!options.simulated&&options.rosSocket&&existsSync(rosRestartRequest));
-  const controlledHub=!!(!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
+  const controlledLidar=!options.simulated&&process.env.XPLORER_LIDAR_RELAY==='1';
+  const controlledHub=!!(!controlledLidar&&!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
+  let lidarEnabled=robot.store.setting<boolean>('lidarEnabled',true);
+  let lidarPowered:boolean|undefined,lidarError:string|undefined,lidarStartedAt=0,nextLidarRetry=0;
+  const lidarReady=()=>!controlledLidar||(lidarEnabled&&lidarPowered===true&&
+    !!robot.liveScan&&robot.liveScan.observedAt>lidarStartedAt&&Date.now()-robot.liveScan.observedAt<1500);
   let hubTarget:boolean|undefined;
   let hubReady=!controlledHub,hubError:string|undefined;
   let hubTask:Promise<void>|undefined;
@@ -97,7 +102,8 @@ export async function createApp(options:Options) {
       }
       moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
     }
-    robot.updateScan(scan,moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
+    robot.updateScan(controlledLidar&&(!lidarPowered||!scan||scan.observedAt<=lidarStartedAt)?null:scan,
+      moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
   },()=>robot.navigating||!!manualLease,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
@@ -107,6 +113,7 @@ export async function createApp(options:Options) {
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
   let floorBusy=false,floorGeneration=0,nextPhoto=0;
   if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure)=>{
+    if(!lidarReady())throw Error('LiDAR ist ausgeschaltet oder liefert noch keine Scans.');
     if(controlledHub&&!hubReady)throw Error('USB-Hub und LiDAR sind noch nicht bereit.');
     if(wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
     const start=robot.pose!;
@@ -396,10 +403,10 @@ export async function createApp(options:Options) {
         await stopListening();
         if(signal.aborted)return;
         authorizeHub(false);
-        switchHub(false);
+        switchRelay(false);
         return;
       }
-      switchHub(true);
+      switchRelay(true);
       await waitForHub(hubConnected,8000,signal);
       if(signal.aborted)return;
       authorizeHub(true);
@@ -431,11 +438,28 @@ export async function createApp(options:Options) {
     hubAbort.abort();hubAbort=new AbortController();
     updateHub();
   };
+  const syncLidar=()=>{
+    const on=lidarEnabled&&energy.mode==='active';
+    if(!controlledLidar||closing||lidarPowered===on)return;
+    try {
+      switchRelay(on);
+      lidarPowered=on;
+      lidarStartedAt=Date.now();
+      lidarError=undefined;
+    } catch(err) {
+      lidarPowered=undefined;
+      nextLidarRetry=performance.now()+10000;
+      lidarError='LiDAR-Relais konnte nicht geschaltet werden.';
+      app.log.warn({err},lidarError);
+    }
+    robot.updateScan(null,false);
+  };
   const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
     try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
     if(mode==='active')wakeTime=Date.now();
     if(!closing) {
       syncHub();
+      syncLidar();
       if(mode==='deep')void stopListening().catch(err=>app.log.error(err));
       else launchVoice();
       broadcast('state',dashboardState());
@@ -447,10 +471,11 @@ export async function createApp(options:Options) {
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
-  const awake=()=>hubReady&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
+  const awake=()=>hubReady&&lidarReady()&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
     (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
   launchVoice();
   syncHub();
+  syncLidar();
 
   app.setErrorHandler((error,_,reply)=>{
     reply.code(error instanceof z.ZodError?400:409).send({error:error instanceof Error?error.message:String(error)});
@@ -489,6 +514,7 @@ export async function createApp(options:Options) {
     return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&awake(),
       energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz,hubError,
         hubWaking:hubTarget===true&&!hubReady},
+      lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,ready:lidarReady(),error:lidarError}:undefined,
       mappingChecks:checks,mappingReady:hubReady&&Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
       imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
       wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
@@ -496,7 +522,7 @@ export async function createApp(options:Options) {
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.addHook('preHandler',async req=>{
     const path=req.routeOptions.url;
-    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||
+    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||path==='/api/lidar/power'||
       ['/api/login','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
@@ -510,6 +536,15 @@ export async function createApp(options:Options) {
     if(mode!=='active'&&busy())throw Error('Standby während eines laufenden Vorgangs nicht möglich.');
     if(settings){robot.store.set('standby',settings);energy.settings=settings;}
     energy.set(mode);
+    return dashboardState();
+  });
+  app.post('/api/lidar/power',req=>{
+    if(!controlledLidar)throw Error('Kein LiDAR-Relais konfiguriert.');
+    const {enabled}=z.object({enabled:z.boolean()}).parse(req.body);
+    if(!enabled&&lidarEnabled&&busy())throw Error('LiDAR kann während eines laufenden Vorgangs nicht ausgeschaltet werden.');
+    robot.store.set('lidarEnabled',enabled);
+    lidarEnabled=enabled;
+    syncLidar();
     return dashboardState();
   });
   app.post('/api/ros/restart',(req,reply)=>{
@@ -1044,6 +1079,7 @@ export async function createApp(options:Options) {
   const companion=setInterval(()=>{
     media.expire();
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
+    if(lidarError&&performance.now()>=nextLidarRetry)syncLidar();
     if(!options.simulated&&!closing)energy.tick(busy());
     if(energy.mode!=='active')return;
     robot.companionTick();

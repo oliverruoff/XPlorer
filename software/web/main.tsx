@@ -33,7 +33,7 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
 const energyLabels={active:'Aktiv',standby:'Standby',deep:'Tiefstandby'};
 
 function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
@@ -561,10 +561,18 @@ function App() {
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
+      {state?.lidar&&<section data-energy=""><h2>LiDAR</h2>
+        <label><input type="checkbox" checked={state.lidar.enabled} disabled={!connected} onChange={event=>{
+          const enabled=event.currentTarget.checked;
+          void run(async()=>setState(await api<State>('lidar/power',{enabled})));
+        }}/> LiDAR im aktiven Betrieb einschalten</label>
+        <p role="status">{state.lidar.error??(state.lidar.ready?'Bereit':state.lidar.powered?'Warte auf Scans …':'Aus')}</p>
+        <p>In beiden Standby-Modi ist der LiDAR aus. Beim Aufwecken startet er automatisch, wenn der Schalter aktiv ist. Ohne LiDAR ist die Fahrsteuerung gesperrt.</p>
+      </section>}
       {energy&&<section data-energy=""><h2>Energiesparen</h2>
         <p>{energyLabels[energy.mode]} {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
         {energy.hubError&&<p role="status">{energy.hubError}</p>}
-        <p>Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung. Tippen oder eine Taste drücken weckt den Roboter.</p>
+        <p>{state?.lidar?'Standby pausiert die Kamera und schaltet den LiDAR aus. Im Tiefstandby pausiert zusätzlich das Mikrofon.':'Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung.'} Tippen oder eine Taste drücken weckt den Roboter.</p>
         <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
           event.preventDefault();
           const data=new FormData(event.currentTarget);
