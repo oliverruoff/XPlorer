@@ -3,6 +3,27 @@ import React,{useEffect,useRef,useState} from 'react';
 type CaptureEvent={type:'ready'}|{type:'transcript'|'error';text:string};
 type Phase='starting'|'listening'|'result';
 
+export async function* voiceCaptureEvents<T>(path:string,signal:AbortSignal,body?:object) {
+  const response=await fetch(path,{method:'POST',signal,
+    ...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
+  if(!response.ok) throw new Error((await response.json()).error||response.statusText);
+  const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let pending='';
+  try {
+    while(true) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      pending+=value;
+      const lines=pending.split('\n');
+      pending=lines.pop()!;
+      for(const line of lines) yield JSON.parse(line) as T;
+    }
+  } finally {
+    await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+
 export function WakeWordDialog({disabled,save}:{disabled:boolean;save:(word:string)=>Promise<void>}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const request=useRef<AbortController|null>(null);
@@ -24,24 +45,12 @@ export function WakeWordDialog({disabled,save}:{disabled:boolean;save:(word:stri
     setWord('');
     setError('');
     try {
-      const response=await fetch('/api/voice/capture',{method:'POST',signal:controller.signal});
-      if(!response.ok) throw new Error((await response.json()).error||response.statusText);
-      const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
-      let pending='';
       let heard:string|undefined;
-      while(true) {
-        const {done,value}=await reader.read();
-        if(done) break;
-        pending+=value;
-        const lines=pending.split('\n');
-        pending=lines.pop()!;
-        for(const line of lines) {
-          const event:CaptureEvent=JSON.parse(line);
-          if(controller.signal.aborted) return;
-          if(event.type==='ready') setPhase('listening');
-          if(event.type==='error') throw new Error(event.text);
-          if(event.type==='transcript') heard=event.text.trim();
-        }
+      for await(const event of voiceCaptureEvents<CaptureEvent>('/api/voice/capture',controller.signal)) {
+        if(controller.signal.aborted) return;
+        if(event.type==='ready') setPhase('listening');
+        if(event.type==='error') throw new Error(event.text);
+        if(event.type==='transcript') heard=event.text.trim();
       }
       if(controller.signal.aborted) return;
       if(heard===undefined) throw new Error('Voice capture was interrupted. Try again.');

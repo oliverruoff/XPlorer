@@ -10,7 +10,7 @@ import {z} from 'zod';
 import {Skills} from './skills.ts';
 import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
+import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TrainedWake,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
@@ -68,7 +68,7 @@ export async function createApp(options:Options) {
   const controlledHub=!!(!controlledLidar&&!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
   let lidarEnabled=robot.store.setting<boolean>('lidarEnabled',true);
   let lidarPowered:boolean|undefined,lidarError:string|undefined,lidarStartedAt=0,nextLidarRetry=0;
-  let lidarLastUse=performance.now(),lidarRequests=0,lidarManuallyIdle=false;
+  let lidarLastUse=performance.now(),lidarRequests=0,lidarParked=false;
   const lidarReady=()=>!controlledLidar||(lidarEnabled&&lidarPowered===true&&
     !!robot.liveScan&&robot.liveScan.observedAt>lidarStartedAt&&Date.now()-robot.liveScan.observedAt<1500);
   let hubTarget:boolean|undefined;
@@ -324,11 +324,19 @@ export async function createApp(options:Options) {
   const wakeWordsKey=(language:VoiceLanguage)=>language==='en'?'wakeWords':'wakeWordsDe';
   const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
     [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
+  let trainedWake=robot.store.setting<TrainedWake>('trainedWake',{name:'',examples:[],threshold:76,enabled:false});
+  const trainedWakeState=()=>({name:trainedWake.name,threshold:trainedWake.threshold,enabled:trainedWake.enabled,
+    examples:trainedWake.examples.length});
+  const saveTrainedWake=(profile:TrainedWake)=>{
+    robot.store.set('trainedWake',profile);
+    trainedWake=profile;
+    publishVoiceState();
+  };
   let probe:AbortController|null=null, nextProbe=0;
   let cloudTest:{at:number;error:string|null}|null=null;
   const resetProbe=()=>{probe?.abort();cloudTest=null;};
   const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
-  const voiceState=()=>({cloudTest,enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
+  const voiceState=()=>({cloudTest,trainedWake:trainedWakeState(),enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
     cloudModel:cloudConfig.model,cloudLanguage:cloudConfig.language,
@@ -339,9 +347,10 @@ export async function createApp(options:Options) {
   const launchVoice=()=>{
     const language=voiceLanguage();
     const words=wakeWords(language);
-    if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||!words.length||closing||stopVoice||voiceStopping||audioPaused) return;
+    const trained=trainedWake.enabled?trainedWake:undefined;
+    if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||(!words.length&&!trained)||closing||stopVoice||voiceStopping||audioPaused) return;
     stopVoice=startVoice(language,words,async detected=>{
-      const word=words.find(value=>value.toLowerCase()===detected.toLowerCase());
+      const word=trained?.name===detected?detected:words.find(value=>value.toLowerCase()===detected.toLowerCase());
       if(!word||cloudRequest||energy.mode==='deep') return 'skip';
       energy.set('active');
       const testing=wakeTestUntil>Date.now();
@@ -386,8 +395,8 @@ export async function createApp(options:Options) {
       handleChat(text,id);
     },ready=>{voiceReady=ready;if(!ready&&!cloudRequest) voicePhase='idle';publishVoiceState();},()=>{
       stopVoice=null;
-      if(!closing&&listening()&&wakeWords().length&&!audioPaused&&!voiceStopping) retryVoice=setTimeout(launchVoice,2000);
-    });
+      if(!closing&&listening()&&(wakeWords().length||trainedWake.enabled)&&!audioPaused&&!voiceStopping) retryVoice=setTimeout(launchVoice,2000);
+    },trained);
   };
   const stopListening=async()=>{
     clearTimeout(retryVoice);
@@ -449,7 +458,7 @@ export async function createApp(options:Options) {
     updateHub();
   };
   const lidarIdle=()=>controlledLidar&&lidarEnabled&&energy.mode==='active'&&!lidarRequests&&
-    (lidarManuallyIdle||energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0&&
+    (lidarParked||energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0&&
       performance.now()-lidarLastUse>=energy.settings.lidarSeconds*1000);
   const syncLidar=()=>{
     const on=lidarEnabled&&energy.mode==='active'&&!lidarIdle();
@@ -469,8 +478,8 @@ export async function createApp(options:Options) {
   };
   const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
     try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
-    if(mode==='active'){wakeTime=Date.now();lidarLastUse=performance.now();}
-    else lidarManuallyIdle=false;
+    if(mode==='active')wakeTime=Date.now();
+    else lidarParked=true;
     if(!closing) {
       syncHub();
       syncLidar();
@@ -488,7 +497,7 @@ export async function createApp(options:Options) {
   const awake=()=>hubReady&&lidarReady()&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
     (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
   const useLidar=()=>{
-    lidarManuallyIdle=false;
+    lidarParked=false;
     lidarLastUse=performance.now();
     syncLidar();
   };
@@ -578,7 +587,7 @@ export async function createApp(options:Options) {
     if(mode!=='active'&&busy())throw Error('Standby während eines laufenden Vorgangs nicht möglich.');
     if(mode==='lidar'&&(!controlledLidar||!lidarEnabled))throw Error('LiDAR-Standby ist ohne eingeschaltetes LiDAR-Relais nicht verfügbar.');
     if(settings){robot.store.set('standby',settings);energy.settings=settings;}
-    lidarManuallyIdle=mode==='lidar';
+    if(mode==='lidar')lidarParked=true;
     energy.set(mode==='lidar'?'active':mode);
     if(mode==='active')useLidar();else if(mode==='lidar')syncLidar();
     return dashboardState();
@@ -881,6 +890,47 @@ export async function createApp(options:Options) {
     return settings;
   });
   app.get('/api/voice',voiceState);
+  app.post('/api/voice/trained/settings',async (req,reply)=>{
+    if(!options.voice||robot.simulated) return reply.code(409).send({error:'Robot voice engine unavailable'});
+    const update=z.object({name:z.string().trim().max(80),threshold:z.number().int().min(45).max(95),
+      enabled:z.boolean(),remove:z.number().int().min(0).max(7).optional()}).parse(req.body);
+    if(media.busy) return reply.code(409).send({error:'Wait for the microphone to finish.'});
+    const {remove,...settings}=update;
+    const examples=trainedWake.examples.filter((_,index)=>index!==remove);
+    if(settings.enabled&&(!settings.name||examples.length<3)) {
+      return reply.code(400).send({error:'Set a name and record at least three examples before enabling.'});
+    }
+    saveTrainedWake({...settings,examples});
+    await stopListening();
+    launchVoice();
+    return voiceState();
+  });
+  app.post('/api/voice/trained/capture',async (req,reply)=>{
+    if(!options.voice||robot.simulated) return reply.code(409).send({error:'Robot voice engine unavailable'});
+    const {test}=z.object({test:z.boolean()}).parse(req.body);
+    const profile=trainedWake;
+    if(test?profile.examples.length<3:profile.examples.length>=8) {
+      return reply.code(409).send({error:test?'Record at least three examples first.':'Remove an example before recording another.'});
+    }
+    const stream=new PassThrough();
+    const controller=new AbortController();
+    const cancel=()=>controller.abort();
+    reply.raw.once('close',cancel);
+    const send=(event:object)=>stream.write(JSON.stringify(event)+'\n');
+    void media.captureTrainedWake(controller.signal,()=>send({type:'ready'}),test?profile:undefined)
+      .then(async result=>{
+        controller.signal.throwIfAborted();
+        if(result.type==='wake-example') {
+          if(trainedWake!==profile) throw new Error('Training settings changed. Record the example again.');
+          saveTrainedWake({...profile,examples:[...profile.examples,result.example]});
+          if(profile.enabled) await stopListening();
+        }
+        send(result.type==='wake-score'?{...result,threshold:profile.threshold}:{type:'recorded'});
+      })
+      .catch(error=>{if(!controller.signal.aborted) send({type:'error',text:error.message});})
+      .finally(()=>{reply.raw.off('close',cancel);stream.end();});
+    return reply.type('application/x-ndjson').header('Cache-Control','no-store').send(stream);
+  });
   app.post('/api/voice/capture',(_,reply)=>{
     if(!options.voice||robot.simulated) throw new Error('Robot voice engine unavailable');
     const stream=new PassThrough();

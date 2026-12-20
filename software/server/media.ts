@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
 import {audioRate,robotSound,wav} from './sounds.ts';
-import {captureWakeWord,voiceEnvironment,voiceModel,type VoiceLanguage} from './voice.ts';
+import {captureTrainedWake,captureWakeWord,voiceEnvironment,voiceModel,type TrainedWake,type VoiceLanguage} from './voice.ts';
 
 type Item={id:string;kind:'photo'|'audio';mimeType:'image/jpeg'|'audio/wav';createdAt:number;seconds?:number;simulated?:boolean};
 const maxAge=30*60_000;
@@ -43,6 +43,10 @@ export class Media {
   captureWakeWord(signal:AbortSignal,onReady:()=>void) {
     const language=this.voiceLanguage();
     return this.withAudio('listening',signal,abort=>captureWakeWord(language,abort,onReady));
+  }
+
+  captureTrainedWake(signal:AbortSignal,onReady:()=>void,trained?:TrainedWake) {
+    return this.withAudio('listening',signal,abort=>captureTrainedWake(this.voiceLanguage(),abort,onReady,trained));
   }
 
   async setVolume(percent:number) {

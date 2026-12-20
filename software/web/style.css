@@ -336,6 +336,11 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .wake-words li span { overflow-wrap: anywhere; }
 .wake-words button { display: grid; flex-shrink: 0; place-items: center; width: 25px; height: 25px; padding: 0; border-radius: 50%; color: var(--muted); }
 .wake-words button:hover:not(:disabled) { background: var(--card); color: var(--ink); }
+.trained-wake-form { display: grid; gap: 12px; }
+.trained-wake-field { display: grid; gap: 6px; min-width: 0; }
+.trained-wake-field input { width: 100%; min-width: 0; }
+.trained-wake-form .setting-row input { flex: none; }
+.trained-wake-form > button { justify-self: start; }
 .wake-word-form { max-width: 430px; }
 .define-wake-word { margin: 8px 0 12px; border-color: var(--line); }
 .wake-dialog {

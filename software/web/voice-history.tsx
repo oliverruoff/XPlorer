@@ -4,6 +4,7 @@ import type {TranscriptionLanguage,TranscriptionMode,TranscriptionModel,VoiceLan
 
 export type VoiceStatus={
   cloudTest?:{at:number;error:string|null}|null;
+  trainedWake?:{name:string;examples:number;threshold:number;enabled:boolean};
   enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing';
   language:VoiceLanguage;languages:VoiceLanguage[];
   transcriptionMode:TranscriptionMode;cloudAvailable:boolean;
@@ -12,12 +13,13 @@ export type VoiceStatus={
 };
 
 export function wakeStatus(voice:VoiceStatus) {
-  if(!voice.words.length) return 'No wake words configured';
+  const words=voice.trainedWake?.enabled?[...voice.words,voice.trainedWake.name]:voice.words;
+  if(!words.length) return 'No wake words configured';
   if(voice.phase==='wake') return voice.lastEvent?.word?`Heard “${voice.lastEvent.word}”`:'Wake word detected';
   if(voice.phase==='capturing') return 'Capturing speech…';
   if(voice.phase==='transcribing') return 'Transcribing with OpenAI…';
   if(!voice.ready) return 'Waiting for microphone…';
-  return voice.words.length===1?`Listening for “${voice.words[0]}”`:`Listening for ${voice.words.length} wake words`;
+  return words.length===1?`Listening for “${words[0]}”`:`Listening for ${words.length} wake words`;
 }
 
 const stageLabels={queued:'Waiting for Pi',running:'Pi is processing',completed:'Completed',error:'Failed'};

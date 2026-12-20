@@ -10,6 +10,7 @@ import sys
 import time
 
 from vosk import KaldiRecognizer, Model, SetLogLevel
+from trained_wake import BLOCK, Phrase, score
 
 
 RATE = 16000
@@ -32,14 +33,19 @@ def microphone():
             process.terminate()
 
 
-def detect(model, wake_words, audio):
-    recognizer = KaldiRecognizer(model, RATE, json.dumps([*wake_words, '[unk]']))
+def detect(model, wake_words, audio, trained):
+    recognizer = KaldiRecognizer(model, RATE, json.dumps([*wake_words, '[unk]'])) if wake_words else None
+    phrase = Phrase() if trained else None
     ready = False
-    while block := audio.read(1600):
+    while len(block := audio.read(BLOCK * 2)) == BLOCK * 2:
         if not ready:
             emit('ready')
             ready = True
-        if recognizer.AcceptWaveform(block):
+        if phrase:
+            features = phrase.feed(block)
+            if features and score(features, trained['examples']) >= trained['threshold']:
+                return trained['name']
+        if recognizer and recognizer.AcceptWaveform(block):
             result = json.loads(recognizer.Result()).get('text', '')
             tokens = result.split()
             while tokens and tokens[0] == '[unk]':
@@ -84,6 +90,23 @@ def command_after_cue(audio):
 
 
 def main():
+    if sys.argv[1:] == ['--capture-trained-wake']:
+        phrase = Phrase()
+        with microphone() as audio:
+            ready = False
+            while len(block := audio.read(BLOCK * 2)) == BLOCK * 2:
+                if not ready:
+                    emit('ready')
+                    ready = True
+                features = phrase.feed(block)
+                if features:
+                    profile = json.loads(os.getenv('XPLORER_TRAINED_WAKE', 'null'))
+                    if profile:
+                        emit('wake-score', score=score(features, profile['examples']))
+                    else:
+                        emit('wake-example', example=features)
+                    return
+        return
     SetLogLevel(-1)
     model = Model(os.environ['XPLORER_VOSK_MODEL'])
     if sys.argv[1:] == ['--capture-wake-word']:
@@ -95,11 +118,12 @@ def main():
         print(json.dumps(missing))
         return
     wake_words = [word.lower() for word in json.loads(os.getenv('XPLORER_WAKE_WORDS', '["Explorer"]'))]
-    if not wake_words:
+    trained = json.loads(os.getenv('XPLORER_TRAINED_WAKE', 'null'))
+    if not wake_words and not trained:
         return
     with microphone() as audio:
         while True:
-            word = detect(model, wake_words, audio)
+            word = detect(model, wake_words, audio, trained)
             emit('wake', word=word)
             command = command_after_cue(audio)
             if not command:

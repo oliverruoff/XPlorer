@@ -10,9 +10,18 @@ const transcriptSchema=z.object({
 });
 type Transcript=z.infer<typeof transcriptSchema>;
 
+const wakeExample=z.object({
+  frames:z.array(z.array(z.number().int().min(-100).max(100)).length(12)).length(24),
+  blocks:z.number().int().min(10).max(100)
+});
+export type WakeExample=z.infer<typeof wakeExample>;
+export type TrainedWake={name:string;examples:WakeExample[];threshold:number;enabled:boolean};
+
 const schema=z.discriminatedUnion('type',[
   z.object({type:z.literal('ready')}),
   z.object({type:z.literal('wake'),word:z.string().min(1).max(80)}),
+  z.object({type:z.literal('wake-example'),example:wakeExample}),
+  z.object({type:z.literal('wake-score'),score:z.number().int().min(0).max(100)}),
   transcriptSchema
 ]);
 
@@ -101,27 +110,30 @@ export async function checkWakeWord(word:string,language:VoiceLanguage) {
   if(missing.length) throw new Error('The selected voice model does not recognize: '+missing.join(', '));
 }
 
-export async function captureWakeWord(language:VoiceLanguage,signal:AbortSignal,onReady:()=>void) {
-  const abort=AbortSignal.any([signal,AbortSignal.timeout(20_000)]);
+async function captureVoice(language:VoiceLanguage,signal:AbortSignal,onReady:()=>void,mode:string,trained?:TrainedWake) {
+  const timeout=AbortSignal.timeout(mode==='--capture-trained-wake'?10_000:20_000);
+  const abort=AbortSignal.any([signal,timeout]);
   abort.throwIfAborted();
-  const child=spawn(python(),[listener,'--capture-wake-word'],{stdio:['ignore','pipe','inherit'],env:voiceEnvironment(language)});
+  const child=spawn(python(),[listener,mode],{stdio:['ignore','pipe','inherit'],
+    env:{...voiceEnvironment(language),XPLORER_TRAINED_WAKE:JSON.stringify(trained??null)}});
   const stop=()=>child.kill();
   abort.addEventListener('abort',stop,{once:true});
-  let transcript:string|undefined;
+  let result:Extract<z.infer<typeof schema>,{type:'transcript'|'wake-example'|'wake-score'}>|undefined;
   const lines=createInterface({input:child.stdout});
   lines.on('line',line=>{
     try {
       const event=schema.parse(JSON.parse(line));
       if(event.type==='ready') onReady();
-      if(event.type==='transcript') transcript=event.text;
+      if(event.type==='transcript'||event.type==='wake-example'||event.type==='wake-score') result=event;
     } catch {stop();}
   });
   try {
     const [code]=await once(child,'close');
     abort.throwIfAborted();
-    if(code!==0||transcript===undefined) throw new Error('Voice capture failed');
-    return transcript;
+    if(code!==0||result===undefined) throw new Error('Voice capture failed');
+    return result;
   } catch(error) {
+    if(timeout.aborted&&mode==='--capture-trained-wake') throw new Error('No short phrase detected. Say it once, then pause.');
     throw new Error('Could not capture speech from the robot microphone. Try again.',{cause:error});
   } finally {
     lines.close();
@@ -129,8 +141,21 @@ export async function captureWakeWord(language:VoiceLanguage,signal:AbortSignal,
   }
 }
 
-export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{}) {
-  const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...voiceEnvironment(language),XPLORER_WAKE_WORDS:JSON.stringify(wakeWords)}});
+export async function captureWakeWord(language:VoiceLanguage,signal:AbortSignal,onReady:()=>void) {
+  const result=await captureVoice(language,signal,onReady,'--capture-wake-word');
+  if(result.type==='transcript') return result.text;
+  throw new Error('Voice capture failed');
+}
+
+export async function captureTrainedWake(language:VoiceLanguage,signal:AbortSignal,onReady:()=>void,trained?:TrainedWake) {
+  const result=await captureVoice(language,signal,onReady,'--capture-trained-wake',trained);
+  if(result.type!=='transcript') return result;
+  throw new Error('Wake word capture failed');
+}
+
+export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{},trained?:TrainedWake) {
+  const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...voiceEnvironment(language),
+    XPLORER_WAKE_WORDS:JSON.stringify(wakeWords),XPLORER_TRAINED_WAKE:JSON.stringify(trained??null)}});
   child.stdin.on('error',()=>onReady(false));
   const lines=createInterface({input:child.stdout});
   lines.on('line',async line=>{

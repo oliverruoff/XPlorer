@@ -30,6 +30,7 @@ import {Easy,EasyReply} from './easy.tsx';
 import {OverviewMap} from './overview-map.tsx';
 const RobotPreview=React.lazy(()=>import('./robot-preview.tsx'));
 import {WakeWordDialog} from './wake-word-dialog.tsx';
+import {TrainedWakeSettings} from './trained-wake.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
@@ -778,6 +779,9 @@ function App() {
             setVoice(await api<VoiceSettings>('voice/words',{action:'add',word,language:voice?.language}));
             setWakeFeedback({text:`Saved “${word}”.`});
           }}/>
+        {voice?.trainedWake&&<TrainedWakeSettings profile={voice.trainedWake}
+          disabled={!voice.available||state?.simulated===true||voicePending||!!mediaActivity}
+          save={async settings=>setVoice(await api<VoiceSettings>('voice/trained/settings',settings))}/>}
         {wakeFeedback&&<p id="wake-word-feedback" role={wakeFeedback.error?'alert':'status'}
           className={wakeFeedback.error?'wake-error':'muted'}>{wakeFeedback.text}</p>}
         <p className="muted">Recognized speech, Pi replies and actions are recorded in <button className="text-button" onClick={()=>navigate('Logs')}>Logs</button>.</p>
