@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import type {ImuSample,WheelSample} from '../server/hardware.ts';
+import {usePlotWidth} from './plot-width.ts';
 
 const windowMs=20_000;
 const acceleration=[{key:'ax',label:'X',dash:undefined},{key:'ay',label:'Y',dash:'7 3'},{key:'az',label:'Z',dash:'2 3'}] as const;
@@ -12,20 +13,31 @@ const temperature=[
 type Series=(typeof acceleration)[number]|(typeof rotation)[number]|(typeof temperature)[number];
 type PlotSample={observedAt:number}&Partial<Record<Series['key'],number>>;
 
-function Plot({title,unit,values,series,scale,center=0}:{title:string;unit:string;values:PlotSample[];series:readonly Series[];scale:number;center?:number}) {
+function Plot({title,unit,values,series,scale,center=0,card=false}:{title:string;unit:string;values:PlotSample[];series:readonly Series[];scale:number;center?:number;card?:boolean}) {
+  const {ref,width}=usePlotWidth();
   const latest=values.at(-1)!;
   const limit=Math.max(scale,...values.flatMap(sample=>series.flatMap(axis=>{
     const value=sample[axis.key];
     return value===undefined?[]:[Math.abs(value-center)];
   })));
-  const x=(time:number)=>48+432*(1+(time-latest.observedAt)/windowMs);
-  const y=(value:number)=>68-54*(value-center)/limit;
+  const left=card?58:48,right=card?width-24:width-12;
+  const x=(time:number)=>left+(right-left)*(1+(time-latest.observedAt)/windowMs);
+  const y=(value:number)=>card?96.5-81.5*(value-center)/limit:68-54*(value-center)/limit;
+  const legend=<p className={card?'voltage-summary':undefined}>{series.map(axis=>{
+    const current=latest[axis.key];
+    return <span key={axis.key}>
+      <svg className="plot-swatch" viewBox="0 0 24 8" aria-hidden="true">
+        <line x1="0" x2="24" y1="4" y2="4" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
+      </svg>
+      {axis.label} {current===undefined?'—':`${current.toFixed(2)} ${unit}`}
+    </span>;
+  })}</p>;
   return <figure>
-    <figcaption>{title} ({unit})</figcaption>
-    <svg viewBox="0 0 492 150" role="img" aria-label={title+' over the last 20 seconds'}>
+    {card?legend:<figcaption>{title} ({unit})</figcaption>}
+    <svg ref={ref} viewBox={`0 0 ${width} ${card?212:150}`} role="img" aria-label={title+' over the last 20 seconds'}>
       {[center+limit,center,center-limit].map(value=><g key={value}>
-        <line x1="48" x2="480" y1={y(value)} y2={y(value)} stroke="var(--line)"/>
-        <text x="43" y={y(value)+4} textAnchor="end">{value.toFixed(1)}</text>
+        <line x1={left} x2={right} y1={y(value)} y2={y(value)} stroke="var(--line)"/>
+        <text x={left-8} y={y(value)+4} textAnchor="end">{value.toFixed(1)}{card?` ${unit}`:''}</text>
       </g>)}
       {series.map(axis=>{
         let previous=0;
@@ -41,19 +53,11 @@ function Plot({title,unit,values,series,scale,center=0}:{title:string;unit:strin
         }).join(' ');
         const current=latest[axis.key];
         return <g key={axis.key}><path d={path} fill="none" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
-          {current!==undefined&&<circle cx="480" cy={y(current)} r="3" fill="currentColor"/>}</g>;
+          {current!==undefined&&<circle cx={right} cy={y(current)} r="3" fill="currentColor"/>}</g>;
       })}
-      <text x="48" y="143">−20 s</text><text x="480" y="143" textAnchor="end">Now</text>
+      <text x={left} y={card?198:143}>−20 s</text><text x={right} y={card?198:143} textAnchor="end">Now</text>
     </svg>
-    <p>{series.map(axis=>{
-      const current=latest[axis.key];
-      return <span key={axis.key}>
-        <svg className="plot-swatch" viewBox="0 0 24 8" aria-hidden="true">
-          <line x1="0" x2="24" y1="4" y2="4" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
-        </svg>
-        {axis.label} {current===undefined?'—':`${current.toFixed(2)} ${unit}`}
-      </span>;
-    })}</p>
+    {!card&&legend}
   </figure>;
 }
 
@@ -91,10 +95,10 @@ export function TemperatureChart({sample,cpu,wheels}:{sample:ImuSample|null;cpu:
   },[observedAt,mpu,pi,esp]);
   const readings=temperatures.flatMap(value=>temperature.flatMap(({key})=>value[key]??[]));
   const center=readings.length?Math.round((Math.min(...readings)+Math.max(...readings))/2):0;
-  return <section aria-labelledby="temperature-heading">
+  return <section className="workspace voltage-chart temperature-chart" aria-labelledby="temperature-heading">
     <h2 id="temperature-heading">Temperatures</h2>
     <div className="imu-plots">
-      {readings.length?<Plot title="Chip temperatures" unit="°C" values={temperatures} series={temperature} scale={1} center={center}/>:
+      {readings.length?<Plot title="Chip temperatures" unit="°C" values={temperatures} series={temperature} scale={1} center={center} card/>:
         <p>No live temperature data.</p>}
     </div>
   </section>;

@@ -1,8 +1,9 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {batteryCharge,smoothVoltage,voltageHistoryWindow,voltageSampleInterval} from '../server/battery.ts';
 import type {forecastVoltage} from '../server/battery.ts';
 import type {PowerSample} from '../server/hardware.ts';
 import {BatteryPower,netWatts} from './battery-power.tsx';
+import {usePlotWidth} from './plot-width.ts';
 
 type History={
   samples:PowerSample[];
@@ -64,19 +65,6 @@ export function VoltageChart({load,connected}:{load:()=>Promise<History>;connect
       <PowerPlot raw={history.samples}/>
     </>}
   </section></>;
-}
-
-function usePlotWidth() {
-  const ref=useRef<SVGSVGElement>(null);
-  const [width,setWidth]=useState(492);
-  useEffect(()=>{
-    const element=ref.current;
-    if(!element) return;
-    const observer=new ResizeObserver(([entry])=>setWidth(Math.max(320,Math.round(entry.contentRect.width))));
-    observer.observe(element);
-    return ()=>observer.disconnect();
-  },[]);
-  return {ref,width};
 }
 
 function VoltagePlot({samples,forecast}:{samples:PowerSample[];forecast:History['forecast']}) {
@@ -143,31 +131,30 @@ function PowerPlot({raw}:{raw:PowerSample[]}) {
   const {ref,width}=usePlotWidth();
   const left=58,right=width-24;
   const start=raw[0].observedAt,end=raw.at(-1)!.observedAt;
-  const x=(time:number)=>left+(right-left)*(time-start)/Math.max(1,end-start);
+  const span=end-start;
+  const pixelsPerMs=(right-left)/(span+voltageSampleInterval);
+  const x=(time:number)=>left+(time-start+voltageSampleInterval/2)*pixelsPerMs;
   const powers=raw.map(netWatts);
   const step=Math.max(1,Math.ceil((Math.max(0,...powers)-Math.min(0,...powers))/5));
   const upper=Math.max(step,Math.ceil(Math.max(...powers)/step)*step);
   const lower=Math.min(-step,Math.floor(Math.min(...powers)/step)*step);
   const powerY=(watts:number)=>15+163*(upper-watts)/(upper-lower);
   const zero=powerY(0);
-  const powerPath=raw.map(({observedAt},i)=>{
-    const move=!i||observedAt-raw[i-1].observedAt>2*voltageSampleInterval;
-    return `${move?'M':'L'}${x(observedAt)},${powerY(powers[i])}`;
-  }).join(' ');
   return <svg ref={ref} viewBox={`0 0 ${width} 212`} role="img"
     aria-label="Net battery power over time. Positive watts indicate charging, negative watts indicate discharge.">
-    <defs>
-      <linearGradient id="net-power" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={zero-1} y2={zero+1}>
-        <stop className="power-in" offset="0" stopColor="currentColor"/>
-        <stop className="power-out" offset="1" stopColor="currentColor"/>
-      </linearGradient>
-    </defs>
     {Array.from({length:1+(upper-lower)/step},(_,i)=>upper-i*step).map(w=><g key={w}>
       <line x1={left} x2={right} y1={powerY(w)} y2={powerY(w)} stroke={w?'var(--line)':'var(--muted)'} strokeDasharray={w?undefined:'4 3'}/>
       {(!w||Math.abs(powerY(w)-zero)>14)&&<text x={left-8} y={powerY(w)+4} textAnchor="end">{w>0?'+':''}{w} W</text>}
     </g>)}
-    <path className="battery-power-series" d={powerPath} fill="none" stroke="url(#net-power)" strokeWidth="2" strokeLinejoin="round"/>
-    <circle cx={x(end)} cy={powerY(powers.at(-1)!)} r="3" fill="url(#net-power)"/>
+    {raw.map(({observedAt},i)=>{
+      const watts=powers[i];
+      const y=powerY(watts);
+      const before=raw[i-1]?.observedAt??observedAt-voltageSampleInterval;
+      const after=raw[i+1]?.observedAt??observedAt+voltageSampleInterval;
+      const barWidth=Math.min(16,.8*pixelsPerMs*Math.min(voltageSampleInterval,observedAt-before,after-observedAt));
+      return <rect key={observedAt} className={watts>0?'power-in':'power-out'} fill="currentColor"
+        x={x(observedAt)-barWidth/2} y={Math.min(y,zero)} width={barWidth} height={Math.abs(y-zero)}/>;
+    })}
     <text x={left} y="198">{clock(start)}</text>
     {end-start>120000&&<text x={(left+right)/2} y="198" textAnchor="middle">{clock((start+end)/2)}</text>}
     {end>start&&<text x={right} y="198" textAnchor="end">{clock(end)}</text>}
