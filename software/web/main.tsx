@@ -360,19 +360,6 @@ function App() {
     setState(await api<State>('energy',{mode,settings}));
     if(settings)setNotice('Energiesparzeiten gespeichert.');
   });
-  useEffect(()=>{
-    if(!connected||!energy)return;
-    let last=-Infinity;
-    const activity=(e:Event)=>{
-      if(!e.isTrusted||(e.target instanceof Element&&e.target.closest('[data-energy]')))return;
-      if(performance.now()-last<5000)return;
-      last=performance.now();
-      void api('energy',{mode:'active'}).catch(()=>{});
-    };
-    const events=['pointerdown','keydown','wheel'];
-    events.forEach(name=>window.addEventListener(name,activity,{passive:true}));
-    return ()=>events.forEach(name=>window.removeEventListener(name,activity));
-  },[connected,energy?.mode]);
   useEffect(()=>{if(sleeping)setCameraReady(false);},[sleeping]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
@@ -385,7 +372,7 @@ function App() {
   const hardwareDrive=state?.simulated===false&&driveAuthorized;
   const canDrive=connected&&state?.mode==='remote'&&state.job?.status!=='running'&&state.job?.status!=='paused'&&(state.simulated||hardwareDrive&&state.driveReady===true);
   const driveStatus=!connected?'Connecting…':state?.simulated?'Drive controls unavailable':
-    sleeping?'Standby · zum Aufwecken tippen':!driveAuthorized?'Drive requires local network':'Motor controller offline';
+    sleeping?'Standby · im Energiemenü auf Aktiv wechseln':!driveAuthorized?'Drive requires local network':'Motor controller offline';
   const keypadProps={
     status:driveStatus,speed:hardwareDrive?driveSpeed:undefined,
     changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
@@ -419,17 +406,38 @@ function App() {
       </form>
     </div>;
   }
+  function positionHeaderPopover(event:React.ToggleEvent<HTMLDivElement>){
+    if(event.newState!=='open'||CSS.supports('top','anchor(bottom)'))return;
+    const popover=event.currentTarget;
+    const button=popover.previousElementSibling!.getBoundingClientRect();
+    popover.style.inset=`${button.bottom+6}px ${Math.max(8,document.documentElement.clientWidth-button.right)}px auto auto`;
+  }
   const headerTools=<>
         {energy?.hubWaking?<span role="status" title={energy.hubError}>{energy.hubError?'USB-Hub nicht bereit':'USB-Hub startet …'}</span>:
-        sleeping?<button className="wake-robot" data-energy="" disabled={!connected} onClick={()=>void changeEnergy('active')}>
-          <small>{energyLabels[energy.mode]}</small>Aufwecken</button>:
         <label className="global-volume" title="Robot volume">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/></svg>
           <input aria-label="Robot volume" type="range" min="0" max="100" value={speakerDraft??speakerVolume??30}
             style={{'--volume':`${speakerDraft??speakerVolume??30}%`} as React.CSSProperties}
-            disabled={speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
+            disabled={sleeping||speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>}
+        {energy&&<>
+          <button type="button" className="icon-button energy-trigger" aria-label="Energiemodus"
+            title={`Energiemodus: ${energyLabels[energy.mode]}`} popoverTarget="energy-modes" disabled={!connected}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m13 2-8 12h6l-1 8 9-12h-6l1-8Z"/>
+            </svg>
+          </button>
+          <div id="energy-modes" className="header-popover energy-popover" popover="auto" role="group" aria-label="Energiemodus"
+            onBeforeToggle={positionHeaderPopover}>
+            {(['active','standby','deep'] as const).map(mode=><button type="button" key={mode}
+              aria-current={energy.mode===mode?'true':undefined} disabled={!connected||energy.mode===mode}
+              onClick={event=>{
+                event.currentTarget.parentElement?.hidePopover();
+                void changeEnergy(mode);
+              }}>{energyLabels[mode]}{energy.mode===mode&&<span aria-hidden="true">✓</span>}</button>)}
+          </div>
+        </>}
         {battery}
         <button type="button" className="icon-button theme-toggle" role="switch" aria-label="Dark mode"
           aria-checked={resolvedTheme==='dark'} title={resolvedTheme==='dark'?'Switch to light mode':'Switch to dark mode'}
@@ -440,22 +448,15 @@ function App() {
           </svg>
         </button>
         {(view==='Overview'||view==='Cockpit')&&systemPower&&<>
-          <button type="button" data-energy="" className="icon-button power-trigger" aria-label="Power options" title="Power options"
+          <button type="button" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
               <path d="M12 3v9m-4.9-6a8 8 0 1 0 9.8 0"/>
             </svg>
           </button>
-          <div id="overview-power" data-energy="" className="power-popover" popover="auto" role="group" aria-label="Power options"
-            onBeforeToggle={event=>{
-              if(event.newState!=='open'||CSS.supports('top','anchor(bottom)'))return;
-              const menu=event.currentTarget;
-              const button=menu.previousElementSibling!.getBoundingClientRect();
-              menu.style.inset=`${button.bottom+6}px ${Math.max(8,document.documentElement.clientWidth-button.right)}px auto auto`;
-            }}
+          <div id="overview-power" className="header-popover power-popover" popover="auto" role="group" aria-label="Power options"
+            onBeforeToggle={positionHeaderPopover}
             onClick={event=>{if(event.target instanceof HTMLButtonElement) event.currentTarget.hidePopover();}}>
-            {energy&&(['active','standby','deep'] as const).map(m=><button key={m} disabled={energy.mode===m}
-              onClick={()=>void changeEnergy(m)}>{m==='active'&&sleeping?'Aufwecken':energyLabels[m]}</button>)}
             <button type="button"
               disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Reboot</button>
             <button type="button"
@@ -571,7 +572,7 @@ function App() {
         <ImuChart sample={connected?state?.imu??null:null}/>
       </>}
       {view==='Settings'&&<>
-      {state?.lidar&&<section data-energy=""><h2>LiDAR</h2>
+       {state?.lidar&&<section><h2>LiDAR</h2>
         <label><input type="checkbox" checked={state.lidar.enabled} disabled={!connected} onChange={event=>{
           const enabled=event.currentTarget.checked;
           void run(async()=>setState(await api<State>('lidar/power',{enabled})));
@@ -579,10 +580,10 @@ function App() {
         <p role="status">{state.lidar.error??(state.lidar.ready?'Bereit':state.lidar.powered?'Warte auf Scans …':'Aus')}</p>
         <p>In beiden Standby-Modi ist der LiDAR aus. Beim Aufwecken startet er automatisch, wenn der Schalter aktiv ist. Ohne LiDAR ist die Fahrsteuerung gesperrt.</p>
       </section>}
-      {energy&&<section data-energy=""><h2>Energiesparen</h2>
+       {energy&&<section><h2>Energiesparen</h2>
         <p>{energyLabels[energy.mode]} {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
         {energy.hubError&&<p role="status">{energy.hubError}</p>}
-        <p>{state?.lidar?'Standby pausiert die Kamera und schaltet den LiDAR aus. Im Tiefstandby pausiert zusätzlich das Mikrofon.':'Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung.'} Tippen oder eine Taste drücken weckt den Roboter.</p>
+         <p>{state?.lidar?'Standby pausiert die Kamera und schaltet den LiDAR aus. Im Tiefstandby pausiert zusätzlich das Mikrofon.':'Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung.'} Im Energiemenü oben kannst du den Roboter wieder auf Aktiv stellen.</p>
         <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
           event.preventDefault();
           const data=new FormData(event.currentTarget);

@@ -143,7 +143,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const previewEnd=preview?.at(-1);
   const previewOffset=goal?.saved&&previewEnd?Math.round(100*Math.hypot(previewEnd.x-goal.x,previewEnd.y-goal.y)):0;
   const enlarge=(view:StageView,label:string)=>stageView!==view&&
-    <button type="button" className="easy-swap" data-energy="" aria-label={`${label} vergrößern`} onClick={()=>setStageView(view)}/>;
+    <button type="button" className="easy-swap" aria-label={`${label} vergrößern`} onClick={()=>setStageView(view)}/>;
   return <>
     {error&&<div role="alert">{error}</div>}
     <div className="easy-stage">
