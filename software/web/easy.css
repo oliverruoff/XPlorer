@@ -1,8 +1,13 @@
-.easy{position:fixed;inset:0;overflow:auto;background:linear-gradient(155deg,#e1edf9,#f4f5f8 53%,#eaeef6);color:#182337;font:15px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
-.easy-shell{max-width:540px;margin:auto;padding:28px 18px 40px}
+.dashboard{min-height:100dvh;padding:28px 18px 40px;background:linear-gradient(155deg,#e1edf9,#f4f5f8 53%,#eaeef6);color:#182337;font-family:-apple-system,BlinkMacSystemFont,Arial,sans-serif}
+.dashboard>main{width:100%;max-width:504px;margin:0 auto;padding:0}
+.dashboard:is([data-view="Overview"],[data-view="Map"],[data-view="Pi terminal"])>main{max-width:1224px}
+.dashboard[data-view="Overview"]{height:100dvh;display:flex;flex-direction:column;padding-bottom:clamp(10px,2.4vh,24px)}
+.dashboard[data-view="Overview"] .easy-head{flex-shrink:0}
+.easy{line-height:normal}
 .easy button:where(.easy-rooms button){color:inherit;font:inherit;border:0;background:#ffffffdc;border-radius:20px;box-shadow:0 3px 12px #264e7910;min-height:44px}
 .easy-head,.easy-rooms button{display:flex;align-items:center;gap:10px}
-.easy-head{position:relative;z-index:5;margin:0 4px 16px;color:#51627a;font-size:13px}
+.easy-head{position:relative;z-index:5;width:100%;max-width:496px;margin:0 auto 16px;color:#51627a;font-size:13px;line-height:normal}
+.easy-head .theme-toggle{border:0}
 .easy-title strong{display:block;color:#142137;font-size:21px;letter-spacing:-.6px;margin-bottom:3px}
 .easy-head .global-volume input{width:clamp(54px,18vw,94px);height:34px;appearance:none;background:transparent;border:0;cursor:pointer;--track:linear-gradient(to right,currentColor var(--volume),color-mix(in srgb,currentColor 25%,transparent) var(--volume))}
 .easy-head .global-volume input::-webkit-slider-runnable-track{height:3px;border-radius:4px;background:var(--track)}
@@ -14,12 +19,12 @@
 .easy-head .global-volume output{display:block}
 .easy-head .global-volume input{max-width:84px}
 @media(max-width:535px){
-  .easy-head{gap:6px;margin-inline:0}
+  .easy-head{gap:6px}
   .easy-head .global-volume output{display:none}
   .easy-head .global-volume input{width:clamp(42px,calc(100vw - 394px),84px)}
 }
 @media(max-width:430px){
-  .easy-head{gap:4px;margin-inline:-6px}
+  .easy-head{gap:4px;width:calc(100% + 12px);margin-inline:-6px}
   .easy-head .global-volume svg{display:none}
   .easy-title div{font-size:12px}
 }
@@ -36,16 +41,33 @@
 .easy-head i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 .easy-title{flex:1;min-width:0}
 .easy-title>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.easy-stage{height:clamp(240px,34dvh,350px);position:relative;display:grid;place-items:center;background:#f4f5f7;border-radius:28px;overflow:hidden;box-shadow:0 12px 32px #24446612;border:1px solid white}
+.easy-stage{--preview-width:min(30cqw,136px);--preview-height:calc(var(--preview-width) * .75);--preview-gap:10px;height:clamp(240px,34dvh,350px);container-type:size;position:relative;background:#f4f5f7;border-radius:28px;overflow:hidden;box-shadow:0 12px 32px #24446612;border:1px solid white}
 .easy-stage img{width:100%;height:100%;object-fit:contain;position:absolute;background:#152034}
-.easy-map,.easy-camera{position:absolute;inset:0;display:flex;justify-content:center;background:#f4f5f7;align-items:center}
-.easy-map>div{height:100%}
+.easy-panel{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;justify-content:center;align-items:center;background:#f4f5f7;border-radius:28px;overflow:hidden;z-index:0}
+.easy-map>div{height:100%;min-height:0!important}
 .easy-camera{background:#152034;color:white;font-size:12px}
 .easy-camera span{position:relative}
-.easy-stage .mini,.easy-stage .easy-swap{inset:auto 10px 10px auto;width:30%;max-width:136px;aspect-ratio:4/3;border-radius:15px;overflow:hidden;position:absolute;z-index:1}
-.easy-stage .mini{pointer-events:none;box-shadow:0 3px 14px #132a4940}
-.easy-stage .easy-swap{background:transparent;border:2px solid white;padding:0;cursor:zoom-in}
-.easy-map.mini>div{min-height:0!important}
+.easy-lidar{background:var(--well);color:var(--ink);font-size:12px;text-align:center}
+.easy-lidar .lidar-frame{width:100%;height:100%;border:0;border-radius:0}
+.easy-lidar.mini .sensor-state{display:none}
+.easy-stage .mini{top:calc(100% - var(--preview-height) - var(--preview-gap));width:var(--preview-width);height:var(--preview-height);border-radius:15px;z-index:2;box-shadow:0 3px 14px #132a4940}
+.easy-stage .mini-left{left:var(--preview-gap)}
+.easy-stage .mini-right{left:calc(100% - var(--preview-width) - var(--preview-gap))}
+@media(prefers-reduced-motion:no-preference){
+  .easy-stage{--swap-duration:320ms}
+  .easy-panel{
+    transition:top var(--swap-duration),left var(--swap-duration),
+      width var(--swap-duration),height var(--swap-duration),border-radius var(--swap-duration),
+      z-index 0s var(--layer-delay,0s);
+    transition-timing-function:cubic-bezier(.22,.72,.24,1);
+  }
+  .easy-stage .mini{--layer-delay:var(--swap-duration)}
+  /* The expanding panel passes over the shrinking one, beneath the other preview. */
+  .easy-panel:not(.mini){animation:easy-expand-layer var(--swap-duration)}
+  @keyframes easy-expand-layer{from,to{z-index:1}}
+}
+.easy-stage .easy-swap,.easy-stage .easy-swap:hover:not(:disabled),.easy-stage .easy-swap:active{position:absolute;inset:0;width:100%;background:transparent;border:2px solid white;border-radius:inherit;padding:0;cursor:nesw-resize;transform:none}
+.easy-stage .easy-swap:focus-visible{outline-offset:-5px}
 .easy-map.mini :is(.easy-label,.easy-poi-pin){display:none}
 .easy-label{position:absolute;left:0;top:0;pointer-events:none;white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis;font:bold 11px/1.5 Arial;padding:1px 5px;background:#ffffffed;border-radius:6px;box-shadow:0 1px 4px #182f5533}
 .easy-room-label,.easy-poi-label{background:none;box-shadow:none;padding:0 2px;color:#24374c;font-weight:500;letter-spacing:.15px;text-shadow:0 0 3px #ffffffbf}
@@ -121,7 +143,7 @@
 .easy-chat button{width:44px;height:44px;color:#0764cf;font-size:22px}
 .easy .easy-toggle:hover:not(:disabled){background:transparent}
 .easy-dialog button:last-child:hover:not(:disabled){background:#1159b5}
-:root[data-theme=dark] .easy{
+:root[data-theme=dark] .dashboard{
   --easy-card:#29292b;
   --easy-muted:#c0c0c4;
   --easy-blue:#87bdff;

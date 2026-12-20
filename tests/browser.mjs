@@ -18,7 +18,11 @@ try {
   await page.goto(url);
   await page.getByLabel('LAN access token').fill(token);
   await page.getByRole('button',{name:'Connect',exact:true}).click();
-  await page.getByText('Simulator · Connected').waitFor();
+  await page.getByRole('heading',{name:'Raumnavigation'}).waitFor();
+  await page.getByLabel('Menu',{exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Overview',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Cockpit',exact:true}).getAttribute('aria-current'),'page');
+  await page.getByLabel('Menu',{exact:true}).click();
   const open=async(name)=>{
     await page.getByLabel('Menu',{exact:true}).click();
     await page.getByRole('navigation',{name:'Dashboard views'}).getByRole('button',{name,exact:true}).click();
@@ -173,7 +177,7 @@ try {
   await open('Sensors');
   await page.getByText('relocalize · completed Simulator pose verified').waitFor();
   await page.route('**/api/camera',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'}));
-  await open('Easy');
+  await open('Cockpit');
   await menu.click();
   await views.waitFor();
   await page.locator('.easy-title').click();
@@ -183,7 +187,7 @@ try {
   const volumeSaved=page.waitForResponse(r=>r.url().endsWith('/api/speaker-volume')&&r.request().method()==='POST',{timeout:5000});
   await volume.fill('37');
   assert.equal((await (await volumeSaved).json()).percent,37);
-  const easyColor=()=>page.locator('.easy').evaluate(el=>getComputedStyle(el).backgroundImage);
+  const easyColor=()=>page.locator('.dashboard').evaluate(el=>getComputedStyle(el).backgroundImage);
   const darkColor=await easyColor();
   await themeSwitch.click();
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
@@ -191,6 +195,15 @@ try {
   await themeSwitch.click();
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   assert.equal(await easyColor(),darkColor);
+  const lidar=button('LiDAR vergrößern');
+  await lidar.hover();
+  assert.equal(await lidar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  await lidar.click();
+  await page.locator('.easy-lidar:not(.mini)').getByText('LiDAR offline').waitFor();
+  await button('Kamera vergrößern').click();
+  await page.locator('.easy-camera:not(.mini)').waitFor();
+  await button('Karte vergrößern').click();
+  await page.locator('.easy-map:not(.mini)').waitFor();
   assert.equal(await page.locator('.easy-ticker').count(),0);
   const longReply='Eine lange Nachricht mit mehreren Sätzen. '.repeat(5).trim();
   await page.route('**/api/chat',route=>route.fulfill({status:409,json:{error:longReply}}),{times:1});
@@ -269,7 +282,7 @@ try {
   page.once('dialog',dialog=>dialog.accept());
   await button('Position „Fensterplatz“ löschen').click();
   await button('Position „Fensterplatz“ löschen').waitFor({state:'detached'});
-  await open('Easy');
+  await open('Cockpit');
   const remove=button('Position „Sessel“ löschen');
   page.once('dialog',dialog=>dialog.dismiss());
   await remove.click();
@@ -321,7 +334,7 @@ try {
   const saved=robot.store.revision(revision).annotations;
   robot.store.set('floor-learning:'+revision,[{x:0,y:0,votes:2,slip:true,time:Date.now()},
     {x:1,y:0,votes:1,slip:true,time:Date.now()},{x:2,y:0,votes:3,slip:false,time:Date.now()}]);
-  await open('Overview');
+  await page.goto(new URL('/overview',url).href);
   const overview=page.getByRole('region',{name:'Karte und Navigation'});
   await overview.getByText('Gelernte Teppichstellen: 1',{exact:false}).waitFor();
   await overview.locator('[data-robot="loaded"]').waitFor();

@@ -12,7 +12,7 @@ import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {legacyDriveLimit,limitWheelDuty,mappingRequest,navigationFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type WheelSample} from './hardware.ts';
-import {dashboardViews} from '../dashboard-views.ts';
+import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
@@ -1099,7 +1099,7 @@ export async function createApp(options:Options) {
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');
   if(existsSync(resolve(root,'index.html'))) {
-    for(const url of ['/',...Object.values(dashboardViews)]) {
+    for(const url of [easyAlias,...Object.values(dashboardViews)]) {
       app.get(url,(_,reply)=>reply.type('text/html').send(createReadStream(resolve(root,'index.html'))));
     }
     app.get('/robot-model',(_,reply)=>reply.type('text/html').send(createReadStream(resolve('docs/assembly/XPlorer-Konstruktionsverzeichnis.html'))));

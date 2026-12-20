@@ -1,6 +1,6 @@
 export const dashboardViews={
+  Cockpit:'/',
   Overview:'/overview',
-  Easy:'/easy',
   Map:'/map',
   Sounds:'/sounds',
   Sensors:'/sensors',
@@ -11,7 +11,9 @@ export const dashboardViews={
 
 export type View=keyof typeof dashboardViews;
 
+export const easyAlias='/easy';
+
 export function dashboardView(pathname:string):View {
   const views=Object.keys(dashboardViews) as View[];
-  return views.find(view=>dashboardViews[view]===pathname)??'Overview';
+  return views.find(view=>dashboardViews[view]===pathname)??'Cockpit';
 }

@@ -354,6 +354,8 @@ function App() {
   },[loggedIn,connected,state?.simulated,state?.energy?.mode]);
   const energy=state?.energy;
   const sleeping=!!energy&&energy.mode!=='active';
+  const lidarStandby=energy?.mode==='deep'||!!state?.lidar&&
+    (sleeping||!state.lidar.enabled||state.lidar.powered===false);
   const changeEnergy=(mode:EnergyMode,settings?:IdleSettings)=>run(async()=>{
     setState(await api<State>('energy',{mode,settings}));
     if(settings)setNotice('Energiesparzeiten gespeichert.');
@@ -392,7 +394,7 @@ function App() {
   const battery=<BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>;
   const viewMenu=<details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
-          <nav aria-label="Dashboard views">{(Object.keys(dashboardViews) as View[]).filter(destination=>destination!=='Pi terminal'||state?.piTerminal).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
+          <nav aria-label="Dashboard views">{(Object.keys(dashboardViews) as View[]).filter(destination=>destination!=='Overview'&&(destination!=='Pi terminal'||state?.piTerminal)).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
             <div className="theme-picker" role="group" aria-label="Color theme">
               {themes.map(option=><button type="button" key={option} aria-pressed={theme===option}
                 onClick={()=>setTheme(option)}>{option[0].toUpperCase()+option.slice(1)}</button>)}
@@ -437,7 +439,7 @@ function App() {
               <path d="M20.9 13A9 9 0 1 1 11 3.1a7 7 0 0 0 9.9 9.9Z"/>}
           </svg>
         </button>
-        {(view==='Overview'||view==='Easy')&&systemPower&&<>
+        {(view==='Overview'||view==='Cockpit')&&systemPower&&<>
           <button type="button" data-energy="" className="icon-button power-trigger" aria-label="Power options" title="Power options"
             popoverTarget="overview-power" disabled={!connected||powerPending}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
@@ -461,23 +463,31 @@ function App() {
           </div>
         </>}
   </>;
-  if(view==='Easy')return <RobotName.Provider value={robotName}><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
-    menu={viewMenu} headerTools={headerTools} theme={resolvedTheme} ready={state?.simulated?state.mode==='autonomous':canDrive}
-    controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></RobotName.Provider>;
+  const ready=state?.simulated?state.mode==='autonomous':canDrive;
+  const job=state?.job;
+  const navigating=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action);
+  const status=!connected?'Offline':job?.status==='paused'&&navigating?'Pausiert':
+    job?.status==='running'&&navigating?'Unterwegs':job?.status==='running'||job?.status==='paused'?'Beschäftigt':
+    !state?.revision?'Keine aktive Karte':!state.pose?'Position unbekannt':!ready?'Fahren nicht verfügbar':'Bereit';
+  const listening=connected&&voice?.enabled&&voice.available
+    ?energy?.mode==='deep'?'Mikrofon pausiert':voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)
+    :null;
+  const statusLabel=view==='Cockpit'
+    ?sleeping?energyLabels[energy.mode]:`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`
+    :`${state?.simulated?'Simulator':'Hardware'} · ${connected?'Connected':'Reconnecting'}${listening?` · ${listening}`:''}`;
   return <RobotName.Provider value={robotName}>
-    <header className="top-bar">
-      <div className="identity">
-        {viewMenu}
-        <button className="brand" onClick={()=>navigate('Overview')} aria-label={`${robotName} overview`} title={robotName}><img className="brand-icon" src={mascot} alt=""/><span>{robotName}</span></button>
+    <div className="dashboard" data-view={view}>
+    <header className="easy-head">
+      {viewMenu}
+      <div className="easy-title">
+        <strong title={robotName}>{robotName}</strong>
+        <div title={statusLabel} role="status"><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div>
       </div>
-      <div className="header-controls">
-        <div className="header-status">
-          <span className="connection">{state?.simulated?'Simulator':'Hardware'} · {connected?'Connected':'Reconnecting'}</span>
-          {connected&&voice?.enabled&&voice.available&&<span className="header-listening" role="status" title={voice.words.join(', ')}>{energy?.mode==='deep'?'Mikrofon pausiert':voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)}</span>}
-        </div>
-        {headerTools}
-      </div>
+      {headerTools}
     </header>
+    {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
+      status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} theme={resolvedTheme} ready={ready}
+      controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></main>:
     <main className={view==='Overview'?'overview-main':undefined}>
       {notice.text&&<div role={notice.error?'alert':'status'} className={view==='Overview'?`toast${notice.error?' toast-error':''}`:'inline-notice'}>
         <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
@@ -807,7 +817,8 @@ function App() {
       </section>}
       {view==='Logs'&&<VoiceHistory voice={voice} turns={logs.turns} next={logs.next} error={logError}
         refresh={()=>void loadLogs()} older={()=>{if(logs.next) void loadLogs(logs.next);}}/>}
-    </main>
+    </main>}
+    </div>
   </RobotName.Provider>;
 }
 

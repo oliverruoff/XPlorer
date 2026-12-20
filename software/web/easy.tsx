@@ -1,10 +1,11 @@
 import {lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
+import type {ScanSample} from '../server/hardware.ts';
+import {LidarView} from './live-sensors.tsx';
 import {MapCanvas,type MapPoint} from './map-canvas.tsx';
 import {TripCard} from './trip-card.tsx';
 import './easy.css';
-import {useRobotName} from './robot-name.ts';
 import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
 type Goal=MapPoint&{name?:string;saved?:boolean};
@@ -75,10 +76,11 @@ function RoutePreview({map,path,goal,theme}:{map:Revision;path:Pose[];goal:Goal;
 const icons={home:'M3 10 12 3l9 7v11h-7v-7h-4v7H3Z',desk:'M3 4h18v12H3zM12 16v4m-5 0h10',food:'M4 3v6q3 4 6 0V3M7 3v18M19 21V3q-5 3-5 10h5',sofa:'M5 11V7q0-3 3-3h8q3 0 3 3v4M3 18v-6a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v6H3zm2 0v2m14-2v2',door:'M5 21V3h14v18M3 21h18m-6-9h1',camera:'M2 7h5l2-3h6l2 3h5v13H2zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',drive:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 11h18M12 11v10',water:'M12 3Q5 12 5 15a7 7 0 0 0 14 0Q19 12 12 3Z'};
 function icon(key:keyof typeof icons){return <svg aria-hidden width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" strokeLinecap="round"><path d={icons[key]}/></svg>}
 function roomIcon(name:string){return icon(/büro|arbeit/i.test(name)?'desk':/küche|esszimmer/i.test(name)?'food':/wohn/i.test(name)?'sofa':/bad|toilette/i.test(name)?'water':/flur|kammer/i.test(name)?'door':'home')}
-export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;menu:ReactNode;headerTools:ReactNode;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
-  const robotName=useRobotName();
+type StageView='map'|'camera'|'lidar';
+
+export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
   const [map,setMap]=useState<Revision|null>(null);
-  const [cameraMain,setCameraMain]=useState(false);
+  const [stageView,setStageView]=useState<StageView>('map');
   const [expanded,setExpanded]=useState(false);
   const [error,setError]=useState('');
   const [pending,setPending]=useState(false);
@@ -138,25 +140,28 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
     setError('');setPending(true);
     try{await api(path,body)}catch{setError('Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
-  const status=!connected?'Offline':trip?trip.status==='paused'?'Pausiert':'Unterwegs':busy?'Beschäftigt':!revision?'Keine aktive Karte':!pose?'Position unbekannt':!ready?'Fahren nicht verfügbar':'Bereit';
-  const mode=(state as {energy?:{mode:string}}|null)?.energy?.mode;
-  const sleeping=mode==='standby'||mode==='deep';
-  const statusLabel=sleeping?(mode==='deep'?'Tiefstandby':'Standby'):`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`;
   const previewEnd=preview?.at(-1);
   const previewOffset=goal?.saved&&previewEnd?Math.round(100*Math.hypot(previewEnd.x-goal.x,previewEnd.y-goal.y)):0;
-  return <div className="easy"><div className="easy-shell">
-    <div className="easy-head">{menu}<div className="easy-title"><strong title={robotName}>{robotName}</strong><div title={statusLabel}><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div></div>
-      {headerTools}</div>
+  const enlarge=(view:StageView,label:string)=>stageView!==view&&
+    <button type="button" className="easy-swap" data-energy="" aria-label={`${label} vergrößern`} onClick={()=>setStageView(view)}/>;
+  return <>
     {error&&<div role="alert">{error}</div>}
     <div className="easy-stage">
-      <div className={'easy-camera'+(cameraMain?'':' mini')}>
+      <div className={'easy-panel easy-camera'+(stageView==='camera'?'':' mini mini-right')}>
         {!sleeping&&camera!=='failed'&&connected&&<img alt="Livebild" src="/api/camera" onLoad={()=>setCamera('live')} onError={()=>setCamera('failed')}/>}
         {(sleeping||camera!=='live')&&<span>{sleeping?'Kamera pausiert':!connected||camera==='failed'?'Kamera offline':'Verbinde …'}</span>}
+        {enlarge('camera','Kamera')}
       </div>
-      <div className={'easy-map'+(cameraMain?' mini':'')}>{map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null}
-        onDestination={enabled&&!cameraMain?chooseTarget:undefined}
-        route={preview??(trip?.route?.revision===revision?trip?.route?.points:undefined)}/></Suspense>:status}</div>
-      <button className="easy-swap" aria-label={cameraMain?'Karte vergrößern':'Kamera vergrößern'} onClick={()=>setCameraMain(value=>!value)}/>
+      <div className={'easy-panel easy-map'+(stageView==='map'?'':stageView==='camera'?' mini mini-right':' mini mini-left')}>
+        {map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null}
+          onDestination={enabled&&stageView==='map'?chooseTarget:undefined}
+          route={preview??(trip?.route?.revision===revision?trip?.route?.points:undefined)}/></Suspense>:status}
+        {enlarge('map','Karte')}
+      </div>
+      <div className={'easy-panel easy-lidar'+(stageView==='lidar'?'':' mini mini-left')}>
+        {lidarStandby?<span>LiDAR in Standby</span>:scan?<LidarView scan={scan}/>:<span>LiDAR offline</span>}
+        {enlarge('lidar','LiDAR')}
+      </div>
     </div>
        {navigation&&<TripCard key={navigation.id} job={navigation}
         pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
@@ -203,5 +208,5 @@ export function Easy({chat,state,api,connected,menu,headerTools,theme,ready,cont
           onDelete={()=>void send('map/edit',{id:map.id,annotations:map.annotations.filter(entry=>entry!==position)})}/>
       </div>)}</div>
       {map&&!positions.length&&'Noch keine Positionen gespeichert.'}
-  </div></div>
+  </>;
 }

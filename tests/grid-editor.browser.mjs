@@ -23,7 +23,7 @@ try {
   await page.goto(url);
   await page.getByLabel('LAN access token').fill(token);
   await page.getByRole('button',{name:'Connect',exact:true}).click();
-  await page.getByText('Simulator · Connected').waitFor();
+  await page.getByRole('heading',{name:'Raumnavigation'}).waitFor();
   await page.getByLabel('Menu',{exact:true}).click();
   await page.getByRole('navigation',{name:'Dashboard views'}).getByRole('button',{name:'Map',exact:true}).click();
   await page.getByRole('button',{name:/Rastertest/}).click();
@@ -53,7 +53,7 @@ try {
   assert.ok(robot.store.revision(base.id).grid.cells.every(value=>value===0));
   const revisionLoaded=page.waitForResponse(response=>response.url().endsWith('/api/revision/'+latest.map.id)&&response.status()===200);
   await page.getByLabel('Menu',{exact:true}).click();
-  await page.getByRole('navigation',{name:'Dashboard views'}).getByRole('button',{name:'Overview',exact:true}).click();
+  await page.getByRole('navigation',{name:'Dashboard views'}).getByRole('button',{name:'Cockpit',exact:true}).click();
   await revisionLoaded;
   assert.deepEqual(errors,[]);
   console.log('Raster editor browser test passed: drag, zoom, brush size, undo/redo and revision save.');
