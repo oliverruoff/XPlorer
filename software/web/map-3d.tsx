@@ -8,7 +8,7 @@ import type {Pose,Revision} from '../server/schema.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;route?:Point[];trail?:Point[]};
+type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function directionRing(){
@@ -78,7 +78,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       bounds.expandByPoint(new T.Vector3(x,0,z));bounds.expandByPoint(new T.Vector3(x+w,0,z-r));
       if(value===0)runs.push(new T.Matrix4().makeScale(w,1,r).setPosition(x+w/2,0,z-r/2));
     }
-    const mesh=new T.InstancedMesh(floor,new T.MeshStandardMaterial({color:light?0xbcc5d1:compact?0x343435:0x233349}),runs.length);
+    // Keep the base floor behind room fills even at grazing camera angles.
+    const material=new T.MeshStandardMaterial({color:light?0xbcc5d1:compact?0x343435:0x233349,
+      polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
+    const mesh=new T.InstancedMesh(floor,material,runs.length);
     runs.forEach((m,i)=>mesh.setMatrixAt(i,m));scene.add(mesh);
   }
   // Frame the annotated home rather than distant stray LiDAR returns in a replay.
@@ -100,8 +103,8 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       if(a.kind==='room'){
         const hue=(210+rooms.indexOf(a)*137.508)%360;
         const shape=new T.Shape(a.vertices.map(p=>new T.Vector2(p.x,p.y)));
-        const area=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:`hsl(${hue},${light?'65%,76%':'38%,32%'})`,side:T.DoubleSide}));
-        area.rotation.x=-Math.PI/2;area.position.y=.001;scene.add(area);
+        const area=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:`hsl(${hue},${light?'65%,76%':'38%,32%'})`,side:T.DoubleSide,depthWrite:false}));
+        area.rotation.x=-Math.PI/2;area.position.y=.001;area.renderOrder=1;scene.add(area);
         element.classList.add('easy-room-label');
       }else if(hasPin){
         element.classList.add('easy-poi-label');
@@ -126,21 +129,29 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const zone=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:learned?0xffbd38:a.kind==='carpet'?0x756196:0xff6040,side:T.DoubleSide}));
     zone.rotation.x=-Math.PI/2;zone.position.y=learned?.004:a.kind==='carpet'?.003:.006;scene.add(zone);
   }
-  const bot=new T.Group();scene.add(bot);
-  const marker=new T.Mesh(compact?directionRing():new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:light?0x2675de:0x56e5ff}));
+  const bot=new T.Group();bot.visible=false;scene.add(bot);
+  const liveColor=light?0x2675de:0x56e5ff;
+  const marker=new T.Mesh(compact?directionRing():new T.RingGeometry(.15,.18,64),new T.MeshBasicMaterial({color:liveColor}));
   if(compact){
     marker.material.depthTest=false;
     marker.renderOrder=10;
   }
   marker.rotation.x=-Math.PI/2;marker.position.y=.006;bot.add(marker);
-  let disposed=false;
+  let disposed=false,stale=false,model:T.Group|undefined;
+  function colorModel(){
+    model?.traverse(mesh=>{
+      if(mesh instanceof T.Mesh&&mesh.material instanceof T.MeshStandardMaterial)
+        mesh.material.color.setHex(stale?0x808080:0xffffff);
+    });
+  }
   function release(o:T.Object3D){
     if(o instanceof T.InstancedMesh)o.dispose();
     if(o instanceof T.Mesh){o.geometry.dispose();o.material.dispose();}
   }
-  void loadXPlorer().then(model=>{
-    if(disposed){model.traverse(release);return;}
-    bot.add(model);render();host.dataset.robot='loaded';
+  void loadXPlorer().then(value=>{
+    if(disposed){value.traverse(release);return;}
+    model=value;colorModel();
+     bot.add(model);render();host.dataset.robot='loaded';
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
   const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
   let following=false,pose:Pose|null=null,previous='';
@@ -188,10 +199,17 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       markers.add(mesh);
     }
     render();
-  },update(p:Pose|null,route:Point[]=[],trail:Point[]=[]){
-    const key=JSON.stringify([p,route,trail]);if(key===previous)return;previous=key;
-    pose=p;bot.visible=!!p;
-    if(p){bot.position.copy(world(p));bot.rotation.y=p.heading;}
+  },update(p:Pose|null,lastKnownPose:Pose|null,route:Point[]=[],trail:Point[]=[]){
+    const position=p??lastKnownPose;
+    const lastKnown=!p&&!!position;
+    const key=JSON.stringify([position,lastKnown,route,trail]);if(key===previous)return;previous=key;
+    pose=p;bot.visible=!!position;
+    if(position){bot.position.copy(world(position));bot.rotation.y=position.heading;}
+    if(stale!==lastKnown){
+      stale=lastKnown;
+      marker.material.color.setHex(stale?(light?0x67676b:0xa1a1a5):liveColor);
+      colorModel();
+    }
     // Clip the plan behind the robot so it cannot shine through the fading trail.
     let next=0,nearest=Infinity;
     if(p&&trail.length>1)for(let i=1;i<route.length;i++){
@@ -210,7 +228,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,route,trail,overlay,overview=false,light=false,compact=false,onDestination}:Props){
+export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,onDestination}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
   const destination=useRef(onDestination);
@@ -248,7 +266,7 @@ export default function Map3D({map,pose,route,trail,overlay,overview=false,light
     return ()=>{current.dispose();scene.current=null;};
   },[map,overview,light,compact]);
   useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
-  useEffect(()=>scene.current?.update(pose,route,trail),[map,pose,route,trail,overview,light,compact]);
+  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact]);
   return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>

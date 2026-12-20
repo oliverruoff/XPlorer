@@ -29,7 +29,6 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const [expanded,setExpanded]=useState(false);
   const [mapMode,setMapMode]=useState<MapMode>('pan');
   const [dismissedJob,setDismissedJob]=useState<string|null>(null);
-  const [lastPose,setLastPose]=useState<{revision:string;pose:Pose}|null>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const confirmation=useRef<HTMLDialogElement>(null);
   const active=floors.filter(floor=>floor.active);
@@ -38,7 +37,8 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const {display:visibleMap,areas}=useCarpets(map?.id===revision?map:null,api,connected);
   const pose=visibleMap&&state?.revision===visibleMap.id&&connected?state.pose:null;
   const overlay=useOverlay(api,pose?visibleMap?.id:undefined);
-  const marker=pose??(lastPose?.revision===revision?lastPose?.pose:null);
+  const lastKnownPose=state?.lastKnownPose?.revision===revision?state?.lastKnownPose?.pose:null;
+  const marker=pose??lastKnownPose;
   const job=state?.job;
   const navigation=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action)?job:null;
   const paused=navigation?.status==='paused';
@@ -66,9 +66,6 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     api<Revision>('revision/'+revision).then(value=>{if(current) setMap(value);},reason=>{if(current) setError(reason.message);});
     return ()=>{current=false;};
   },[api,revision,connected]);
-  useEffect(()=>{
-    if(state?.pose&&state.revision&&connected) setLastPose({revision:state.revision,pose:state.pose});
-  },[state?.pose?.x,state?.pose?.y,state?.pose?.heading,state?.revision,connected]);
 
   async function send(path:string,body:unknown) {
     setPending(true);
@@ -93,7 +90,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     </select>}
     {visibleMap&&<div className="overview-map-actions"><CarpetKey count={areas.length}/><button onClick={()=>setThree(!three)}>{three?'2D · Ziel wählen':'3D-Ansicht'}</button></div>}
     {overlay&&<LiveKey/>}
-    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview overlay={overlay} light={theme==='light'} map={visibleMap} pose={pose}
+    {visibleMap&&three?<Suspense fallback={<p>3D wird geladen …</p>}><Map3D overview overlay={overlay} light={theme==='light'} map={visibleMap} pose={pose} lastKnownPose={lastKnownPose}
       route={shownRoute?.revision===revision?shownRoute.points:undefined}
       trail={!goal&&navigation?.route?.revision===revision&&track.id===navigation?.id?track.points:undefined}/></Suspense>:visibleMap?<OverviewMapCanvas key={visibleMap.id} mode={mapMode} setMode={setMapMode}
         overlay={overlay} grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}

@@ -3,6 +3,7 @@ import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
 import type {ScanSample} from '../server/hardware.ts';
 import {LidarView} from './live-sensors.tsx';
+import {RecoveryChat} from './recovery-chat.tsx';
 import {MapCanvas,type MapPoint} from './map-canvas.tsx';
 import {TripCard} from './trip-card.tsx';
 import './easy.css';
@@ -77,8 +78,13 @@ const icons={home:'M3 10 12 3l9 7v11h-7v-7h-4v7H3Z',desk:'M3 4h18v12H3zM12 16v4m
 function icon(key:keyof typeof icons){return <svg aria-hidden width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" strokeLinecap="round"><path d={icons[key]}/></svg>}
 function roomIcon(name:string){return icon(/büro|arbeit/i.test(name)?'desk':/küche|esszimmer/i.test(name)?'food':/wohn/i.test(name)?'sofa':/bad|toilette/i.test(name)?'water':/flur|kammer/i.test(name)?'door':'home')}
 type StageView='map'|'camera'|'lidar';
+type WakeState=ReturnType<Robot['state']>&{
+  driveReady?:boolean;
+  energy?:{mode:string;hubError?:string};
+  lidar?:{enabled:boolean;error?:string};
+};
 
-export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
+export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeLidar,theme,ready,controls,canDrive}:{chat:ReactNode;state:ReturnType<Robot['state']>|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;lidarIdle:boolean;wakeLidar:()=>void;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean}){
   const [map,setMap]=useState<Revision|null>(null);
   const [stageView,setStageView]=useState<StageView>('map');
   const [expanded,setExpanded]=useState(false);
@@ -92,15 +98,20 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const [goal,setGoal]=useState<Goal|null>(null);
   const [preview,setPreview]=useState<Pose[]|null>(null);
   const [previewError,setPreviewError]=useState('');
+  const [waking,setWaking]=useState(false);
+  const wakeRequest=useRef<AbortController|null>(null);
   const revision=state?.revision;
+  const localized=!!state?.pose;
+  const needsWake=sleeping||lidarIdle;
   useEffect(()=>{
-    if(!goal)return;
+    if(!goal||!targetDialog.current?.open||needsWake||waking||!ready||!localized)return;
     let active=true;
     api<{points:Pose[]}>('map/navigation-preview',goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y}).then(result=>{
       if(active)setPreview(result.points);
     }).catch(reason=>{if(active)setPreviewError(reason.message)});
     return ()=>{active=false;};
-  },[goal,revision,api]);
+  },[goal,revision,api,needsWake,waking,ready,localized]);
+  useEffect(()=>()=>wakeRequest.current?.abort(),[]);
   useEffect(()=>{
     if(!connected)setCamera('');
     if(connected&&camera==='failed'){
@@ -121,8 +132,10 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const navigation=job&&['navigate-to','navigate-point','drive-distance'].includes(job.action)?job:null;
   const trip=busy?navigation:null;
   const pose=connected?state?.pose:null;
-  const canSave=!!pose&&!!map&&map.id===revision&&!busy&&!pending&&!state?.lease&&state?.mode!=='setup';
-  const enabled=canSave&&ready;
+  const lastKnownPose=map&&state?.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
+  const available=connected&&!!map&&map.id===revision&&!busy&&!pending&&!waking&&!state?.lease&&state?.mode!=='setup';
+  const canSave=!!pose&&available;
+  const enabled=available&&(needsWake?state?.mode==='remote':!!pose&&ready);
   function chooseTarget(point:Goal){
     setGoal(point);setPreview(null);setPreviewError('');
     targetDialog.current?.showModal();
@@ -140,6 +153,46 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     setError('');setPending(true);
     try{await api(path,body)}catch{setError('Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
+  async function startNavigation(){
+    if(!goal||!revision||!enabled||wakeRequest.current||(!needsWake&&!preview))return;
+    const body=goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y};
+    const path=goal.saved?'command/navigate-to':'command/navigate-point';
+    if(needsWake){
+      const request=new AbortController();
+      wakeRequest.current=request;
+      setWaking(true);setPreviewError('');
+      try{
+        let current=await api<WakeState>('energy',{mode:'active'});
+        const deadline=performance.now()+75_000;
+        while(!request.signal.aborted){
+          if(current.revision!==revision||current.mode!=='remote'||current.lease||
+            current.job?.status==='running'||current.job?.status==='paused')
+            throw Error('Karte oder Fahrstatus hat sich geändert. Bitte wähle das Ziel erneut.');
+          if(current.energy?.mode!=='active')throw Error('Der Roboter ist wieder im Standby.');
+          if(current.lidar?.enabled===false)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
+          const fault=current.energy.hubError??current.lidar?.error;
+          if(fault)throw Error(fault);
+          if(current.driveReady&&current.pose)break;
+          if(performance.now()>=deadline)throw Error(current.pose?'Fahrfreigabe nach dem Aufwecken nicht verfügbar.':'Der Roboter konnte sich nach dem Aufwecken nicht lokalisieren.');
+          await new Promise(resolve=>setTimeout(resolve,500));
+          if(!request.signal.aborted)current=await api<WakeState>('state');
+        }
+        if(request.signal.aborted)return;
+        await api('map/navigation-preview',body);
+        if(request.signal.aborted)return;
+      }catch(reason){
+        if(!request.signal.aborted)setPreviewError((reason as Error).message);
+        return;
+      }finally{
+        if(wakeRequest.current===request){
+          wakeRequest.current=null;
+          setWaking(false);
+        }
+      }
+    }
+    targetDialog.current?.close();
+    void send(path,body);
+  }
   const previewEnd=preview?.at(-1);
   const previewOffset=goal?.saved&&previewEnd?Math.round(100*Math.hypot(previewEnd.x-goal.x,previewEnd.y-goal.y)):0;
   const enlarge=(view:StageView,label:string)=>stageView!==view&&
@@ -153,7 +206,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
         {enlarge('camera','Kamera')}
       </div>
       <div className={'easy-panel easy-map'+(stageView==='map'?'':stageView==='camera'?' mini mini-right':' mini mini-left')}>
-        {map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null}
+        {map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null} lastKnownPose={lastKnownPose}
           onDestination={enabled&&stageView==='map'?chooseTarget:undefined}
           route={preview??(trip?.route?.revision===revision?trip?.route?.points:undefined)}/></Suspense>:status}
         {enlarge('map','Karte')}
@@ -164,8 +217,9 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
       </div>
     </div>
        {navigation&&<TripCard key={navigation.id} job={navigation}
-        pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
-        control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
+         pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
+         control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
+       <RecoveryChat api={api} connected={connected}/>
       {!trip&&<button className="easy-save" disabled={!canSave} onClick={()=>{
         setName('');setSaveError('');saveDialog.current?.showModal();
       }}>＋ Aktuelle Position speichern</button>}
@@ -179,22 +233,27 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
             <button disabled={!canSave||!name.trim()}>Speichern</button></div>
         </form>
       </dialog>
-      <dialog className="easy-dialog navigation-confirmation" ref={targetDialog} aria-label="Fahrt bestätigen" onClose={()=>{setGoal(null);setPreview(null)}}>
-        <h2>{goal?.name?`Zu „${goal.name}“ fahren?`:'Hierhin navigieren?'}</h2>
-        {preview&&goal&&map?<RoutePreview map={map} path={preview} goal={previewEnd??goal} theme={theme}/>:<p role="status">{previewError||'Route wird berechnet …'}</p>}
-        {previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
-        <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
-          <button disabled={!enabled||!preview||!goal} onClick={()=>{
-            if(!goal)return;
-            targetDialog.current?.close();
-            if(goal.saved)void send('command/navigate-to',{revision,name:goal.name});
-            else void send('command/navigate-point',{revision,x:goal.x,y:goal.y});
-          }}>Losfahren</button></div>
+       <dialog className="easy-dialog navigation-confirmation" ref={targetDialog} aria-label="Fahrt bestätigen" onClose={()=>{
+         wakeRequest.current?.abort();wakeRequest.current=null;setWaking(false);setGoal(null);setPreview(null);
+       }}>
+         <h2>{goal?.name?`Zu „${goal.name}“ fahren?`:'Hierhin navigieren?'}</h2>
+         {waking?<p role="status">Der Roboter wacht auf. Warte auf Sensoren und Lokalisierung …</p>:
+           needsWake?<p>{sleeping?'Der Roboter ist im Standby.':'Der LiDAR ist im Standby.'} Nach dem Aufwecken startet die Fahrt, sobald der Roboter lokalisiert und die Route frei ist.</p>:
+           preview&&goal&&map?<RoutePreview map={map} path={preview} goal={previewEnd??goal} theme={theme}/>:
+           !previewError&&<p role="status">{ready&&pose?'Route wird berechnet …':'Warte auf Fahrfreigabe und Lokalisierung …'}</p>}
+         {previewError&&<p role="alert">{previewError}</p>}
+         {!needsWake&&!waking&&previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
+         <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
+           <button disabled={!enabled||(!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
+             {needsWake?'Aufwecken und losfahren':'Losfahren'}
+           </button></div>
       </dialog>
       {chat}
       <h2><button className="easy-toggle" aria-expanded={expanded} aria-controls="easy-controls" onClick={()=>setExpanded(!expanded)}>Steuerung</button></h2>
       <div id="easy-controls" hidden={!expanded}>
-        {canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:<p>Manuelle Steuerung benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>}
+         {canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:lidarIdle?
+           <button type="button" disabled={!connected} onClick={wakeLidar}>LiDAR einschalten</button>:
+           <p>Manuelle Steuerung benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>}
       </div>
       <h2>Raumnavigation</h2>
       <div className="easy-rooms">{rooms.map(room=><button key={room.name} disabled={!enabled} onClick={()=>chooseTarget({...room.arrival,name:room.name})}>{roomIcon(room.name)}{room.name}</button>)}</div>

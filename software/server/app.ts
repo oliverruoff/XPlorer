@@ -45,7 +45,9 @@ export async function createApp(options:Options) {
   const app=Fastify({bodyLimit:256_000});
   const imuRest=z.tuple([z.number(),z.number(),z.number()]).safeParse(options.imuRest?.split(',').map(Number)).data;
   const robot=new Robot(new Store(options.directory),options.simulated);
-  let motionDistance=companionSettings.parse(robot.store.setting('companion',defaultCompanion)).motionDistanceCm/100;
+  const companionSettingsAtStart=companionSettings.parse(robot.store.setting('companion',defaultCompanion));
+  let motionDistance=companionSettingsAtStart.motionDistanceCm/100;
+  let noProgressSeconds=companionSettingsAtStart.noProgressSeconds;
   if(options.simulated&&!robot.store.floors().length) robot.store.createFloor('Ground Floor');
   let imu:ImuSample|null=null;
   let wheels:WheelSample|null=null;
@@ -66,6 +68,7 @@ export async function createApp(options:Options) {
   const controlledHub=!!(!controlledLidar&&!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
   let lidarEnabled=robot.store.setting<boolean>('lidarEnabled',true);
   let lidarPowered:boolean|undefined,lidarError:string|undefined,lidarStartedAt=0,nextLidarRetry=0;
+  let lidarLastUse=performance.now(),lidarRequests=0,lidarManuallyIdle=false;
   const lidarReady=()=>!controlledLidar||(lidarEnabled&&lidarPowered===true&&
     !!robot.liveScan&&robot.liveScan.observedAt>lidarStartedAt&&Date.now()-robot.liveScan.observedAt<1500);
   let hubTarget:boolean|undefined;
@@ -125,6 +128,7 @@ export async function createApp(options:Options) {
     try {
       return await driveRoute(map,start,path,signal,{
         straightOnly:robot.job?.action==='drive-distance',
+        noProgressSeconds,
         failure,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{
@@ -153,12 +157,18 @@ export async function createApp(options:Options) {
           if(event.error.startsWith('Navigation gestoppt:')||run.error) return 'stop';
           const job=robot.job;
           if(job){job.detail='Pi-Hilfe: '+event.error;robot.emit('change');}
+          const terminal=recovery.connected;
+          const transcript=recovery.startTranscript(event,terminal?'terminal':'helper');
           let choice;
           try{
-            const help=recovery.connected?recovery.ask:robot.navigationHelp;
-            if(!help)throw new Error('Kein Pi-Modell konfiguriert');
-            choice=await help(event,abort);
+            if(terminal)choice=await recovery.ask(event,abort,transcript.id);
+            else{
+              if(!robot.navigationHelp)throw new Error('Kein Pi-Modell konfiguriert');
+              choice=await robot.navigationHelp(event,abort,entry=>recovery.record(transcript.id,entry));
+            }
+            transcript.decision=choice;
           }catch(error){
+            transcript.error=error instanceof Error?error.message:String(error);
             abort.throwIfAborted();
             console.info('Navigation: Pi-Hilfe nicht erreichbar',error instanceof Error?error.message:'Unbekannter Fehler');
             throw new Error(event.error+' · Pi-Hilfe nicht erreichbar.');
@@ -438,9 +448,12 @@ export async function createApp(options:Options) {
     hubAbort.abort();hubAbort=new AbortController();
     updateHub();
   };
+  const lidarIdle=()=>controlledLidar&&lidarEnabled&&energy.mode==='active'&&!lidarRequests&&
+    (lidarManuallyIdle||energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0&&
+      performance.now()-lidarLastUse>=energy.settings.lidarSeconds*1000);
   const syncLidar=()=>{
-    const on=lidarEnabled&&energy.mode==='active';
-    if(!controlledLidar||closing||lidarPowered===on)return;
+    const on=lidarEnabled&&energy.mode==='active'&&!lidarIdle();
+    if(!controlledLidar||closing||lidarPowered===on||performance.now()<nextLidarRetry)return;
     try {
       switchRelay(on);
       lidarPowered=on;
@@ -456,7 +469,8 @@ export async function createApp(options:Options) {
   };
   const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
     try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
-    if(mode==='active')wakeTime=Date.now();
+    if(mode==='active'){wakeTime=Date.now();lidarLastUse=performance.now();}
+    else lidarManuallyIdle=false;
     if(!closing) {
       syncHub();
       syncLidar();
@@ -467,12 +481,40 @@ export async function createApp(options:Options) {
     }
   });
   const stopHardware=startHardware();
-  const busy=()=>Boolean(robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||
+  const busy=()=>Boolean(robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
   const awake=()=>hubReady&&lidarReady()&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
     (!!wheels&&wheels.observedAt>wakeTime&&!!robot.liveScan&&robot.liveScan.observedAt>wakeTime&&!navigationFault(wheels,robot.liveScan)));
+  const useLidar=()=>{
+    lidarManuallyIdle=false;
+    lidarLastUse=performance.now();
+    syncLidar();
+  };
+  async function wakeLidarAndWait(localize:boolean,signal?:AbortSignal){
+    if(!controlledLidar)return;
+    if(!lidarEnabled)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
+    lidarRequests++;
+    try{
+      energy.set('active');useLidar();
+      await waitForHub(()=>energy.mode!=='active'||!lidarEnabled||lidarReady()&&(!localize||!!robot.pose),
+        12_000,signal??AbortSignal.timeout(12_500));
+      signal?.throwIfAborted();
+      if(energy.mode!=='active'||!lidarEnabled)throw Error('LiDAR wurde während des Aufweckens ausgeschaltet.');
+    }catch(error){
+      if(signal?.aborted)throw error;
+      if(lidarReady()&&localize&&!robot.pose)throw Error('Der Roboter konnte sich nach dem Einschalten des LiDAR nicht lokalisieren.');
+      throw error;
+    }finally{
+      lidarRequests--;
+      lidarLastUse=performance.now();
+    }
+  }
+  robot.prepareLidar=async(tool,signal)=>{
+    const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
+    if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal);
+  };
   launchVoice();
   syncHub();
   syncLidar();
@@ -514,7 +556,7 @@ export async function createApp(options:Options) {
     return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&awake(),
       energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz,hubError,
         hubWaking:hubTarget===true&&!hubReady},
-      lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,ready:lidarReady(),error:lidarError}:undefined,
+      lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,idle:lidarIdle(),ready:lidarReady(),error:lidarError}:undefined,
       mappingChecks:checks,mappingReady:hubReady&&Object.values(checks).every(Boolean),rosRestarting:rosRestarting(),
       imu:imu&&Date.now()-imu.observedAt<1500?imu:null,imuRest:imuRest??null,
       wheels:wheels&&Date.now()-wheels.observedAt<1500?wheels:null};
@@ -522,20 +564,30 @@ export async function createApp(options:Options) {
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.addHook('preHandler',async req=>{
     const path=req.routeOptions.url;
-    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||path==='/api/lidar/power'||
-      ['/api/login','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
+    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||path==='/api/energy/settings'||path==='/api/lidar/power'||
+       ['/api/login','/api/map/navigation-preview','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
-      /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start|navigation-preview)|voice\/(test|openai\/test)|speaker-volume))/.test(req.url)){
+       /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|openai\/test)|speaker-volume))/.test(req.url)){
       await hubTask;
       if(!hubReady)throw Error('USB-Hub wird wieder verbunden. Bitte erneut versuchen.');
     }
   });
   app.post('/api/energy',req=>{
-    const {mode,settings}=z.object({mode:z.enum(['active','standby','deep']),settings:idleSettings.optional()}).parse(req.body);
+    const {mode,settings}=z.object({mode:z.enum(['active','lidar','standby','deep']),settings:idleSettings.optional()}).parse(req.body);
     if(mode!=='active'&&busy())throw Error('Standby während eines laufenden Vorgangs nicht möglich.');
+    if(mode==='lidar'&&(!controlledLidar||!lidarEnabled))throw Error('LiDAR-Standby ist ohne eingeschaltetes LiDAR-Relais nicht verfügbar.');
     if(settings){robot.store.set('standby',settings);energy.settings=settings;}
-    energy.set(mode);
+    lidarManuallyIdle=mode==='lidar';
+    energy.set(mode==='lidar'?'active':mode);
+    if(mode==='active')useLidar();else if(mode==='lidar')syncLidar();
+    return dashboardState();
+  });
+  app.post('/api/energy/settings',req=>{
+    const settings=idleSettings.parse(req.body);
+    robot.store.set('standby',settings);
+    energy.settings=settings;
+    syncLidar();
     return dashboardState();
   });
   app.post('/api/lidar/power',req=>{
@@ -544,7 +596,7 @@ export async function createApp(options:Options) {
     if(!enabled&&lidarEnabled&&busy())throw Error('LiDAR kann während eines laufenden Vorgangs nicht ausgeschaltet werden.');
     robot.store.set('lidarEnabled',enabled);
     lidarEnabled=enabled;
-    syncLidar();
+    if(enabled)useLidar();else syncLidar();
     return dashboardState();
   });
   app.post('/api/ros/restart',(req,reply)=>{
@@ -622,6 +674,7 @@ export async function createApp(options:Options) {
   app.get('/api/revision/:id',req=>robot.store.revision(z.object({id:z.uuid()}).parse(req.params).id));
   app.get('/api/maps',()=>robot.store.mapLibrary());
   async function startMapping(floor:string,base?:Revision) {
+    await wakeLidarAndWait(false);
     if(rosRestarting()) throw new Error('Warte, bis der ROS-Neustart abgeschlossen ist.');
     if(mappingBusy||robot.setupFloor) throw new Error('Eine LiDAR-Aufnahme läuft bereits.');
     if(!options.simulated&&(!options.rosSocket||!mappingReady())) {
@@ -748,13 +801,16 @@ export async function createApp(options:Options) {
     const {id,action}=z.object({id:z.uuid(),action:z.enum(['pause','resume','cancel'])}).parse(req.body);
     return robot.controlNavigation(id,action);
   });
+  app.get('/api/navigation/recovery',(_,reply)=>reply.header('Cache-Control','no-store').send({transcript:recovery.transcript}));
   app.post('/api/map/navigation-preview',req=>robot.previewNavigation(req.body));
   app.post('/api/map/poi-deletion',req=>{
     const {id,approve}=z.object({id:z.uuid(),approve:z.boolean()}).parse(req.body);
     return robot.confirmPoiDeletion(id,approve);
   });
-  app.post('/api/command/:tool',req=>{
+  app.post('/api/command/:tool',async req=>{
     const {tool}=z.object({tool:z.string().refine(value=>Object.hasOwn(schemas,value))}).parse(req.params);
+    schemas[tool as ToolName].parse(req.body);
+    await robot.prepareLidar?.(tool as ToolName);
     return robot.command(tool as ToolName,req.body);
   });
   app.post('/api/media/:tool',req=>{
@@ -815,6 +871,7 @@ export async function createApp(options:Options) {
   app.post('/api/companion',req=>{
     const settings=companionSettings.parse(req.body);
     robot.store.set('companion',settings);
+    noProgressSeconds=settings.noProgressSeconds;
     motionDistance=settings.motionDistanceCm/100;
     return settings;
   });
@@ -990,6 +1047,7 @@ export async function createApp(options:Options) {
             return;
           }
           energy.set('active');
+          useLidar();
           if(!awake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
           if(robot.navigating) throw new Error('Stop navigation before driving manually');
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
@@ -1079,8 +1137,12 @@ export async function createApp(options:Options) {
   const companion=setInterval(()=>{
     media.expire();
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
-    if(lidarError&&performance.now()>=nextLidarRetry)syncLidar();
     if(!options.simulated&&!closing)energy.tick(busy());
+    if(controlledLidar){
+      if(activeDrive||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||robot.setupFloor||
+        robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused')lidarLastUse=performance.now();
+      syncLidar();
+    }
     if(energy.mode!=='active')return;
     robot.companionTick();
     void robot.proposeChanges(()=>closing||!!manualLease||mappingBusy||rosRestarting()||!!pendingText||!!pendingVoice||!!cron.active)

@@ -2,11 +2,16 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {z} from 'zod';
 
 export const idleSettings=z.object({
-  enabled:z.boolean(),standby:z.int().min(1).max(1439),deep:z.int().min(2).max(1440)
-}).refine(v=>v.deep>v.standby,'Tiefstandby muss später als Standby beginnen.');
+  enabled:z.boolean(),standby:z.int().min(1).max(1439),deep:z.int().min(1).max(1440),
+  lidarSeconds:z.union([z.literal(0),z.int().min(30).max(3600)]).default(60),
+  autoLidar:z.boolean().default(true),autoStandby:z.boolean().default(true),autoDeep:z.boolean().default(true)
+}).refine(v=>!v.enabled||!v.autoStandby||!v.autoDeep||v.deep>v.standby,'Tiefstandby muss später als Standby beginnen.');
 export type IdleSettings=z.infer<typeof idleSettings>;
 export type EnergyMode='active'|'standby'|'deep';
-export const defaults:IdleSettings={enabled:true,standby:2,deep:10};
+export type EnergySelection=EnergyMode|'lidar';
+export const defaults:IdleSettings={
+  enabled:true,standby:2,deep:10,lidarSeconds:60,autoLidar:true,autoStandby:true,autoDeep:true
+};
 
 export class Standby {
   mode:EnergyMode='active';
@@ -28,10 +33,10 @@ export class Standby {
   }
   tick(busy:boolean,now=performance.now()){
     if(busy)return this.set('active',now);
-    if(!this.settings.enabled)return;
+    if(!this.settings.enabled||this.mode==='deep')return;
     const minutes=(now-this.since)/60000;
-    if(minutes>=this.settings.deep)this.transition('deep');
-    else if(minutes>=this.settings.standby)this.transition('standby');
+    if(this.settings.autoDeep&&minutes>=this.settings.deep)this.transition('deep');
+    else if(this.settings.autoStandby&&minutes>=this.settings.standby)this.transition('standby');
   }
 }
 

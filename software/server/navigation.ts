@@ -1,7 +1,7 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
-import type {Grid,Pose,Revision} from './schema.ts';
+import {defaultCompanion,type Grid,type Pose,type Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
 import {corridor,replanCorridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
@@ -152,10 +152,13 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
   return true;
 }
 
+class NoTravelProgress extends Error {}
+
 type NavigationIO={
   straightOnly?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
+  noProgressSeconds?:number;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
@@ -186,7 +189,8 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     if(io.straightOnly||!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
     const decision=await io.help({error:error.message,pose,goal,revision:map.id},signal);
     signal.throwIfAborted();
-    if(decision==='stop'||!/^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Seit 22 Sekunden|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message))throw error;
+    if(decision==='stop'||!(error instanceof NoTravelProgress||
+      /^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message)))throw error;
     await io.waitForResume?.();
     const match=scanMatcher(localizationGrid,true),live=liveMap(map,io.observe,io.movingBuffer);
     const stopped=pose;
@@ -269,6 +273,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   if(protectedPath)io.route?.([start,...targets]);
   let pose=start,displacement=0,lastFix=0,lastProgress=performance.now(),progressPose=start;
   let travelCheckpoint=start,lastTravel=lastProgress;
+  const noProgressSeconds=io.noProgressSeconds??defaultCompanion.noProgressSeconds;
   let deadline=lastProgress+240_000;
   const positionTolerance=Math.min(.05,map.grid.resolution);
   let blockedSince:number|null=null;
@@ -381,8 +386,8 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       if(distance(pose,travelCheckpoint)>=.12) {
         travelCheckpoint=pose;
         lastTravel=performance.now();
-      } else if(performance.now()-lastTravel>=22_000) {
-        throw new Error('Seit 22 Sekunden kein Fahrfortschritt; Route und Ausweichmanöver führen nicht weiter');
+      } else if(at-lastTravel>=noProgressSeconds*1000) {
+        throw new NoTravelProgress(`Seit ${noProgressSeconds} Sekunden kein Fahrfortschritt; Route und Ausweichmanöver führen nicht weiter`);
       }
       let blocked=!pivotRecovery&&!reversing&&!segmentFree(map,pose,targets[index]);
       // Distant changes need not interrupt a clear straight leg. Recheck both

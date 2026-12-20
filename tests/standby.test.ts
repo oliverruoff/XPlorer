@@ -34,6 +34,20 @@ test('manual modes work with automatic standby disabled; invalid deadlines rejec
   assert.throws(()=>idleSettings.parse({...defaults,deep:2}));
 });
 
+test('individual automatic modes can be skipped',()=>{
+  const deepOnly=new Standby(idleSettings.parse({...defaults,autoStandby:false,deep:1}),()=>{});
+  deepOnly.set('active',0);
+  deepOnly.tick(false,60_000);
+  assert.equal(deepOnly.mode,'deep');
+  const standbyOnly=new Standby({...defaults,autoDeep:false},()=>{});
+  standbyOnly.set('active',0);
+  standbyOnly.tick(false,600_000);
+  assert.equal(standbyOnly.mode,'standby');
+  standbyOnly.set('deep',600_000);
+  standbyOnly.tick(false,600_001);
+  assert.equal(standbyOnly.mode,'deep');
+});
+
 test('reading the dashboard leaves deep standby intact, user commands wake the robot',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'standby-'));
   const {app}=await createApp({directory,token:'',openDashboard:true,simulated:false,provider:'off'});
@@ -44,6 +58,11 @@ test('reading the dashboard leaves deep standby intact, user commands wake the r
   assert.equal(sleep.json().driveReady,false);
   await app.inject('/api/battery-voltage');
   await app.inject({method:'POST',url:'/api/media/list-media',payload:{}});
+  await app.inject({method:'POST',url:'/api/map/navigation-preview',payload:{revision:'map',x:1,y:1}});
+  const settings=await app.inject({method:'POST',url:'/api/energy/settings',payload:{...defaults,autoStandby:false,lidarSeconds:30}});
+  assert.equal(settings.statusCode,200);
+  assert.equal(settings.json().energy.settings.autoStandby,false);
+  assert.equal(settings.json().energy.settings.lidarSeconds,30);
   assert.equal(await mode(),'deep');
   await app.inject({method:'POST',url:'/api/stop',payload:{}});
   assert.equal(await mode(),'active');

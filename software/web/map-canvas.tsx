@@ -128,10 +128,9 @@ export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnai
       context.rotate(-robot.heading);
       const size=renderedWidth>0?14*width*scale/renderedWidth:14;
       context.scale(size/11,size/11);
-      context.globalAlpha=lastKnown?.55:1;
       const gradient=context.createLinearGradient(-10,-8,9,8);
-      gradient.addColorStop(0,colorToken('--map-robot'));
-      gradient.addColorStop(1,colorToken('--map-robot-end'));
+      gradient.addColorStop(0,lastKnown?'#737373':colorToken('--map-robot'));
+      gradient.addColorStop(1,lastKnown?'#9c9c9c':colorToken('--map-robot-end'));
       // The flat side of the chassis and the arrow both face forward.
       context.beginPath();
       context.arc(0,0,10,Math.PI/2,Math.PI*1.5);

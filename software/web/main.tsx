@@ -3,7 +3,7 @@ import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExter
 import {createRoot} from 'react-dom/client';
 import type {CompanionSettings,Mode} from '../server/schema.ts';
 import type {Robot} from '../server/robot.ts';
-import type {EnergyMode,IdleSettings} from '../server/standby.ts';
+import type {EnergyMode,EnergySelection,IdleSettings} from '../server/standby.ts';
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
 import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
@@ -17,7 +17,7 @@ import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
-import {BatteryPower,netWatts} from './battery-power.tsx';
+import {BatteryIndicator} from './battery-indicator.tsx';
 import {WheelTelemetry} from './wheel-telemetry.tsx';
 import {WheelPath} from './wheel-path.tsx';
 import {dashboardView,dashboardViews,type View} from '../dashboard-views.ts';
@@ -33,34 +33,9 @@ import {WakeWordDialog} from './wake-word-dialog.tsx';
 import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
-type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
-const energyLabels={active:'Aktiv',standby:'Standby',deep:'Tiefstandby'};
+type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean};
+const energyLabels={active:'Aktiv',lidar:'LiDAR aus',standby:'Standby',deep:'Tiefstandby'};
 
-function BatteryIndicator({telemetry,estimated}:{telemetry:State['telemetry']|null;estimated:boolean}) {
-  const value=telemetry?.battery??null;
-  const minutes=telemetry?.remainingMinutes??null;
-  const power=telemetry?.voltage!=null&&telemetry.current!=null?netWatts({voltage:telemetry.voltage,current:telemetry.current}):null;
-  const charging=power===null?telemetry?.charging===true:power>=.005;
-  const chargingLabel=power===null&&estimated?'Lädt vermutlich':'Lädt';
-  const label=value===null?'Battery: no live data':`Battery: ${estimated?'approximately ':''}${value}%${charging?`, ${chargingLabel}`:''}`;
-  const duration=minutes===null?null:minutes===0?'< 1 min':minutes<60?`${minutes} min`:
-    `${Math.floor(minutes/60)} h${minutes%60?` ${minutes%60} min`:''}`;
-  const detail=charging?(estimated?'Die Packspannung steigt im Stand.':'Der Akku lädt.'):duration?`About ${duration} remaining`:
-    value===null?'Waiting for live battery data':
-    'Runtime unavailable · waiting for a steady voltage decline';
-  return <div className="battery-tooltip">
-    <div className="header-battery" role="img" aria-label={label} aria-describedby="battery-runtime" tabIndex={0}>
-      <span className="battery-fill" aria-hidden="true" style={{width:`${value??0}%`}}/>
-      <span className="battery-value" aria-hidden="true">{charging?'⚡︎ ':''}{value===null?'—':`${value}%`}</span>
-    </div>
-    <div className="battery-runtime" id="battery-runtime" role="tooltip">
-      {power!==null&&<BatteryPower power={power}/>}
-      {(!charging||power===null)&&<><strong>{charging?chargingLabel:'Estimated runtime'}</strong><span>{detail}</span></>}
-      {telemetry?.voltage!=null&&<span>Akkuspannung: {telemetry.voltage.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} V</span>}
-      {!charging&&duration&&<span>Estimated from recent pack voltage readings</span>}
-    </div>
-  </div>;
-}
 type VoiceSettings=VoiceStatus;
 type VoicePage={turns:VoiceTurn[];next:number|null};
 type ChatMessage={role:string;text:string;id?:number}|{tool:VoiceTool};
@@ -354,11 +329,18 @@ function App() {
   },[loggedIn,connected,state?.simulated,state?.energy?.mode]);
   const energy=state?.energy;
   const sleeping=!!energy&&energy.mode!=='active';
-  const lidarStandby=energy?.mode==='deep'||!!state?.lidar&&
+  const lidarIdle=state?.lidar?.idle===true;
+  const lidarStandby=lidarIdle||energy?.mode==='deep'||!!state?.lidar&&
     (sleeping||!state.lidar.enabled||state.lidar.powered===false);
-  const changeEnergy=(mode:EnergyMode,settings?:IdleSettings)=>run(async()=>{
-    setState(await api<State>('energy',{mode,settings}));
-    if(settings)setNotice('Energiesparzeiten gespeichert.');
+  const selectedEnergy=lidarIdle?'lidar':energy?.mode??'active';
+  const energyOptions=energy&&([
+    ['active',true],
+    ['lidar',state?.lidar?.enabled&&energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0],
+    ['standby',energy.settings.enabled&&energy.settings.autoStandby],
+    ['deep',energy.settings.enabled&&energy.settings.autoDeep]
+  ] as const).filter(([mode,enabled])=>enabled||mode===selectedEnergy);
+  const changeEnergy=(mode:EnergySelection)=>run(async()=>{
+    setState(await api<State>('energy',{mode}));
   });
   useEffect(()=>{if(sleeping)setCameraReady(false);},[sleeping]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
@@ -378,7 +360,6 @@ function App() {
     changeSpeed:(speed:DriveSpeed)=>{currentDriveSpeed.current=speed;setDriveSpeed(speed);},
     start:hold,stop:release
   };
-  const battery=<BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}/>;
   const viewMenu=<details ref={menu} className="view-menu">
           <summary className="icon-button" aria-label="Menu" title="Menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
           <nav aria-label="Dashboard views">{(Object.keys(dashboardViews) as View[]).filter(destination=>destination!=='Overview'&&(destination!=='Pi terminal'||state?.piTerminal)).map(destination=><button key={destination} aria-current={view===destination?'page':undefined} onClick={()=>navigate(destination)}>{destination}</button>)}
@@ -421,24 +402,17 @@ function App() {
             disabled={sleeping||speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>}
-        {energy&&<>
-          <button type="button" className="icon-button energy-trigger" aria-label="Energiemodus"
-            title={`Energiemodus: ${energyLabels[energy.mode]}`} popoverTarget="energy-modes" disabled={!connected}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m13 2-8 12h6l-1 8 9-12h-6l1-8Z"/>
-            </svg>
-          </button>
-          <div id="energy-modes" className="header-popover energy-popover" popover="auto" role="group" aria-label="Energiemodus"
-            onBeforeToggle={positionHeaderPopover}>
-            {(['active','standby','deep'] as const).map(mode=><button type="button" key={mode}
-              aria-current={energy.mode===mode?'true':undefined} disabled={!connected||energy.mode===mode}
+        <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}
+          mode={selectedEnergy} modeLabel={energy?energyLabels[selectedEnergy]:undefined} positionPopover={positionHeaderPopover}>
+          {energy&&<div className="battery-modes" role="group" aria-label="Energiemodus">
+            {energyOptions?.map(([mode])=><button type="button" key={mode}
+              aria-current={selectedEnergy===mode?'true':undefined} disabled={!connected||selectedEnergy===mode}
               onClick={event=>{
-                event.currentTarget.parentElement?.hidePopover();
+                 event.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover();
                 void changeEnergy(mode);
-              }}>{energyLabels[mode]}{energy.mode===mode&&<span aria-hidden="true">✓</span>}</button>)}
-          </div>
-        </>}
-        {battery}
+              }}>{energyLabels[mode]}{selectedEnergy===mode&&<span aria-hidden="true">✓</span>}</button>)}
+          </div>}
+        </BatteryIndicator>
         <button type="button" className="icon-button theme-toggle" role="switch" aria-label="Dark mode"
           aria-checked={resolvedTheme==='dark'} title={resolvedTheme==='dark'?'Switch to light mode':'Switch to dark mode'}
           onClick={()=>setTheme(resolvedTheme==='dark'?'light':'dark')}>
@@ -474,7 +448,7 @@ function App() {
     ?energy?.mode==='deep'?'Mikrofon pausiert':voice.ready&&voice.words.length&&voice.phase==='idle'?'Listening active':wakeStatus(voice)
     :null;
   const statusLabel=view==='Cockpit'
-    ?sleeping?energyLabels[energy.mode]:`${status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`
+    ?sleeping?energyLabels[energy.mode]:`${lidarIdle?'LiDAR in Standby':status} · ${state?.floor?.replace(/_v\d+$/i,'')??'–'}`
     :`${state?.simulated?'Simulator':'Hardware'} · ${connected?'Connected':'Reconnecting'}${listening?` · ${listening}`:''}`;
   return <RobotName.Provider value={robotName}>
     <div className="dashboard" data-view={view}>
@@ -487,7 +461,8 @@ function App() {
       {headerTools}
     </header>
     {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
-      status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} theme={resolvedTheme} ready={ready}
+       status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
+       wakeLidar={()=>void changeEnergy('active')} theme={resolvedTheme} ready={ready}
       controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></main>:
     <main className={view==='Overview'?'overview-main':undefined}>
       {notice.text&&<div role={notice.error?'alert':'status'} className={view==='Overview'?`toast${notice.error?' toast-error':''}`:'inline-notice'}>
@@ -554,7 +529,11 @@ function App() {
       {state?.piTerminal&&<div hidden={view!=='Pi terminal'}><PiTerminal/></div>}
       {view==='Pi terminal'&&!state?.piTerminal&&<p>The Pi terminal is unavailable on this dashboard.</p>}
        {view==='Sensors'&&<>
-         <section className="sensor-pane"><h2>LiDAR</h2><LidarView scan={connected?scan:null}/></section>
+          <section className="sensor-pane">
+            <div className="card-title"><h2>LiDAR</h2>{(lidarIdle||sleeping&&state?.lidar?.enabled)&&
+              <button type="button" disabled={!connected} onClick={()=>void changeEnergy('active')}>LiDAR einschalten</button>}</div>
+            <LidarView scan={connected&&!lidarStandby?scan:null} unavailable={lidarStandby?'LiDAR in Standby':undefined}/>
+          </section>
         <dl className="sensor-summary">
           <div><dt>Voltage</dt><dd>{state?.telemetry.voltage==null?'—':`${state.telemetry.voltage.toFixed(4)} V`}</dd></div>
           <div><dt>Current</dt><dd>{state?.telemetry.current==null?'—':`${state.telemetry.current.toFixed(3)} A`}</dd></div>
@@ -580,24 +559,45 @@ function App() {
         <p role="status">{state.lidar.error??(state.lidar.ready?'Bereit':state.lidar.powered?'Warte auf Scans …':'Aus')}</p>
         <p>In beiden Standby-Modi ist der LiDAR aus. Beim Aufwecken startet er automatisch, wenn der Schalter aktiv ist. Ohne LiDAR ist die Fahrsteuerung gesperrt.</p>
       </section>}
-       {energy&&<section><h2>Energiesparen</h2>
-        <p>{energyLabels[energy.mode]} {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
-        {energy.hubError&&<p role="status">{energy.hubError}</p>}
-         <p>{state?.lidar?'Standby pausiert die Kamera und schaltet den LiDAR aus. Im Tiefstandby pausiert zusätzlich das Mikrofon.':'Standby pausiert die Kamera. Im Tiefstandby pausieren zusätzlich Mikrofon und LiDAR-Auswertung.'} Im Energiemenü oben kannst du den Roboter wieder auf Aktiv stellen.</p>
-        <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
-          event.preventDefault();
-          const data=new FormData(event.currentTarget);
-          const standby=Number(data.get('standby')),deep=Number(data.get('deep'));
-          if(deep<=standby)return setNotice('Tiefstandby muss später als Standby beginnen.',true);
-          void changeEnergy('active',{enabled:data.has('enabled'),standby,deep});
-        }}>
-          <label><input type="checkbox" name="enabled" defaultChecked={energy.settings.enabled}/> Automatisch bei Inaktivität</label>
-          <label>Standby nach (Min.) <input type="number" required min="1" max="1439" name="standby" defaultValue={energy.settings.standby}/></label>
-          <label>Tiefstandby nach (Min.) <input type="number" required min="2" max="1440" name="deep" defaultValue={energy.settings.deep}/></label>
-          <button>Speichern</button>
-        </form>
-        {(['active','standby','deep'] as const).map(m=><button key={m} disabled={!connected||energy.mode===m} onClick={()=>void changeEnergy(m)}>{energyLabels[m]}</button>)}
-      </section>}
+       {energy&&<section className="energy-settings"><h2>Energiesparen</h2>
+         <p>Aktueller Modus: <strong>{energyLabels[selectedEnergy]}</strong> {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
+         {energy.hubError&&<p role="status">{energy.hubError}</p>}
+         <p className="muted">Aktivierte Modi starten nach der eingestellten Inaktivität und sind auch oben im Energiemenü auswählbar. Deaktivierte Modi werden übersprungen.</p>
+         <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
+           event.preventDefault();
+           const data=new FormData(event.currentTarget);
+           const settings:IdleSettings={
+             enabled:true,standby:Number(data.get('standby')),deep:Number(data.get('deep')),
+             autoStandby:data.has('autoStandby'),autoDeep:data.has('autoDeep'),
+             lidarSeconds:state?.lidar?Number(data.get('lidarSeconds')):energy.settings.lidarSeconds,
+             autoLidar:state?.lidar?data.has('autoLidar'):energy.settings.autoLidar
+           };
+           void run(async()=>{
+             setState(await api<State>('energy/settings',settings));
+             setNotice('Energiesparoptionen gespeichert.');
+           });
+         }}>
+           {state?.lidar&&<fieldset>
+             <legend>LiDAR aus</legend>
+             <p className="muted">Nur der LiDAR schaltet ab. Kamera und Mikrofon bleiben aktiv.</p>
+             <label><input type="checkbox" name="autoLidar" defaultChecked={energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0}/> LiDAR aus aktivieren</label>
+             <label>Nach <input type="number" required min="30" max="3600" name="lidarSeconds" defaultValue={energy.settings.lidarSeconds||60} aria-label="LiDAR aus nach Sekunden"/> Sekunden</label>
+           </fieldset>}
+           <fieldset>
+             <legend>Standby</legend>
+             <p className="muted">{state?.lidar?'Kamera pausiert, LiDAR aus.':'Kamera pausiert.'} Das Mikrofon hört weiter auf das Weckwort.</p>
+             <label><input type="checkbox" name="autoStandby" defaultChecked={energy.settings.enabled&&energy.settings.autoStandby}/> Standby aktivieren</label>
+             <label>Nach <input type="number" required min="1" max="1439" name="standby" defaultValue={energy.settings.standby} aria-label="Standby nach Minuten"/> Minuten</label>
+           </fieldset>
+           <fieldset>
+             <legend>Tiefstandby</legend>
+             <p className="muted">Zusätzlich pausiert das Mikrofon. Aufwecken ist über das Dashboard möglich.</p>
+             <label><input type="checkbox" name="autoDeep" defaultChecked={energy.settings.enabled&&energy.settings.autoDeep}/> Tiefstandby aktivieren</label>
+             <label>Nach <input type="number" required min="1" max="1440" name="deep" defaultValue={energy.settings.deep} aria-label="Tiefstandby nach Minuten"/> Minuten</label>
+           </fieldset>
+           <button disabled={!connected}>Energiesparoptionen speichern</button>
+         </form>
+       </section>}
       <section><h2>Robot name</h2>
         <form onSubmit={event=>{event.preventDefault();void run(async()=>{
           const {name}=await api<{name:string}>('robot-name',{name:nameDraft?.trim()});
@@ -631,7 +631,10 @@ function App() {
           <label>Response style <input value={companion.personality} maxLength={500} onChange={event=>setCompanion({...companion,personality:event.target.value})}/></label>
           <label><input type="checkbox" checked={companion.greeting} onChange={event=>setCompanion({...companion,greeting:event.target.checked})}/> Idle greeting in simulator</label>
           <label>Abstand zu Bewegung (cm) <input type="number" required min={30} max={120} step={1} value={companion.motionDistanceCm||''} onChange={event=>setCompanion({...companion,motionDistanceCm:Number(event.target.value)})}/></label>
-          <small className="muted">30–120 cm ab LiDAR · Standard 40 cm. Der Kollisionsschutz bleibt aktiv.</small>
+           <small className="muted">30–120 cm ab LiDAR · Standard 40 cm. Der Kollisionsschutz bleibt aktiv.</small>
+           <label>Wartezeit ohne Fahrfortschritt (Sek.) <input type="number" required min={5} max={120} step={1} value={companion.noProgressSeconds||''}
+             onChange={event=>setCompanion({...companion,noProgressSeconds:Number(event.target.value)})}/></label>
+           <small className="muted">Standard 22 Sekunden. Danach stoppt die Navigation und fragt, falls verfügbar, den Agenten.</small>
           <label>Low battery (%) <input type="number" min={5} max={40} value={companion.lowBattery} onChange={event=>setCompanion({...companion,lowBattery:Number(event.target.value)})}/></label>
           <button>Save settings</button>
         </form>

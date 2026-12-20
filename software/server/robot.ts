@@ -28,7 +28,13 @@ export class Robot extends EventEmitter {
   private setupExtension:{base:Revision;start:Pose;reference:Pose|null}|null=null;
   revision:string|null=null;
   private mapUpdates=0;
-  pose:Pose|null=null;
+  private currentPose:Pose|null=null;
+  private lastKnownPose:{revision:string;pose:Pose}|null=null;
+  get pose(){return this.currentPose;}
+  set pose(pose:Pose|null){
+    this.currentPose=pose;
+    if(pose&&this.revision)this.lastKnownPose={revision:this.revision,pose:{...pose}};
+  }
   job:Job|null=null;
   charging=false;
   simulatedBattery=78;
@@ -66,6 +72,7 @@ export class Robot extends EventEmitter {
   private observations:ReturnType<typeof changes>|null=null;
   reviewMap?: (patch:string)=>Promise<boolean>;
   navigationHelp?: import('./recovery.ts').Help;
+  prepareLidar?:(tool:ToolName,signal?:AbortSignal)=>Promise<void>;
   private reviewing=false;
   private nextReview=0;
   motionNear(pose:Pose,distance:number){return this.observations?.movingNearby(pose.x,pose.y,distance)??false;}
@@ -311,7 +318,7 @@ export class Robot extends EventEmitter {
     let setupPose=this.setupSimulation?.pose??this.setupSlam?.pose??null;
     const alignment=this.setupAlignment();
     if(setupPose&&alignment) setupPose={...alignment.toMap(setupPose.x,setupPose.y),heading:wrap(setupPose.heading+alignment.angle)};
-    return {setupPose,setupBase:this.setupExtension?.base.id??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,
+    return {setupPose,setupBase:this.setupExtension?.base.id??null,room:rooms.length===1?rooms[0].name:null,mode:this.mode,simulated:this.simulated,provider:this.provider,floor:this.floor,setupFloor:this.setupFloor,revision:this.revision,pose:this.pose,lastKnownPose:this.lastKnownPose,
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
@@ -611,6 +618,7 @@ export class Robot extends EventEmitter {
     this.mapUpdates++;
     if(this.revision===map.id) {
       this.revision=updated.id;
+      if(this.lastKnownPose?.revision===map.id)this.lastKnownPose={...this.lastKnownPose,revision:updated.id};
       this.locationMap=updated;
     }
     for(const [id,pending] of this.poiDeletions) if(pending.revision===map.id) this.poiDeletions.delete(id);
@@ -632,6 +640,7 @@ export class Robot extends EventEmitter {
       this.navigationLivePose=null;
       if(this.revision===base.id) {
         this.revision=updated.id;
+        if(this.pose)this.lastKnownPose={revision:updated.id,pose:{...this.pose}};
         this.locationMap=updated;
       }
       for(const [id,pending] of this.poiDeletions) if(pending.revision===base.id) this.poiDeletions.delete(id);

@@ -30,6 +30,13 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
       const {id,choice}=z.object({id:z.string().uuid(),choice:z.enum(['retry','left','right','stop'])}).parse(req.body);
       return {accepted:busy&&recovery.decide(id,choice)};
     });
+    bridge.post('/tools/recovery/trace',req=>{
+      const {id,entry}=z.object({id:z.uuid(),entry:z.object({
+        kind:z.enum(['assistant','tool-call','tool-result']),text:z.string().max(4000),tool:z.string().max(120).optional()
+      })}).parse(req.body);
+      if(busy&&recovery.transcript?.source==='terminal')recovery.record(id,entry);
+      return {ok:true};
+    });
     bridge.get('/tools',()=>tools.map(({name,label,description,parameters})=>({name,label,description,parameters})));
     bridge.post('/tools/:name',async(req,reply)=>{
       const {name}=z.object({name:z.string()}).parse(req.params);

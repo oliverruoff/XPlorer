@@ -14,7 +14,7 @@ import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
 import {paintGrid} from './grid-brush.ts';
 
-type State=ReturnType<Robot['state']>&{mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean};
+type State=ReturnType<Robot['state']>&{mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean;lidar?:{enabled:boolean;ready:boolean;idle?:boolean}};
 const mappingComponents={
   slam:{label:'SLAM',hint:'Prüfe, ob der ROS-Container mit dem Mapping-Launch und SLAM Toolbox läuft.'},
   lidar:{label:'LiDAR',hint:'Prüfe Stromversorgung und USB-Kabel des LiDAR. Für die Aufnahme braucht SLAM gefilterte Scans.'},
@@ -84,6 +84,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const step=editor?.step??0;
   const stageKind=step>=1&&step<=3?stageKinds[step-1]:null;
   const robot=map?.id===state.revision?state.pose:null;
+  const visibleRobot=connected?robot:null;
+  const lastKnownPose=map&&state.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
   const overlay=useOverlay(api,visible&&connected&&robot&&!editor?map?.id:undefined);
   const entries=editor?.entries??map?.annotations??[];
 
@@ -312,7 +314,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
              });}}>
                {!extending&&<label>Etagenname<input placeholder="z. B. Erdgeschoss" value={floorName} onChange={event=>setFloorName(event.target.value)} maxLength={80} required autoFocus/></label>}
                <button type="button" onClick={()=>{setSetup(false);setExtend(false);setError('');}} disabled={busy}>Abbrechen</button>
-               <button className="map-primary" disabled={busy||!(extending?selected:floorName.trim())||!connected||!mappingReady}>
+                <button className="map-primary" disabled={busy||!(extending?selected:floorName.trim())||!connected||(!mappingReady&&!state.lidar?.idle)}>
                  {extending?'Automatisch lokalisieren und aufnehmen':'LiDAR-Aufnahme starten'}
                </button>
              </form>
@@ -436,12 +438,12 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </div>}
           {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
             <summary>3D-Vorschau der gespeicherten Karte</summary>
-            <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map} pose={robot}/></Suspense>
+             <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map} pose={visibleRobot} lastKnownPose={lastKnownPose}/></Suspense>
           </details>}
           {overlay&&<LiveKey/>}
           <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}><MapCanvas overlay={overlay} grid={editor?.grid??map.grid} theme={theme} annotations={[...entries.filter((_,index)=>index!==drawing?.index),...areas]}
             cellPixels={editor&&step===5?cellPixels:undefined}
-            marks={drawing?.points} drawing={drawing?.kind} robot={robot} arrival={drawnArrival} start={start} goal={goal} path={path}
+             marks={drawing?.points} drawing={drawing?.kind} robot={visibleRobot??lastKnownPose} lastKnown={!visibleRobot} arrival={drawnArrival} start={start} goal={goal} path={path}
             onPoint={drawing||testing?putPoint:undefined}
             onPaint={editor&&step===5&&!busy?point=>{
               const from=previousPaint.current??point;
