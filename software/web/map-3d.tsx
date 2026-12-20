@@ -8,7 +8,7 @@ import type {Pose,Revision} from '../server/schema.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[]};
+type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;robotView?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[]};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function directionRing(){
@@ -23,7 +23,7 @@ function directionRing(){
   return new T.ShapeGeometry(outline,32);
 }
 
-function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean){
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean,robotView:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
   scene.background=new T.Color(light?0xf4f5f7:compact?0x202021:0x101a2b);
@@ -154,15 +154,15 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
      bot.add(model);render();host.dataset.robot='loaded';
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
   const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
-  let following=false,pose:Pose|null=null,previous='';
-  let focusPending=compact,focused=false;
-  function view(follow:boolean){
+  let following=robotView,pose:Pose|null=null,position:Pose|null=null,previous='';
+  let focusPending=compact&&!robotView,focused=false;
+  function view(){
     focused=false;
-    following=follow&&!!pose;
-    if(following&&pose){
-      const forward=new T.Vector3(Math.cos(pose.heading),0,-Math.sin(pose.heading));
-      controls.target.copy(world(pose)).addScaledVector(forward,.38);
-      camera.position.copy(world(pose,.64)).addScaledVector(forward,-.93);
+    const anchor=following?(robotView?position:pose):null;
+    if(anchor){
+      const forward=new T.Vector3(Math.cos(anchor.heading),0,-Math.sin(anchor.heading));
+      controls.target.copy(world(anchor)).addScaledVector(forward,.38);
+      camera.position.copy(world(anchor,robotView?1.55:.64)).addScaledVector(forward,robotView?-2.25:-.93);
     }else{
       bounds.getCenter(controls.target);
       const size=bounds.getSize(new T.Vector3());
@@ -180,11 +180,15 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const resize=new ResizeObserver(()=>{
     const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;
     renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
-    if(!focused&&(initial||compact)){initial=false;view(!overview&&!!pose);}else render();
+    if(!focused&&(initial||compact)){
+      if(!robotView)following=!overview&&!!pose;
+      view();
+    }else render();
+    initial=false;
   });resize.observe(host);
   const markers=new T.Group();scene.add(markers);
   let lastLayer='';
-  return {view(follow:boolean){focusPending=false;view(follow);},ground(x:number,y:number){
+  return {view(follow:boolean){focusPending=false;following=follow;view();focused=true;},ground(x:number,y:number){
     const ray=new T.Raycaster();
     ray.setFromCamera(new T.Vector2(x,y),camera);
     const hit=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());
@@ -202,7 +206,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     }
     render();
   },update(p:Pose|null,lastKnownPose:Pose|null,route:Point[]=[],trail:Point[]=[]){
-    const position=p??lastKnownPose;
+    position=p??lastKnownPose;
     const lastKnown=!p&&!!position;
     const key=JSON.stringify([position,lastKnown,route,trail]);if(key===previous)return;previous=key;
     pose=p;bot.visible=!!position;
@@ -229,7 +233,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       camera.position.copy(controls.target).add(new T.Vector3(2.2,2.7,3.3));
       controls.update();
     }
-    if(following)view(!!pose);else render();
+    if(following){
+      if(!robotView&&!pose)following=false;
+      view();
+    }else render();
   },dispose(){
     disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);
     labels.forEach(({element})=>element.remove());
@@ -237,7 +244,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,onDestination}:Props){
+export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,robotView=false,onDestination}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
   const destination=useRef(onDestination);
@@ -271,11 +278,11 @@ export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,o
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
-    const current=create(host.current!,map,renderer,overview,light,compact);scene.current=current;
+    const current=create(host.current!,map,renderer,overview,light,compact,robotView);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
-  },[map,overview,light,compact]);
-  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light]);
-  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact]);
+  },[map,overview,light,compact,robotView]);
+  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light,compact,robotView]);
+  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact,robotView]);
   return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>

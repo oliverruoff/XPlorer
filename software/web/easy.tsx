@@ -243,7 +243,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
         {enlarge('camera','Kamera')}
       </div>
       <div className={'easy-panel easy-map'+(stageView==='map'?'':stageView==='camera'?' mini mini-right':' mini mini-left')}>
-        {map?<Suspense fallback={null}><Map3D compact light={theme==='light'} overview map={map} pose={pose??null} lastKnownPose={lastKnownPose}
+        {map?<Suspense fallback={null}><Map3D compact robotView light={theme==='light'} overview map={map} pose={pose??null} lastKnownPose={lastKnownPose}
           onDestination={enabled&&stageView==='map'?chooseTarget:undefined}
           route={preview??(trip?.route?.revision===revision?trip?.route?.points:undefined)}/></Suspense>:status}
         {enlarge('map','Karte')}
