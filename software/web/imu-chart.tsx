@@ -7,8 +7,8 @@ const acceleration=[{key:'ax',label:'X',dash:undefined},{key:'ay',label:'Y',dash
 const rotation=[{key:'yawRate',label:'Z',dash:undefined}] as const;
 const temperature=[
   {key:'mpu',label:'MPU6050',dash:undefined},
-  {key:'pi',label:'Raspberry Pi CPU',dash:'7 3'},
-  {key:'esp',label:'ESP32 (approx.)',dash:'2 3'}
+  {key:'pi',label:'Raspberry Pi CPU',dash:undefined},
+  {key:'esp',label:'ESP32 (approx.)',dash:undefined}
 ] as const;
 type Series=(typeof acceleration)[number]|(typeof rotation)[number]|(typeof temperature)[number];
 type PlotSample={observedAt:number}&Partial<Record<Series['key'],number>>;
@@ -26,7 +26,7 @@ function Plot({title,unit,values,series,scale,center=0,card=false}:{title:string
   const legend=<p className={card?'voltage-summary':undefined}>{series.map(axis=>{
     const current=latest[axis.key];
     return <span key={axis.key}>
-      <svg className="plot-swatch" viewBox="0 0 24 8" aria-hidden="true">
+      <svg className={`plot-swatch plot-series-${axis.key}`} viewBox="0 0 24 8" aria-hidden="true">
         <line x1="0" x2="24" y1="4" y2="4" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
       </svg>
       {axis.label} {current===undefined?'—':`${current.toFixed(2)} ${unit}`}
@@ -52,7 +52,7 @@ function Plot({title,unit,values,series,scale,center=0,card=false}:{title:string
           return command+x(sample.observedAt).toFixed(1)+','+y(value).toFixed(1);
         }).join(' ');
         const current=latest[axis.key];
-        return <g key={axis.key}><path d={path} fill="none" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
+        return <g key={axis.key} className={`plot-series-${axis.key}`}><path d={path} fill="none" stroke="currentColor" strokeDasharray={axis.dash} strokeWidth="2"/>
           {current!==undefined&&<circle cx={right} cy={y(current)} r="3" fill="currentColor"/>}</g>;
       })}
       <text x={left} y={card?198:143}>−20 s</text><text x={right} y={card?198:143} textAnchor="end">Now</text>

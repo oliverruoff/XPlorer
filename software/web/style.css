@@ -504,6 +504,12 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .voltage-chart summary { cursor: pointer; }
 .voltage-summary { display: flex; gap: 6px 20px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .temperature-chart .voltage-summary { margin: 1em 0; gap: 6px 20px; }
+.temperature-chart .plot-series-mpu { color: #2164a6; }
+.temperature-chart .plot-series-pi { color: #a64b13; }
+.temperature-chart .plot-series-esp { color: #7a469d; }
+[data-theme=dark] .temperature-chart .plot-series-mpu { color: #8bbcff; }
+[data-theme=dark] .temperature-chart .plot-series-pi { color: #ffb078; }
+[data-theme=dark] .temperature-chart .plot-series-esp { color: #d3a6ff; }
 .battery-voltage-series { color: #2164a6; }
 .battery-charge-series { color: #b82e40; }
 [data-theme=dark] .battery-voltage-series { color: #8bbcff; }
