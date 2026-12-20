@@ -1,3 +1,4 @@
+#include "wheel_pi.h"
 #include <Arduino.h>
 #include <Wire.h>
 #include <soc/gpio_struct.h>
@@ -12,7 +13,8 @@ constexpr int motorPwmHz = 1000;
 constexpr int leftA = 39, leftB = 35, rightA = 17, rightB = 33;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
 DRAM_ATTR const int8_t direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-constexpr int driveProtocol = 2;
+constexpr int driveProtocol = 3;
+WheelDrive drive;
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t leftTicks = 0, rightTicks = 0;
 volatile uint32_t leftTravel = 0, rightTravel = 0;
@@ -98,7 +100,7 @@ void consume(char c) {
   }
   line[length] = 0;
   int left, right;
-  if (!discard && parseDuty(line, left, right)) {
+  if (!discard && parseDuty(line, left, right, 'V')) {
     lease.update(left, right, millis());
   }
   else lease.stop();
@@ -140,9 +142,13 @@ void loop() {
   for (int budget = 32; budget && Serial.available(); budget--) consume(char(Serial.read()));
   const uint32_t now = millis();
   lease.tick(now);
-  motor(0, lease.left);
+  portENTER_CRITICAL(&encoderLock);
+  const uint32_t a = leftTicks, b = rightTicks;
+  portEXIT_CRITICAL(&encoderLock);
+  drive.update(lease.left, lease.right, a, b, now);
+  motor(0, drive.left.duty);
   // The right motor is mounted opposite to the left motor.
-  motor(2, -lease.right);
+  motor(2, -drive.right.duty);
   if (now - lastTelemetry >= 100 && Serial.availableForWrite() >= 96) {
     lastTelemetry = now;
     telemetry(now);

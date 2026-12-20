@@ -48,6 +48,7 @@ class Bridge(Node):
         self.controller_clock = None
         self.drive_command = (0, 0, 0.)
         self.curve = CurveDrive()
+        self.velocity_mode = False
         self.drive_balance = DriveBalance()
         self.drive_telemetry_at = -math.inf
         self.odom = self.create_publisher(Odometry, 'wheel/odometry', 10)
@@ -120,15 +121,26 @@ class Bridge(Node):
                 command = self.drive_command
                 left, right, expires = command[:3]
                 active = (left or right) and now < expires
-                if active and len(command) == 4:
+                if self.velocity_mode:
+                    # No host PWM correction on top of the ESP32 speed loop.
+                    if active and len(command) == 4:
+                        wheels = self.latest_wheels
+                        if not wheels or not wheels.get('curveReady') or not 0 <= int(time.time()*1000) - wheels['observedAt'] <= 150:
+                            self.curve.failed = True
+                        active = not self.curve.failed
+                    else:
+                        self.curve.reset()
+                elif active and len(command) == 4:
                     self.drive_balance.output(0, 0, now)
                     left, right = self.curve.step((left, right), self.latest_wheels, self.preview.scale, int(time.time()*1000))
                     active = left and right
                 else:
                     self.curve.reset()
                     left, right = self.drive_balance.output(left if active else 0, right if active else 0, now)
-                left, right = controller_duties(left, right)
-                self.esp.write(f'D {left} {right}\n'.encode('ascii') if active else b'S\n')
+                if not self.velocity_mode:
+                    left, right = controller_duties(left, right)
+                opcode = 'V' if self.velocity_mode else 'D'
+                self.esp.write(f'{opcode} {left} {right}\n'.encode('ascii') if active else b'S\n')
                 for byte in self.esp.read(4096):
                     if byte == 10:
                         if not self.discard_line:
@@ -209,7 +221,8 @@ class Bridge(Node):
             return
         stamp = self.get_clock().now().to_msg()
         self.esp_received_at = time.monotonic()
-        self.drive_telemetry_at = self.esp_received_at if protocol == '2' and len(motor_duty) == 2 else -math.inf
+        self.velocity_mode = protocol == '3'
+        self.drive_telemetry_at = self.esp_received_at if protocol in ('2', '3') and len(motor_duty) == 2 else -math.inf
         msg = JointState()
         msg.header.stamp = stamp
         msg.name = ['left_encoder_ticks', 'right_encoder_ticks']
@@ -246,7 +259,8 @@ class Bridge(Node):
             wheels['motorDuty'] = motor_duty
         wheels['curveReady'] = bool(self.wheels and reading and 'motorDuty' in wheels and not self.curve.failed)
         self.latest_wheels = wheels
-        self.drive_balance.observe(counts, now, motor_duty, self.preview.scale, self.esp_received_at)
+        if not self.velocity_mode:
+            self.drive_balance.observe(counts, now, motor_duty, self.preview.scale, self.esp_received_at)
         if self.wheels and reading:
             x, y, yaw_angle, linear, angular = reading
             odom = Odometry()

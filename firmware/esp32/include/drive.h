@@ -27,8 +27,8 @@ struct DriveLease {
   }
 };
 
-inline bool parseDuty(const char* line, int& left, int& right) {
-  if (line[0] != 'D' || line[1] != ' ') return false;
+inline bool parseDuty(const char* line, int& left, int& right, char opcode = 'D') {
+  if (line[0] != opcode || line[1] != ' ') return false;
   char* end;
   const long l = std::strtol(line + 2, &end, 10);
   if (end == line + 2 || *end != ' ') return false;
