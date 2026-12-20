@@ -1,4 +1,5 @@
 import type {PowerSample} from './hardware.ts';
+import {defaultCharging,type ChargingSettings} from './schema.ts';
 
 export const batteryVoltageRange={empty:10.5,full:12.6};
 export const voltageSampleInterval=10_000;
@@ -105,26 +106,29 @@ export function estimateVoltageRuntime(samples:PowerSample[],now=Date.now()) {
   return Math.round(Math.max(0,(trend.level-batteryVoltageRange.empty)/-trend.slope));
 }
 
-export const dockCurrentDrop=.25;
-const netChargeCurrent=-.05;
-const dockConfirmMs=1800;
+export function hasChargingEvidence(sample:PowerSample,baseline:PowerSample|null,settings:ChargingSettings) {
+  // Positive shunt current flows out of the pack.
+  return sample.current<=-settings.netChargeAmps||!!baseline&&settings.detectUnderLoad&&
+    baseline.current-sample.current>=settings.currentDropAmps&&sample.voltage-baseline.voltage>=settings.voltageRise;
+}
 
 export class DockContact {
   connected=false;
   private last=0;
-  private baseline:number|null=null;
+  private baseline:PowerSample|null=null;
   private settledSince=0;
   private pendingSince:number|null=null;
 
-  confirm() {
+  confirm(sample?:PowerSample,confirmedSince=sample?.observedAt??0) {
     if(this.connected) return false;
     this.connected=true;
-    this.baseline=null;
+    this.baseline=sample??null;
+    this.settledSince=confirmedSince;
     this.pendingSince=null;
     return true;
   }
 
-  update(sample:PowerSample|null,moving:boolean) {
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging) {
     if(!sample||sample.voltage<=0||!Number.isFinite(sample.current)) {
       this.baseline=null;
       this.pendingSince=null;
@@ -143,22 +147,22 @@ export class DockContact {
       return false;
     }
     const baseline=this.baseline;
-    const settled=baseline!==null&&now-this.settledSince>=dockConfirmMs;
-    // Positive shunt current flows out of the pack. A large drop can
-    // indicate contact even when the remaining pack current is positive.
+    const confirmMs=settings.confirmSeconds*1000;
+    const settled=baseline!==null&&now-this.settledSince>=confirmMs;
     const edge=this.connected
-      ? current>=0&&settled&&current-baseline>=(baseline<=netChargeCurrent?.15:dockCurrentDrop)
-      : current<=netChargeCurrent||settled&&baseline-current>=dockCurrentDrop;
+      ? current>=.02&&settled&&current-baseline.current>=(baseline.current<=-settings.netChargeAmps?.08:settings.currentDropAmps)
+      : hasChargingEvidence(sample,settled?baseline:null,settings);
     if(edge) {
       this.pendingSince??=now;
-      if(now-this.pendingSince<dockConfirmMs) return false;
-      if(!this.connected) return this.confirm();
+      if(now-this.pendingSince<confirmMs) return false;
+      if(!this.connected) return this.confirm(sample,this.pendingSince);
       this.connected=false;
       this.baseline=null;
     }
     this.pendingSince=null;
-    if(this.baseline===null||Math.abs(current-this.baseline)>.10) {
-      this.baseline=current;
+    if(this.baseline===null||Math.abs(current-this.baseline.current)>Math.min(.10,settings.currentDropAmps/2)||
+      Math.abs(sample.voltage-this.baseline.voltage)>Math.min(.05,settings.voltageRise/2)) {
+      this.baseline=sample;
       this.settledSince=now;
     }
     return false;

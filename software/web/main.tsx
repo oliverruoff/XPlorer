@@ -582,8 +582,38 @@ function App() {
         <TemperatureChart sample={connected?state?.imu??null:null} cpu={connected?state?.cpuTemperature??null:null}
           wheels={connected?state?.wheels??null:null}/>
       </>}
-      {view==='Settings'&&<>
-       {state?.dockingSettings&&<section className="energy-settings"><h2>Ladestation</h2>
+       {view==='Settings'&&<>
+        {state?.chargingSettings&&<section className="energy-settings"><h2>Ladungserkennung</h2>
+          <p>Diese Werte gelten für die Ladeanzeige und die Kontaktbestätigung beim Andocken.</p>
+          <form key={JSON.stringify(state.chargingSettings)} onSubmit={event=>{
+            event.preventDefault();
+            const fields=new FormData(event.currentTarget);
+            void run(async()=>{
+              await api('charging/settings',{
+                netChargeAmps:Number(fields.get('netChargeAmps')),
+                detectUnderLoad:fields.has('detectUnderLoad'),
+                currentDropAmps:Number(fields.get('currentDropAmps')),
+                voltageRise:Number(fields.get('voltageRise')),
+                confirmSeconds:Number(fields.get('confirmSeconds')),
+                relieveSound:fields.has('relieveSound')
+              });
+              setNotice('Ladungserkennung gespeichert.');
+            });
+          }}>
+            <fieldset><legend>Bestätigung</legend>
+              <label>Strom in den Akku ab <input type="number" name="netChargeAmps" required min=".01" max="5" step=".01" defaultValue={state.chargingSettings.netChargeAmps}/> A</label>
+              <label>Bestätigungsdauer <input type="number" name="confirmSeconds" required min="1" max="8" step=".1" defaultValue={state.chargingSettings.confirmSeconds}/> s</label>
+            </fieldset>
+            <fieldset><legend>Erkennung unter Last</legend>
+              <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> Ladekontakt auch bei weiter entladendem Akku erkennen</label>
+              <label>Entladestrom sinkt um mindestens <input type="number" name="currentDropAmps" required min=".05" max="5" step=".01" defaultValue={state.chargingSettings.currentDropAmps}/> A</label>
+              <label>Akkuspannung steigt gleichzeitig um mindestens <input type="number" name="voltageRise" required min=".05" max="2" step=".01" defaultValue={state.chargingSettings.voltageRise}/> V</label>
+            </fieldset>
+            <label><input type="checkbox" name="relieveSound" defaultChecked={state.chargingSettings.relieveSound}/> „Ahhh“ bei erkanntem Ladekontakt abspielen</label>
+            <button disabled={!connected}>Ladungserkennung speichern</button>
+          </form>
+        </section>}
+        {state?.dockingSettings&&<section className="energy-settings"><h2>Ladestation</h2>
          <p>Beide Auslöser lassen sich unabhängig aktivieren. Der Roboter fährt eine erreichbare Ladestation auf der aktuellen Karte an.</p>
          <form key={JSON.stringify(state.dockingSettings)} onSubmit={event=>{
            event.preventDefault();

@@ -300,7 +300,7 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .voice-turns dt { font-size: .8rem; }
 .voice-turns dd { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 8px; }
 .voice-turns ul { padding-inline-start: 1.2em; }
-.terminal-panel .pi-terminal { height: max(360px, calc(100dvh - 240px)); padding: 12px; border-radius: 12px; background: #181818; }
+.terminal-panel .pi-terminal { height: max(360px, calc(100dvh - 240px)); padding: 12px; border-radius: 12px; overflow: hidden; background: #181818; }
 .terminal-expanded .pi-terminal { height: auto; }
 @media (max-width: 650px) {
   .overview { grid-template: repeat(2, minmax(0, 1fr)) / 1fr; }

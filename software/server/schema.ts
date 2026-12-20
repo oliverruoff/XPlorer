@@ -22,6 +22,18 @@ export const dockingSettings=z.object({
 });
 export type DockingSettings=z.infer<typeof dockingSettings>;
 export const defaultDocking:DockingSettings={lowBatteryEnabled:false,batteryPercent:20,idleEnabled:false,idleMinutes:10};
+export const chargingSettings=z.object({
+  netChargeAmps:z.number().min(.01).max(5),
+  detectUnderLoad:z.boolean(),
+  currentDropAmps:z.number().min(.05).max(5),
+  voltageRise:z.number().min(.05).max(2),
+  confirmSeconds:z.number().min(1).max(8),
+  relieveSound:z.boolean()
+});
+export type ChargingSettings=z.infer<typeof chargingSettings>;
+export const defaultCharging:ChargingSettings={
+  netChargeAmps:.05,detectUnderLoad:true,currentDropAmps:.25,voltageRise:.25,confirmSeconds:1.8,relieveSound:true
+};
 export const segment = z.object({distance:z.number().min(-2).max(2), turn:z.number().min(-Math.PI).max(Math.PI)});
 export const schemas = {
   'stop-robot':z.object({}),

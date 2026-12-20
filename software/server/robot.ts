@@ -3,7 +3,7 @@ import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {defaultCompanion,defaultDocking,schemas,type Annotation,type DockingSettings,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {defaultCharging,defaultCompanion,defaultDocking,schemas,type Annotation,type ChargingSettings,type DockingSettings,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {dockStart} from '../docking.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
@@ -12,7 +12,7 @@ import {confirmed,reviewPatch,type Review} from './map-review.ts';
 import {extendGrid,mapAlignment} from './map-extension.ts';
 import type {PowerSample,ScanSample} from './hardware.ts';
 import {Store} from './store.ts';
-import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,dockCurrentDrop,estimateVoltageRuntime,voltageSampleInterval} from './battery.ts';
+import {BatteryEstimate,DockContact,batteryCharge,estimateVoltageRuntime,hasChargingEvidence,voltageSampleInterval} from './battery.ts';
 import {demoGrid,dockSegmentFree,inside,mapCell,navigationGrid,route,segmentFree,smoothPath} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
@@ -44,16 +44,17 @@ export class Robot extends EventEmitter {
   private activityAfter=performance.now()+60_000;
   private activityAllowed=false;
   dockingSettings:DockingSettings;
+  chargingSettings:ChargingSettings;
   private dockIdleSince=performance.now();
   private nextDockAttempt=0;
   private dockingCancelled=false;
   private dockPreparing:AbortSignal|null=null;
   private powerMoving=false;
+  private lastLoadSwitchSample=0;
   prepareDock?: (signal:AbortSignal)=>Promise<void>;
   power:PowerSample|null=null;
   batteryCapacityAh:number|null;
   private batteryEstimate=new BatteryEstimate();
-  private chargingEstimate=new VoltageChargingEstimate();
   private dockContact=new DockContact();
   private lastVoltageSample=0;
   private voltageRuntime:number|null=null;
@@ -61,8 +62,8 @@ export class Robot extends EventEmitter {
   updatePower(sample:PowerSample|null,moving=false,loadSwitching=false) {
     this.power=sample;
     this.powerMoving=moving;
-    this.chargingEstimate.update(sample,moving);
-    if(this.dockContact.update(loadSwitching?null:sample,moving)) this.emit('dock-contact');
+    if(loadSwitching&&sample) this.lastLoadSwitchSample=sample.observedAt;
+    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings)) this.emit('dock-contact');
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
@@ -313,6 +314,7 @@ export class Robot extends EventEmitter {
     this.store=store;
     this.simulated=simulated;
     this.dockingSettings=store.setting('docking',defaultDocking);
+    this.chargingSettings=store.setting('chargingSettings',defaultCharging);
     this.batteryCapacityAh=store.setting('batteryCapacityAh',null);
     this.floor=store.setting('selectedFloor',null);
     this.localizationFloor=this.floor;
@@ -322,8 +324,7 @@ export class Robot extends EventEmitter {
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
-    const charging=this.simulated?this.charging:power&&(this.dockContact.connected||this.chargingEstimate.detected()||
-      !this.powerMoving&&power.current<=-.08)?true:null;
+    const charging=this.simulated?this.charging:power&&this.dockContact.connected?true:null;
     const estimate=power?this.batteryEstimate.reading(this.batteryCapacityAh):null;
     const packCharge=power&&power.voltage>0
       ? estimate?.percent??Math.round(100*batteryCharge(power.voltage))
@@ -342,7 +343,7 @@ export class Robot extends EventEmitter {
       confidence:this.pose?(this.simulated?'verified':'estimated'):'unresolved',job:this.job,batteryHelp:this.batteryHelp,lease:Boolean(this.lease),telemetry:{battery:this.simulated?this.simulatedBattery:packCharge,voltage:this.simulated?11.8:power?.voltage??null,
       remainingMinutes:power&&power.voltage>0&&!charging?this.voltageRuntime:null,dischargeAmps:estimate?.dischargeAmps??null,capacityAh:this.batteryCapacityAh,
       current:this.simulated?(this.charging?-.3:.2):power?.current??null,charging,observedAt:this.simulated?Date.now():power?.observedAt??null},
-      dockingSettings:this.dockingSettings,proposals:[...this.proposals].map(([id,value])=>({id,...value})),
+      dockingSettings:this.dockingSettings,chargingSettings:this.chargingSettings,proposals:[...this.proposals].map(([id,value])=>({id,...value})),
       mapUpdates:this.mapUpdates,poiDeletions:[...this.poiDeletions].map(([id,value])=>({id,...value}))};
   }
 
@@ -407,6 +408,12 @@ export class Robot extends EventEmitter {
     this.nextDockAttempt=0;
   }
 
+  setCharging(settings:ChargingSettings) {
+    this.store.set('chargingSettings',settings);
+    this.chargingSettings=settings;
+    this.dockContact.update(null,false);
+  }
+
   dockingTick(busy:boolean,now=performance.now()) {
     if(busy||this.work||this.lease||this.mode==='setup'){
       this.dockIdleSince=now;
@@ -424,26 +431,23 @@ export class Robot extends EventEmitter {
     this.nextDockAttempt=now+60_000;
   }
 
-  private hasDockPower(sample:PowerSample,baseline:PowerSample) {
-    // Compare stopped readings to avoid interpreting motor load or braking as contact.
-    return sample.current<=-.08&&baseline.current-sample.current>=.10||
-      baseline.current-sample.current>=dockCurrentDrop||
-      sample.voltage-baseline.voltage>=.25&&sample.current<=baseline.current+.05;
-  }
-
   private async dockPower(signal:AbortSignal,baseline?:PowerSample) {
     const start=Date.now();
-    let deadline=performance.now()+(baseline?10_000:4000);
+    const settings=this.chargingSettings;
+    const confirmMs=settings.confirmSeconds*1000;
+    let deadline=performance.now()+(baseline?Math.max(10_000,7000+confirmMs):6500);
     let first=0,last=0;
     while(performance.now()<deadline){
       deadline+=await this.waitForNavigation(signal);
       const sample=this.power;
-      if(sample&&sample.voltage>0&&!this.powerMoving&&sample.observedAt>=start+650&&Date.now()-sample.observedAt<1500&&sample.observedAt>last){
+      if(sample&&sample.voltage>0&&!this.powerMoving&&sample.observedAt>this.lastLoadSwitchSample&&
+        sample.observedAt>=start+650&&Date.now()-sample.observedAt<1500&&sample.observedAt>last){
         if(!baseline)return sample;
-        if(!this.hasDockPower(sample,baseline))first=0;
+        const reference=baseline.observedAt>this.lastLoadSwitchSample?baseline:null;
+        if(!hasChargingEvidence(sample,reference,settings))first=0;
         else{
           if(!first||sample.observedAt-last>1500)first=sample.observedAt;
-          if(sample.observedAt-first>=1800)return sample;
+          if(sample.observedAt-first>=confirmMs)return sample;
         }
         last=sample.observedAt;
       }
@@ -514,8 +518,9 @@ export class Robot extends EventEmitter {
           this.charging=true;
           return {detail:'Ladekontakt in der Simulation bestätigt.',displacement};
         }
-        if(baseline&&await this.dockPower(signal,baseline)){
-          if(this.dockContact.confirm()) this.emit('dock-contact');
+        const contact=baseline&&await this.dockPower(signal,baseline);
+        if(contact){
+          if(this.dockContact.confirm(contact)) this.emit('dock-contact');
           return {detail:'Ladekontakt bestätigt.',displacement};
         }
         await this.waitForNavigation(signal);

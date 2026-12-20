@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {BatteryEstimate,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
+import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
+import {defaultCharging} from '../software/server/schema.ts';
+
+test('dock contact rejects an unannounced load drop and confirms supported charging edges',()=>{
+  const dock=new DockContact();
+  let observedAt=0;
+  const readings=(current:number,voltage:number,settings=defaultCharging)=>Array.from({length:6},()=>{
+    observedAt+=400;
+    return dock.update({current,voltage,observedAt},false,settings);
+  }).filter(Boolean).length;
+  assert.equal(readings(.75,11.8),0);
+  assert.equal(readings(.35,11.9),0);
+  assert.equal(dock.connected,false);
+  assert.equal(readings(-.08,11.98),1);
+  assert.equal(readings(-.08,11.98),0);
+  assert.equal(readings(.35,11.9),0);
+  assert.equal(dock.connected,false);
+  assert.equal(readings(.75,11.8),0);
+  assert.equal(readings(.35,12.08),1);
+  const netOnly={...defaultCharging,detectUnderLoad:false};
+  assert.equal(readings(.75,11.8,netOnly),0);
+  assert.equal(readings(.35,12.08,netOnly),0);
+  assert.equal(readings(-.08,12.08,netOnly),1);
+});
 
 test('3S battery display leaves a conservative reserve near empty',()=>{
   assert.equal(batteryCharge(10.3),0);

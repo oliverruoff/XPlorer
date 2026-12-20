@@ -26,7 +26,7 @@ import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {GestureMotion,type Gesture} from './gesture.ts';
 import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
-import {annotation,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
+import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
@@ -1071,6 +1071,11 @@ export async function createApp(options:Options) {
     robot.emit('change');
     return robot.dockingSettings;
   });
+  app.post('/api/charging/settings',req=>{
+    robot.setCharging(chargingSettings.parse(req.body));
+    robot.emit('change');
+    return robot.chargingSettings;
+  });
   app.post('/api/companion',req=>{
     const settings=companionSettings.parse(req.body);
     robot.store.set('companion',settings);
@@ -1482,6 +1487,7 @@ export async function createApp(options:Options) {
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   robot.on('dock-contact',()=>{
+    if(!robot.chargingSettings.relieveSound)return;
     void media.sound('relieve').catch(error=>app.log.warn({err:error},'Dock contact reaction could not play'));
   });
   const companion=setInterval(()=>{
