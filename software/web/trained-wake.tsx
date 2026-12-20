@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import type {VoiceStatus} from './voice-history.tsx';
 import {voiceCaptureEvents} from './wake-word-dialog.tsx';
+import {SettingsForm} from './settings-page.tsx';
 
 type Profile=NonNullable<VoiceStatus['trainedWake']>;
 type Settings=Omit<Profile,'examples'>;
@@ -51,14 +52,13 @@ export function TrainedWakeSettings({profile,disabled,save}:{profile:Profile;dis
     }
   };
 
-  const persist=async(remove?:number)=>{
+  const removeExample=async(remove:number)=>{
     setPhase('Saving…');
     setError('');
     setMessage('');
     try {
-      if(remove===undefined) await save(settings);
-      else await save({name,threshold,enabled:enabled&&examples>3,remove});
-      setMessage(remove===undefined?'Settings saved.':'Example removed.');
+      await save({name,threshold,enabled:enabled&&examples>3,remove});
+      setMessage('Example removed.');
     } catch(error) {setError((error as Error).message);}
     finally {setPhase('');}
   };
@@ -73,7 +73,7 @@ export function TrainedWakeSettings({profile,disabled,save}:{profile:Profile;dis
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
           <path d="M3 10v4m4-7v10m5-14v18m5-14v10m4-7v4"/>
         </svg>
-        <button type="button" disabled={busy} aria-label={`Remove example ${index+1}`} onClick={()=>void persist(index)}>
+        <button type="button" disabled={busy} aria-label={`Remove example ${index+1}`} onClick={()=>void removeExample(index)}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>
           </svg>
@@ -87,24 +87,26 @@ export function TrainedWakeSettings({profile,disabled,save}:{profile:Profile;dis
     </div>
     <p className="muted">Test your wake word and similar-sounding phrases. Tests do not start a command.
       Lower the threshold if your word is missed; raise it if other phrases match.</p>
-    <form className="trained-wake-form" onSubmit={event=>{event.preventDefault();void persist();}}>
+    <SettingsForm className="trained-wake-form" key={`${name}/${threshold}/${enabled}`} save={async ()=>{
+      if(settings.enabled&&!settings.name.trim())throw Error('Bitte gib einen Namen für das trainierte Weckwort ein.');
+      await save(settings);
+    }}>
       <label className="trained-wake-field"><span>Custom wake word name</span>
-        <input type="text" placeholder="Alf.E" maxLength={80} value={settings.name} disabled={busy}
+        <input name="name" type="text" placeholder="Alf.E" maxLength={80} value={settings.name} disabled={busy}
           onChange={event=>setSettings({...settings,name:event.target.value})}/>
       </label>
       <label className="trained-wake-field"><span>Match threshold: {settings.threshold}</span>
-        <input type="range" min={45} max={95} value={settings.threshold} disabled={busy}
+        <input name="threshold" type="range" min={45} max={95} value={settings.threshold} disabled={busy}
           onChange={event=>setSettings({...settings,threshold:Number(event.target.value)})}/>
       </label>
       {scores.length>0&&<ul aria-label="Recent test results, newest first">
         {scores.map((score,index)=><li key={index}>{score} / 100 · {score>=settings.threshold?'Match':'No match'}</li>)}
       </ul>}
       <label className="setting-row"><span>Use trained wake word alongside existing wake words</span>
-        <input type="checkbox" checked={settings.enabled} disabled={busy||examples<3}
+        <input name="enabled" type="checkbox" checked={settings.enabled} disabled={busy||examples<3}
           onChange={event=>setSettings({...settings,enabled:event.target.checked})}/>
       </label>
-      <button disabled={busy||(settings.enabled&&!settings.name.trim())}>Save trained wake word settings</button>
-    </form>
+    </SettingsForm>
     {(phase||message)&&<p role="status">{phase||message}</p>}
     {error&&<p role="alert" className="wake-error">{error}</p>}
   </details>;

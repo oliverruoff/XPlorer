@@ -12,7 +12,12 @@ const {app}=await createApp({
   camera:process.env.XPLORER_CAMERA==='1',
   secureCookie:process.env.XPLORER_SECURE_COOKIE==='1',
   rosSocket:process.env.XPLORER_ROS_SOCKET,
-  voice:process.env.XPLORER_VOICE==='1'
+  voice:process.env.XPLORER_VOICE==='1',
+  restartAfterRestore:()=>{
+    const forced=setTimeout(()=>process.exit(75),8000);
+    forced.unref();
+    void app.close().finally(()=>process.exit(75));
+  }
 });
 await app.listen({host:process.env.XPLORER_HOST??'127.0.0.1',port:Number(process.env.XPLORER_PORT??8080)});
 for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>{void app.close();});

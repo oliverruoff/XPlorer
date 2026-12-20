@@ -4,7 +4,7 @@ import {createReadStream,existsSync,readFileSync,renameSync,rmSync,writeFileSync
 import {writeFile} from 'node:fs/promises';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {resolve} from 'node:path';
-import {PassThrough} from 'node:stream';
+import {PassThrough,type Readable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
 import {Skills} from './skills.ts';
@@ -32,8 +32,9 @@ import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
 import {mapAlignment} from './map-extension.ts';
 import {scanMatcher} from './scan-map.ts';
+import {activeDataDirectory,backupContentType,exportRobotBackup,stageRobotBackup} from './backup.ts';
 
-type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string};
+type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string;restartAfterRestore?:()=>void};
 const pair=z.object({floor:name,id:z.uuid()});
 const maxMapTextures=1200;
 const drive=z.object({
@@ -49,7 +50,8 @@ export async function createApp(options:Options) {
   if(!options.openDashboard&&options.token.length<16) throw new Error('Set XPLORER_TOKEN to at least 16 characters');
   const app=Fastify({bodyLimit:256_000});
   const imuRest=z.tuple([z.number(),z.number(),z.number()]).safeParse(options.imuRest?.split(',').map(Number)).data;
-  const robot=new Robot(new Store(options.directory),options.simulated);
+  const robot=new Robot(new Store(activeDataDirectory(options.directory)),options.simulated);
+  let backupBusy=false,restorePending=false;
   const companionSettingsAtStart=companionSettings.parse(robot.store.setting('companion',defaultCompanion));
   let motionDistance=companionSettingsAtStart.motionDistanceCm/100;
   let noProgressSeconds=companionSettingsAtStart.noProgressSeconds;
@@ -536,6 +538,7 @@ export async function createApp(options:Options) {
   });
   const stopHardware=startHardware();
   const busy=()=>Boolean(teaching||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
+    restorePending||
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
@@ -708,9 +711,41 @@ export async function createApp(options:Options) {
       if(host!==req.headers.host) return reply.code(403).send({error:'Cross-origin request rejected'});
     }
     const path=req.routeOptions.url;
+    if(restorePending&&req.method!=='GET')return reply.code(503).send({error:'Die Wiederherstellung wird aktiviert.'});
     if(options.openDashboard||(path==='/api/login'&&req.method==='POST')) return;
     const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
     if(!cookie||!sessions.has(cookie)) return reply.code(401).send({error:'Sign in required'});
+  });
+  app.addContentTypeParser(backupContentType,(_request,payload,done)=>done(null,payload));
+  app.get('/api/backup/export',(_req,reply)=>{
+    if(backupBusy||busy())return reply.code(409).send({error:'Der Roboter ist beschäftigt. Bitte versuche es im Leerlauf erneut.'});
+    const {stream,bytes}=exportRobotBackup(robot.store);
+    backupBusy=true;
+    let released=false;
+    const release=()=>{if(!released){released=true;backupBusy=false;}};
+    reply.raw.once('finish',release);
+    reply.raw.once('close',release);
+    stream.once('close',release);
+    return reply.type(backupContentType).header('Cache-Control','no-store').header('Content-Length',bytes)
+      .header('Content-Disposition',`attachment; filename="xplorer-${new Date().toISOString().slice(0,10)}.xplorer-backup"`).send(stream);
+  });
+  app.post('/api/backup/restore',async(req,reply)=>{
+    if(req.headers['content-type']!==backupContentType)return reply.code(415).send({error:'Bitte eine XPlorer-Backup-Datei hochladen.'});
+    if(backupBusy||busy())return reply.code(409).send({error:'Der Roboter ist beschäftigt. Bitte versuche es im Leerlauf erneut.'});
+    backupBusy=true;
+    try {
+      const staged=await stageRobotBackup(options.directory,req.body as Readable);
+      try {
+        if(busy())throw Error('Der Roboter ist beschäftigt. Bitte versuche es im Leerlauf erneut.');
+        staged.activate();
+      } catch(error) {
+        staged.discard();
+        throw error;
+      }
+      restorePending=true;
+      if(options.restartAfterRestore)reply.raw.once('finish',options.restartAfterRestore);
+      return reply.header('Cache-Control','no-store').send({restored:true,restarting:!!options.restartAfterRestore});
+    } finally {backupBusy=false;}
   });
   app.post('/api/login',async(req,reply)=>{
     const {token}=z.object({token:z.string().max(512)}).parse(req.body);
@@ -755,7 +790,7 @@ export async function createApp(options:Options) {
   app.get('/api/state',()=>({...dashboardState(),systemPower:!options.simulated}));
   app.addHook('preHandler',async req=>{
     const path=req.routeOptions.url;
-    if(req.method!=='POST'||!path?.startsWith('/api/')||path==='/api/energy'||path==='/api/energy/settings'||path==='/api/lidar/power'||
+    if(req.method!=='POST'||!path?.startsWith('/api/')||path.startsWith('/api/backup/')||path==='/api/energy'||path==='/api/energy/settings'||path==='/api/lidar/power'||
        ['/api/login','/api/map/navigation-preview','/api/command/list-movements','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
@@ -853,7 +888,7 @@ export async function createApp(options:Options) {
   });
   if(options.piTerminal) {
     const {registerPiTerminal}=await import('./terminal.ts');
-    await registerPiTerminal(app,options.directory,createRobotTools(robot,media,()=>true,true),closeEnough,recovery);
+    await registerPiTerminal(app,robot.store.directory,createRobotTools(robot,media,()=>true,true),closeEnough,recovery);
   }
   app.get('/api/floors',()=>robot.store.floors());
   app.get('/api/floor-learning/:id',req=>{
@@ -1050,7 +1085,7 @@ export async function createApp(options:Options) {
     },()=>closing).catch(err=>app.log.error({err},'Cron failed'));
   },5000);
   app.addHook('preClose',async()=>{clearInterval(scheduler);});
-  const skills=new Skills(options.directory);
+  const skills=new Skills(robot.store.directory);
   app.post('/api/skills/home-assistant/test',async(_,reply)=>{
     const result=await skills.invoke({action:'run',name:'home-assistant',args:['health']});
     const {ok,status_code}=JSON.parse(result);

@@ -65,6 +65,20 @@ export function SettingsGroup({title,description,children}:{title:string;descrip
 
 const signature=(fields:FormData)=>JSON.stringify([...fields.entries()]);
 
+// Temporary UI locks must not make an otherwise unchanged form look edited.
+function values(form:HTMLFormElement) {
+  const fields=new FormData();
+  for(const field of form.elements) {
+    if(field instanceof HTMLInputElement) {
+      if(!field.name||(['checkbox','radio'].includes(field.type)&&!field.checked))continue;
+      fields.append(field.name,field.value);
+    } else if((field instanceof HTMLSelectElement||field instanceof HTMLTextAreaElement)&&field.name) {
+      fields.append(field.name,field.value);
+    }
+  }
+  return fields;
+}
+
 export function SettingsForm({children,save,className}:{children:ReactNode;
   save:(fields:FormData,form:HTMLFormElement)=>Promise<unknown>;className?:string}) {
   const register=useContext(SettingsContext);
@@ -74,13 +88,13 @@ export function SettingsForm({children,save,className}:{children:ReactNode;
   useLayoutEffect(()=>{
     const form=ref.current;
     if(!form||!register)return;
-    let saved=signature(new FormData(form));
+    let saved=signature(values(form));
     return register({
       form,
-      changed:()=>signature(new FormData(form))!==saved,
+      changed:()=>signature(values(form))!==saved,
       save:async()=>{
-        await action.current(new FormData(form),form);
-        saved=signature(new FormData(form));
+        await action.current(values(form),form);
+        saved=signature(values(form));
       }
     });
   },[register]);

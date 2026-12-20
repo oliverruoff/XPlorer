@@ -7,6 +7,8 @@ import type {EnergyMode,EnergySelection,IdleSettings} from '../server/standby.ts
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
 import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
+import {SettingsForm,SettingsGroup,SettingsPage} from './settings-page.tsx';
+import {BackupSettings} from './backup-settings.tsx';
 import {defaultCompanion} from '../server/schema.ts';
 import {RobotName} from './robot-name.ts';
 import '@fontsource-variable/roboto/wght.css';
@@ -76,7 +78,6 @@ function readTheme():Theme {
 function App() {
   const [state,setState]=useState<(State&{robotName?:string})|null>(null);
   const robotName=state?.robotName??'XPlorer';
-  const [nameDraft,setNameDraft]=useState<string|null>(null);
   useEffect(()=>{document.title=robotName;},[robotName]);
   const [token,setToken]=useState('');
   const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
@@ -100,7 +101,6 @@ function App() {
   const [view,setView]=useState(()=>dashboardView(window.location.pathname));
   const [mobileChat,setMobileChat]=useState(false);
   const overviewIsCompact=useSyncExternalStore(watchCompactOverview,()=>compactOverview.matches);
-  const [capacityDraft,setCapacityDraft]=useState<string|null>(null);
   const [logs,setLogs]=useState<VoicePage>({turns:[],next:null});
   const [logError,setLogError]=useState('');
   const menu=useRef<HTMLDetailsElement>(null);
@@ -582,13 +582,34 @@ function App() {
         <TemperatureChart sample={connected?state?.imu??null:null} cpu={connected?state?.cpuTemperature??null:null}
           wheels={connected?state?.wheels??null:null}/>
       </>}
-       {view==='Settings'&&<>
-        {state?.chargingSettings&&<section className="energy-settings"><h2>Ladungserkennung</h2>
+       {view==='Settings'&&<SettingsPage connected={connected&&!voicePending}>
+        <SettingsGroup title="Allgemein" description="Robotername, Darstellung und Backup">
+          <SettingsForm key={robotName} save={async fields=>{
+            const {name}=await api<{name:string}>('robot-name',{name:String(fields.get('name')).trim()});
+            setState(old=>old&&{...old,robotName:name});
+          }}>
+            <label>Robotername <input name="name" required maxLength={32} defaultValue={robotName}/></label>
+          </SettingsForm>
+          <SettingsForm key={theme} save={async fields=>setTheme(fields.get('theme') as Theme)}>
+            <label>Farbschema <select name="theme" defaultValue={theme}>
+              <option value="system">System</option><option value="light">Hell</option><option value="dark">Dunkel</option>
+            </select></label>
+          </SettingsForm>
+          <BackupSettings connected={connected}/>
+        </SettingsGroup>
+        <SettingsGroup title="Akku und Laden" description="Ladungserkennung, Akkukapazität und Ladestation">
+        {state?.simulated===false&&<SettingsForm key={state.telemetry.capacityAh??'unknown'} save={async fields=>{
+          const value=String(fields.get('capacityAh')).trim();
+          const capacityAh=value?Number(value):null;
+          await api('battery-capacity',{capacityAh});
+          setState(old=>old&&{...old,telemetry:{...old.telemetry,capacityAh}});
+        }}>
+          <label>Akkukapazität (Ah) <input name="capacityAh" type="number" min=".1" max="100" step="any"
+            placeholder="Unbekannt" defaultValue={state.telemetry.capacityAh??''}/></label>
+        </SettingsForm>}
+        {state?.chargingSettings&&<div className="energy-settings"><h3>Ladungserkennung</h3>
           <p>Diese Werte gelten für die Ladeanzeige und die Kontaktbestätigung beim Andocken.</p>
-          <form key={JSON.stringify(state.chargingSettings)} onSubmit={event=>{
-            event.preventDefault();
-            const fields=new FormData(event.currentTarget);
-            void run(async()=>{
+          <SettingsForm key={JSON.stringify(state.chargingSettings)} save={async fields=>{
               await api('charging/settings',{
                 netChargeAmps:Number(fields.get('netChargeAmps')),
                 detectUnderLoad:fields.has('detectUnderLoad'),
@@ -597,168 +618,124 @@ function App() {
                 confirmSeconds:Number(fields.get('confirmSeconds')),
                 relieveSound:fields.has('relieveSound')
               });
-              setNotice('Ladungserkennung gespeichert.');
-            });
-          }}>
-            <fieldset><legend>Bestätigung</legend>
+           }}>
+            <div className="settings-cards">
+             <fieldset><legend>Bestätigung</legend>
               <label>Strom in den Akku ab <input type="number" name="netChargeAmps" required min=".01" max="5" step=".01" defaultValue={state.chargingSettings.netChargeAmps}/> A</label>
               <label>Bestätigungsdauer <input type="number" name="confirmSeconds" required min="1" max="8" step=".1" defaultValue={state.chargingSettings.confirmSeconds}/> s</label>
-            </fieldset>
-            <fieldset><legend>Erkennung unter Last</legend>
-              <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> Ladekontakt auch bei weiter entladendem Akku erkennen</label>
-              <label>Entladestrom sinkt um mindestens <input type="number" name="currentDropAmps" required min=".05" max="5" step=".01" defaultValue={state.chargingSettings.currentDropAmps}/> A</label>
-              <label>Akkuspannung steigt gleichzeitig um mindestens <input type="number" name="voltageRise" required min=".05" max="2" step=".01" defaultValue={state.chargingSettings.voltageRise}/> V</label>
-            </fieldset>
+             </fieldset>
+             <fieldset><legend>Erkennung unter Last</legend>
+               <label>Entladestrom sinkt um mindestens <input type="number" name="currentDropAmps" required min=".05" max="5" step=".01" defaultValue={state.chargingSettings.currentDropAmps}/> A</label>
+               <label>Akkuspannung steigt gleichzeitig um mindestens <input type="number" name="voltageRise" required min=".05" max="2" step=".01" defaultValue={state.chargingSettings.voltageRise}/> V</label>
+               <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> Ladekontakt auch bei weiter entladendem Akku erkennen</label>
+             </fieldset>
+            </div>
             <label><input type="checkbox" name="relieveSound" defaultChecked={state.chargingSettings.relieveSound}/> „Ahhh“ bei erkanntem Ladekontakt abspielen</label>
-            <button disabled={!connected}>Ladungserkennung speichern</button>
-          </form>
-        </section>}
-        {state?.dockingSettings&&<section className="energy-settings"><h2>Ladestation</h2>
-         <p>Beide Auslöser lassen sich unabhängig aktivieren. Der Roboter fährt eine erreichbare Ladestation auf der aktuellen Karte an.</p>
-         <form key={JSON.stringify(state.dockingSettings)} onSubmit={event=>{
-           event.preventDefault();
-           const fields=new FormData(event.currentTarget);
-           void run(async()=>{
+          </SettingsForm>
+        </div>}
+        {state?.dockingSettings&&<div className="energy-settings"><h3>Automatisch zur Ladestation</h3>
+         <SettingsForm key={JSON.stringify(state.dockingSettings)} save={async fields=>{
              await api('docking/settings',{
                lowBatteryEnabled:fields.has('lowBatteryEnabled'),batteryPercent:Number(fields.get('batteryPercent')),
                idleEnabled:fields.has('idleEnabled'),idleMinutes:Number(fields.get('idleMinutes'))
              });
-             setNotice('Ladeoptionen gespeichert.');
-           });
-         }}>
+          }}>
+           <div className="settings-cards">
            <fieldset><legend>Akkustand</legend>
-             <label><input type="checkbox" name="lowBatteryEnabled" defaultChecked={state.dockingSettings.lowBatteryEnabled}/> Bei niedrigem Akku automatisch laden</label>
              <label>Bei oder unter <input aria-label="Akkuschwelle in Prozent" type="number" name="batteryPercent" required min="1" max="100" defaultValue={state.dockingSettings.batteryPercent}/> %</label>
+             <label><input type="checkbox" name="lowBatteryEnabled" defaultChecked={state.dockingSettings.lowBatteryEnabled}/> Bei niedrigem Akku automatisch laden</label>
            </fieldset>
            <fieldset><legend>Inaktivität</legend>
-             <label><input type="checkbox" name="idleEnabled" defaultChecked={state.dockingSettings.idleEnabled}/> Bei Inaktivität automatisch laden</label>
              <label>Nach <input aria-label="Inaktivität in Minuten" type="number" name="idleMinutes" required min="1" max="1440" defaultValue={state.dockingSettings.idleMinutes}/> Minuten</label>
+             <label><input type="checkbox" name="idleEnabled" defaultChecked={state.dockingSettings.idleEnabled}/> Bei Inaktivität automatisch laden</label>
            </fieldset>
-           <button disabled={!connected}>Ladeoptionen speichern</button>
-         </form>
-       </section>}
-       {state?.lidar&&<section><h2>LiDAR</h2>
-        <label><input type="checkbox" checked={state.lidar.enabled} disabled={!connected} onChange={event=>{
-          const enabled=event.currentTarget.checked;
-          void run(async()=>setState(await api<State>('lidar/power',{enabled})));
-        }}/> LiDAR im aktiven Betrieb einschalten</label>
+           </div>
+         </SettingsForm>
+       </div>}
+       </SettingsGroup>
+       {(state?.lidar||energy)&&<SettingsGroup title="Energiesparen und LiDAR" description="Sensorbetrieb und automatische Ruhemodi">
+       {state?.lidar&&<div><h3>LiDAR</h3>
+        <SettingsForm key={String(state.lidar.enabled)} save={async fields=>setState(await api<State>('lidar/power',{enabled:fields.has('enabled')}))}>
+          <label><input type="checkbox" name="enabled" defaultChecked={state.lidar.enabled}/> LiDAR im aktiven Betrieb einschalten</label>
+        </SettingsForm>
         <p role="status">{state.lidar.error??(state.lidar.ready?'Bereit':state.lidar.powered?'Warte auf Scans …':'Aus')}</p>
         <p>In beiden Standby-Modi ist der LiDAR aus. Beim Aufwecken startet er automatisch, wenn der Schalter aktiv ist. Ohne LiDAR ist die Fahrsteuerung gesperrt.</p>
-      </section>}
-       {energy&&<section className="energy-settings"><h2>Energiesparen</h2>
+      </div>}
+       {energy&&<div className="energy-settings"><h3>Automatische Ruhemodi</h3>
          <p>Aktueller Modus: <strong>{energyLabels[selectedEnergy]}</strong> {energy.cpuMHz&&`· CPU bis ${energy.cpuMHz} MHz`}</p>
          {energy.hubError&&<p role="status">{energy.hubError}</p>}
          <p className="muted">Aktivierte Modi starten nach der eingestellten Inaktivität und sind auch oben im Energiemenü auswählbar. Deaktivierte Modi werden übersprungen.</p>
-         <form key={JSON.stringify(energy.settings)} onSubmit={event=>{
-           event.preventDefault();
-           const data=new FormData(event.currentTarget);
+         <SettingsForm key={JSON.stringify(energy.settings)} save={async data=>{
            const settings:IdleSettings={
              enabled:true,standby:Number(data.get('standby')),deep:Number(data.get('deep')),
              autoStandby:data.has('autoStandby'),autoDeep:data.has('autoDeep'),
              lidarSeconds:state?.lidar?Number(data.get('lidarSeconds')):energy.settings.lidarSeconds,
              autoLidar:state?.lidar?data.has('autoLidar'):energy.settings.autoLidar
            };
-           void run(async()=>{
-             setState(await api<State>('energy/settings',settings));
-             setNotice('Energiesparoptionen gespeichert.');
-           });
-         }}>
-           {state?.lidar&&<fieldset>
+           setState(await api<State>('energy/settings',settings));
+          }}>
+           <div className="settings-cards">
+            {state?.lidar&&<fieldset>
              <legend>LiDAR aus</legend>
              <p className="muted">Nur der LiDAR schaltet ab. Kamera und Mikrofon bleiben aktiv.</p>
-             <label><input type="checkbox" name="autoLidar" defaultChecked={energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0}/> LiDAR aus aktivieren</label>
-             <label>Nach <input type="number" required min="30" max="3600" name="lidarSeconds" defaultValue={energy.settings.lidarSeconds||60} aria-label="LiDAR aus nach Sekunden"/> Sekunden</label>
+              <label>Nach <input type="number" required min="30" max="3600" name="lidarSeconds" defaultValue={energy.settings.lidarSeconds||60} aria-label="LiDAR aus nach Sekunden"/> Sekunden</label>
+              <label><input type="checkbox" name="autoLidar" defaultChecked={energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0}/> LiDAR aus aktivieren</label>
            </fieldset>}
            <fieldset>
              <legend>Standby</legend>
              <p className="muted">{state?.lidar?'Kamera pausiert, LiDAR aus.':'Kamera pausiert.'} Das Mikrofon hört weiter auf das Weckwort.</p>
-             <label><input type="checkbox" name="autoStandby" defaultChecked={energy.settings.enabled&&energy.settings.autoStandby}/> Standby aktivieren</label>
-             <label>Nach <input type="number" required min="1" max="1439" name="standby" defaultValue={energy.settings.standby} aria-label="Standby nach Minuten"/> Minuten</label>
+              <label>Nach <input type="number" required min="1" max="1439" name="standby" defaultValue={energy.settings.standby} aria-label="Standby nach Minuten"/> Minuten</label>
+              <label><input type="checkbox" name="autoStandby" defaultChecked={energy.settings.enabled&&energy.settings.autoStandby}/> Standby aktivieren</label>
            </fieldset>
            <fieldset>
              <legend>Tiefstandby</legend>
              <p className="muted">Zusätzlich pausiert das Mikrofon. Aufwecken ist über das Dashboard möglich.</p>
-             <label><input type="checkbox" name="autoDeep" defaultChecked={energy.settings.enabled&&energy.settings.autoDeep}/> Tiefstandby aktivieren</label>
-             <label>Nach <input type="number" required min="1" max="1440" name="deep" defaultValue={energy.settings.deep} aria-label="Tiefstandby nach Minuten"/> Minuten</label>
-           </fieldset>
-           <button disabled={!connected}>Energiesparoptionen speichern</button>
-         </form>
-       </section>}
-      <section><h2>Robot name</h2>
-        <form onSubmit={event=>{event.preventDefault();void run(async()=>{
-          const {name}=await api<{name:string}>('robot-name',{name:nameDraft?.trim()});
-          setState(old=>old&&{...old,robotName:name});
-          setNameDraft(null);
-          setNotice('Robot name saved');
-        });}}>
-          <label>Name <input required maxLength={32} value={nameDraft??robotName} onChange={event=>setNameDraft(event.target.value)}/></label>
-          <button disabled={!nameDraft?.trim()||nameDraft.trim()===robotName}>Save name</button>
-        </form>
-      </section>
-      <section className="workspace"><h2>Appearance</h2>
-        <label>Theme <select value={theme} onChange={event=>setTheme(event.target.value as Theme)}>
-          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-        </select></label>
-      </section>
-      {!state?.simulated&&<section><h2>Battery</h2>
-        <form onSubmit={event=>{event.preventDefault();void run(async()=>{
-          await api('battery-capacity',{capacityAh:capacityDraft?.trim()?Number(capacityDraft):null});
-          setCapacityDraft(null);
-          setNotice('Battery capacity saved');
-        });}}>
-          <label>Pack capacity (Ah) <input type="number" min=".1" max="100" step="any" placeholder="Unknown"
-            value={capacityDraft??state?.telemetry.capacityAh??''} onChange={event=>setCapacityDraft(event.target.value)}/></label>
-          <button disabled={capacityDraft===null}>Save capacity</button>
-        </form>
-        <p className="muted">Dashboard runtime is estimated from the pack voltage trend, independently of pack capacity.</p>
-      </section>}
-      <section><h2>Companion</h2>
-        <form onSubmit={event=>{event.preventDefault();void run(async()=>{setCompanion(await api<CompanionSettings>('companion',companion));setNotice('Companion settings saved');});}}>
-          <label>Response style <input value={companion.personality} maxLength={500} onChange={event=>setCompanion({...companion,personality:event.target.value})}/></label>
-          <label><input type="checkbox" checked={companion.greeting} onChange={event=>setCompanion({...companion,greeting:event.target.checked})}/> Idle greeting in simulator</label>
-          <label>Abstand zu Bewegung (cm) <input type="number" required min={30} max={120} step={1} value={companion.motionDistanceCm||''} onChange={event=>setCompanion({...companion,motionDistanceCm:Number(event.target.value)})}/></label>
+              <label>Nach <input type="number" required min="1" max="1440" name="deep" defaultValue={energy.settings.deep} aria-label="Tiefstandby nach Minuten"/> Minuten</label>
+              <label><input type="checkbox" name="autoDeep" defaultChecked={energy.settings.enabled&&energy.settings.autoDeep}/> Tiefstandby aktivieren</label>
+            </fieldset>
+           </div>
+         </SettingsForm>
+       </div>}
+       </SettingsGroup>}
+      <SettingsGroup title="Verhalten und Navigation" description="Antwortstil, Fahrverhalten und Akkuwarnung">
+        <SettingsForm key={JSON.stringify(companion)} save={async fields=>setCompanion(await api<CompanionSettings>('companion',{
+          personality:fields.get('personality'),greeting:fields.has('greeting'),
+          motionDistanceCm:Number(fields.get('motionDistanceCm')),noProgressSeconds:Number(fields.get('noProgressSeconds')),
+          lowBattery:Number(fields.get('lowBattery'))
+        }))}>
+          <label>Antwortstil <input name="personality" defaultValue={companion.personality} maxLength={500}/></label>
+          <label><input type="checkbox" name="greeting" defaultChecked={companion.greeting}/> Begrüßung im Leerlauf (Simulator)</label>
+          <label>Abstand zu Bewegung (cm) <input name="motionDistanceCm" type="number" required min={30} max={120} defaultValue={companion.motionDistanceCm}/></label>
            <small className="muted">30–120 cm ab LiDAR · Standard 40 cm. Der Kollisionsschutz bleibt aktiv.</small>
-           <label>Wartezeit ohne Fahrfortschritt (Sek.) <input type="number" required min={5} max={120} step={1} value={companion.noProgressSeconds||''}
-             onChange={event=>setCompanion({...companion,noProgressSeconds:Number(event.target.value)})}/></label>
+           <label>Wartezeit ohne Fahrfortschritt (Sek.) <input name="noProgressSeconds" type="number" required min={5} max={120}
+             defaultValue={companion.noProgressSeconds}/></label>
            <small className="muted">Standard 22 Sekunden. Danach stoppt die Navigation und fragt, falls verfügbar, den Agenten.</small>
-          <label>Low battery (%) <input type="number" min={5} max={40} value={companion.lowBattery} onChange={event=>setCompanion({...companion,lowBattery:Number(event.target.value)})}/></label>
-          <button>Save settings</button>
-        </form>
-      </section>
-      <CronSettings api={api}/>
-      <SkillSettings api={api}/>
-      <section className="workspace"><h2>Voice</h2>
-        <label className="setting-row"><span>Local speech model</span>
-          <select value={voice?.language??'en'} disabled={!voice?.available||voicePending||!!mediaActivity}
-            onChange={event=>{
-              const language=event.target.value;
-              setVoicePending(true);
-              void run(async()=>{
-                try {
-                  setVoice(await api<VoiceSettings>('voice/language',{language}));
-                  setWake('');
-                  setWakeFeedback(null);
-                } finally {setVoicePending(false);}
-              });
-            }}>
+          <label>Akkuwarnung (%) <input name="lowBattery" type="number" required min={5} max={40} defaultValue={companion.lowBattery}/></label>
+        </SettingsForm>
+      </SettingsGroup>
+      <SettingsGroup title="Sprache und Weckwörter" description="Sprachmodell, Mikrofon und Transkription">
+        {voice?.available&&<SettingsForm key={voice.language} save={async fields=>{
+          setVoice(await api<VoiceSettings>('voice/language',{language:fields.get('language')}));
+          setWake('');
+          setWakeFeedback(null);
+        }}>
+        <label className="setting-row"><span>Lokales Sprachmodell</span>
+          <select name="language" defaultValue={voice.language}>
             <option value="en" disabled={!voice?.languages.includes('en')}>English</option>
             <option value="de" disabled={!voice?.languages.includes('de')}>{voice?.languages.includes('de')?'Deutsch':'Deutsch (not installed)'}</option>
           </select>
         </label>
-        <label className="setting-row"><span>Speech after wake word</span>
-          <select value={voice?.transcriptionMode??'local'} aria-describedby="transcription-help"
-            disabled={!voice?.available||voicePending} onChange={event=>{
-              const mode=event.target.value;
-              setVoicePending(true);
-              void run(async()=>{
-                try {setVoice(await api<VoiceSettings>('voice/transcription',{mode}));}
-                finally {setVoicePending(false);}
-              });
-            }}>
+        </SettingsForm>}
+        {voice?.available&&<SettingsForm key={voice.transcriptionMode} save={async fields=>{
+          setVoice(await api<VoiceSettings>('voice/transcription',{mode:fields.get('mode')}));
+        }}>
+        <label className="setting-row"><span>Transkription nach dem Weckwort</span>
+          <select name="mode" defaultValue={voice.transcriptionMode} aria-describedby="transcription-help">
             <option value="local">Local · Vosk</option>
             <option value="openai" disabled={!voice?.cloudAvailable}>OpenAI · with local fallback</option>
           </select>
         </label>
+        </SettingsForm>}
         <p id="transcription-help" className="muted">
           Wake words always stay local. {voice?.transcriptionMode==='openai'&&voice.cloudAvailable
             ?`Commands: OpenAI (${voice.cloudModel}) with local fallback.`
@@ -778,23 +755,16 @@ function App() {
             ?<><strong>{voice.cloudTest.error?`Test failed: ${voice.cloudTest.error}`:'Test passed: phrase recognized'}</strong> · {new Date(voice.cloudTest.at).toLocaleString()}</>
             :'Not tested yet.'}</p>
         </div>}
-        {voice&&<form className="openai-settings" onSubmit={event=>{
-          event.preventDefault();
-          const form=event.currentTarget;
-          const fields=new FormData(form);
-          const remove=event.nativeEvent instanceof SubmitEvent&&event.nativeEvent.submitter?.id==='remove-openai-key';
+        {voice&&<SettingsForm className="openai-settings" key={`${voice.cloudModel}/${voice.cloudLanguage}/${voice.cloudKeySource}`} save={async (fields,form)=>{
+          const remove=fields.has('removeKey');
           const apiKey=String(fields.get('apiKey')??'').trim();
-          setVoicePending(true);
-          void run(async()=>{
-            try {
               setVoice(await api<VoiceSettings>('voice/openai',{
                 model:fields.get('model'),language:fields.get('language'),apiKey:remove?null:apiKey||undefined
               }));
               const keyInput=form.elements.namedItem('apiKey');
               if(keyInput instanceof HTMLInputElement) keyInput.value='';
-              setNotice(remove?'Saved OpenAI key removed':'OpenAI settings saved');
-            } finally {setVoicePending(false);}
-          });
+              const removeInput=form.elements.namedItem('removeKey');
+              if(removeInput instanceof HTMLInputElement)removeInput.checked=false;
         }}>
           <div className="openai-settings-heading">
             <h3>OpenAI transcription</h3>
@@ -805,7 +775,7 @@ function App() {
                 The API has separate <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noreferrer">billing settings</a> from ChatGPT.</p>
             </details>
           </div>
-          <fieldset disabled={voicePending}>
+          <fieldset>
             <label>API key
               <input name="apiKey" type="password" autoComplete="new-password" maxLength={512} spellCheck={false}
                 placeholder={voice.cloudKeySource?'Enter a replacement key':'sk-…'} aria-describedby="openai-key-status"/>
@@ -829,18 +799,16 @@ function App() {
                 <option value="de">Deutsch</option>
               </select>
             </label>
-            <div className="openai-settings-actions">
-              <button>Save OpenAI settings</button>
-              {voice.cloudKeySource==='dashboard'&&<button id="remove-openai-key">Remove saved API key</button>}
-            </div>
+            {voice.cloudKeySource==='dashboard'&&<label className="settings-check"><input type="checkbox" name="removeKey"/> Gespeicherten API-Schlüssel entfernen</label>}
           </fieldset>
-        </form>}
-        <label className="setting-row"><span>Listen for wake words</span>
-          <input type="checkbox" checked={voice?.enabled??false} disabled={!voice||!voice.available||voicePending} onChange={event=>{
-            const enabled=event.target.checked;
-            setVoicePending(true);
-            void run(async()=>{try {setVoice(await api<VoiceSettings>('voice/listening',{enabled}));} finally {setVoicePending(false);}});
-          }}/></label>
+        </SettingsForm>}
+        {voice?.available&&<SettingsForm key={String(voice.enabled)} save={async fields=>{
+          setVoice(await api<VoiceSettings>('voice/listening',{enabled:fields.has('enabled')}));
+        }}>
+          <label className="setting-row"><span>Auf Weckwörter hören</span>
+            <input type="checkbox" name="enabled" defaultChecked={voice.enabled}/>
+          </label>
+        </SettingsForm>}
         <p className="muted" role="status">{!voice?.available?'Voice engine unavailable':!voice.enabled?'Microphone listening is off':wakeStatus(voice)}</p>
         <ul className="wake-words" aria-label="Wake words">
           {voice?.words.map(word=><li key={word.toLowerCase()}><span>{word}</span>
@@ -861,17 +829,20 @@ function App() {
             setWakeFeedback({text:`Saved “${word}”.`});
           }}/>
         {voice?.trainedWake&&<TrainedWakeSettings profile={voice.trainedWake}
+          key={`${voice.trainedWake.name}/${voice.trainedWake.threshold}/${voice.trainedWake.enabled}`}
           disabled={!voice.available||state?.simulated===true||voicePending||!!mediaActivity}
           save={async settings=>setVoice(await api<VoiceSettings>('voice/trained/settings',settings))}/>}
         {wakeFeedback&&<p id="wake-word-feedback" role={wakeFeedback.error?'alert':'status'}
           className={wakeFeedback.error?'wake-error':'muted'}>{wakeFeedback.text}</p>}
         <p className="muted">Recognized speech, Pi replies and actions are recorded in <button className="text-button" onClick={()=>navigate('Logs')}>Logs</button>.</p>
-      </section>
-      {systemPower&&<section><h2>Power</h2><div className="actions">
-        <button disabled={!connected||powerPending} onClick={()=>void requestPower('reboot')}>Restart</button>
-        <button disabled={!connected||powerPending} onClick={()=>void requestPower('poweroff')}>Shut down</button>
-      </div></section>}
-      </>}
+      </SettingsGroup>
+      <SettingsGroup title="Automatisierung" description="Zeitgesteuerte Aufgaben">
+        <CronSettings api={api}/>
+      </SettingsGroup>
+      <SettingsGroup title="Skills" description="Installierte Skills verwalten und neue hinzufügen">
+        <SkillSettings api={api}/>
+      </SettingsGroup>
+      </SettingsPage>}
       {view==='Sounds'&&<section className="workspace">
         <div className="card-title"><h2>Sounds</h2>{mediaActivity&&<span role="status">{mediaActivity}</span>}</div>
         <ul className="sound-list">{soundCues.map(sound=><li key={sound}>
