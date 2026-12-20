@@ -15,7 +15,7 @@ import './drive-keys.css';
 import mascot from './assets/xplorer-mascot.png';
 import {LidarView} from './live-sensors.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
-import {ImuChart} from './imu-chart.tsx';
+import {ImuChart,TemperatureChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
 import {BatteryIndicator} from './battery-indicator.tsx';
 import {WheelTelemetry} from './wheel-telemetry.tsx';
@@ -578,7 +578,8 @@ function App() {
       </div>
       {view==='Sensors'&&<>
         {state?.simulated===false&&<VoltageChart connected={connected} load={loadVoltageHistory}/>}
-        <ImuChart sample={connected?state?.imu??null:null} cpu={connected?state?.cpuTemperature??null:null}
+        <ImuChart sample={connected?state?.imu??null:null}/>
+        <TemperatureChart sample={connected?state?.imu??null:null} cpu={connected?state?.cpuTemperature??null:null}
           wheels={connected?state?.wheels??null:null}/>
       </>}
       {view==='Settings'&&<>

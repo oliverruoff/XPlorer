@@ -57,15 +57,25 @@ function Plot({title,unit,values,series,scale,center=0}:{title:string;unit:strin
   </figure>;
 }
 
-export function ImuChart({sample,cpu,wheels}:{sample:ImuSample|null;cpu:{celsius:number;observedAt:number}|null;wheels:WheelSample|null}) {
+export function ImuChart({sample}:{sample:ImuSample|null}) {
   const [values,setValues]=useState<ImuSample[]>([]);
-  const [temperatures,setTemperatures]=useState<PlotSample[]>([]);
   useEffect(()=>{
     if(!sample) return;
     setValues(history=>history.at(-1)?.observedAt===sample.observedAt?history:
       [...history.filter(value=>value.observedAt>sample.observedAt-windowMs&&value.observedAt<sample.observedAt),sample]);
   },[sample]);
 
+  return <section className="imu"><h2>MPU6050</h2>
+    {!sample&&<p>No live IMU data.</p>}
+    {values.length>0&&<div className="imu-plots">
+      <Plot title="Acceleration" unit="m/s²" values={values} series={acceleration} scale={12}/>
+      <Plot title="Yaw rate" unit="rad/s" values={values} series={rotation} scale={.1}/>
+    </div>}
+  </section>;
+}
+
+export function TemperatureChart({sample,cpu,wheels}:{sample:ImuSample|null;cpu:{celsius:number;observedAt:number}|null;wheels:WheelSample|null}) {
+  const [temperatures,setTemperatures]=useState<PlotSample[]>([]);
   const observedAt=Math.max(sample?.observedAt??0,cpu?.observedAt??0,wheels?.observedAt??0);
   const mpu=sample?.temperatureC,pi=cpu?.celsius,esp=wheels?.espTemperatureC;
   useEffect(()=>{
@@ -81,15 +91,11 @@ export function ImuChart({sample,cpu,wheels}:{sample:ImuSample|null;cpu:{celsius
   },[observedAt,mpu,pi,esp]);
   const readings=temperatures.flatMap(value=>temperature.flatMap(({key})=>value[key]??[]));
   const center=readings.length?Math.round((Math.min(...readings)+Math.max(...readings))/2):0;
-  return <section className="imu"><h2>MPU6050</h2>
-    {!sample&&<p>No live IMU data.</p>}
+  return <section aria-labelledby="temperature-heading">
+    <h2 id="temperature-heading">Temperatures</h2>
     <div className="imu-plots">
-      {values.length>0&&<>
-        <Plot title="Acceleration" unit="m/s²" values={values} series={acceleration} scale={12}/>
-        <Plot title="Yaw rate" unit="rad/s" values={values} series={rotation} scale={.1}/>
-      </>}
       {readings.length?<Plot title="Chip temperatures" unit="°C" values={temperatures} series={temperature} scale={1} center={center}/>:
-        <figure><figcaption>Chip temperatures (°C)</figcaption><p>No live temperature data.</p></figure>}
+        <p>No live temperature data.</p>}
     </div>
   </section>;
 }
