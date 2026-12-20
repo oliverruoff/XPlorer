@@ -6,7 +6,7 @@ import {voltageHistoryWindow} from './battery.ts';
 import type {PowerSample} from './hardware.ts';
 import type {MotorStep} from './movement.ts';
 import type {Gesture} from './gesture.ts';
-import type {Annotation, Grid, Revision, Segment} from './schema.ts';
+import type {Annotation, Grid, MapTexture, Revision, Segment} from './schema.ts';
 
 export const defaultMovementNames:Record<Gesture,string|null>={
   nod:'Nicken',shake:'Kopfschütteln','look-left':'Nach links schauen','look-right':'Nach rechts schauen'
@@ -25,6 +25,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS floor(name TEXT PRIMARY KEY, active TEXT);
       CREATE TABLE IF NOT EXISTS revision(id TEXT PRIMARY KEY, floor TEXT NOT NULL REFERENCES floor(name), annotations TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS lidar_draft(id TEXT PRIMARY KEY REFERENCES revision(id) ON DELETE CASCADE, base TEXT NOT NULL, added INTEGER, cleared INTEGER);
+      CREATE TABLE IF NOT EXISTS map_texture(
+        revision TEXT NOT NULL REFERENCES revision(id) ON DELETE CASCADE, slot TEXT NOT NULL,
+        id TEXT NOT NULL, pose TEXT NOT NULL, receivedAt INTEGER NOT NULL, jpeg BLOB NOT NULL,
+        PRIMARY KEY(revision,slot)
+      );
+      CREATE INDEX IF NOT EXISTS map_texture_image ON map_texture(revision,id);
       CREATE TABLE IF NOT EXISTS movement(name TEXT PRIMARY KEY, segments TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS taught_movement(name TEXT PRIMARY KEY COLLATE NOCASE, steps TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS battery_voltage(observedAt INTEGER PRIMARY KEY, voltage REAL NOT NULL, current REAL NOT NULL);
@@ -68,7 +74,7 @@ export class Store {
     const base=this.revision(id);
     for(const i of added)if(base.grid.cells[i]===0)base.grid.cells[i]=100;
     for(const i of cleared)if(base.grid.cells[i]===100)base.grid.cells[i]=0;
-    const draft=this.saveDraft(base.floor,base.grid,base.annotations);
+    const draft=this.saveDraft(base.floor,base.grid,base.annotations,id);
     this.db.prepare('INSERT INTO lidar_draft VALUES (?,?,?,?)').run(draft.id,id,added.length,cleared.length);
     return draft;
   }
@@ -82,11 +88,22 @@ export class Store {
     return rows.flatMap(({active,latest})=>latest?[{active,map:this.revision(latest)}]:[]);
   }
   createFloor(name:string) { this.db.prepare('INSERT OR IGNORE INTO floor(name) VALUES (?)').run(name); }
-  saveDraft(floor:string,grid:Grid,annotations:Annotation[]=[]):Revision {
+  saveDraft(floor:string,grid:Grid,annotations:Annotation[]=[],textureSource?:string,textures: (MapTexture&{jpeg:Buffer})[]=[]):Revision {
     if (!this.floors().some(row=>row.name===floor)) throw new Error('Unknown floor');
     const id = randomUUID();
-    writeFileSync(join(this.directory,'maps',id+'.json'),JSON.stringify(grid),{flag:'wx',flush:true});
-    this.db.prepare('INSERT INTO revision VALUES (?,?,?,?)').run(id,floor,JSON.stringify(annotations),Date.now());
+    const file=join(this.directory,'maps',id+'.json');
+    writeFileSync(file,JSON.stringify(grid),{flag:'wx',flush:true});
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('INSERT INTO revision VALUES (?,?,?,?)').run(id,floor,JSON.stringify(annotations),Date.now());
+      if(textureSource)this.db.prepare('INSERT INTO map_texture SELECT ?,slot,id,pose,receivedAt,jpeg FROM map_texture WHERE revision=?').run(id,textureSource);
+      for(const frame of textures)this.saveMapTexture(id,frame,frame.jpeg);
+      this.db.exec('COMMIT');
+    } catch(error) {
+      this.db.exec('ROLLBACK');
+      unlinkSync(file);
+      throw error;
+    }
     return {id,floor,grid,annotations};
   }
   revision(id:string):Revision {
@@ -100,7 +117,22 @@ export class Store {
   }
   annotate(id:string,annotations:Annotation[]) {
     const current=this.revision(id);
-    return this.saveDraft(current.floor,current.grid,annotations);
+    return this.saveDraft(current.floor,current.grid,annotations,id);
+  }
+  mapTextures(revision:string):MapTexture[] {
+    return this.db.prepare('SELECT slot,id,pose,receivedAt FROM map_texture WHERE revision=? ORDER BY receivedAt DESC,id')
+      .all(revision).map(row=>({...row,pose:JSON.parse(String(row.pose))}) as MapTexture);
+  }
+  mapTextureImage(revision:string,id:string) {
+    return this.db.prepare('SELECT jpeg FROM map_texture WHERE revision=? AND id=?').get(revision,id)?.jpeg as Uint8Array|undefined;
+  }
+  saveMapTexture(revision:string,frame:MapTexture,jpeg:Buffer) {
+    this.db.prepare(`INSERT INTO map_texture VALUES (?,?,?,?,?,?)
+      ON CONFLICT(revision,slot) DO UPDATE SET id=excluded.id,pose=excluded.pose,receivedAt=excluded.receivedAt,jpeg=excluded.jpeg
+      WHERE excluded.receivedAt>=map_texture.receivedAt`).run(revision,frame.slot,frame.id,JSON.stringify(frame.pose),frame.receivedAt,jpeg);
+  }
+  deleteMapTexture(revision:string,id:string) {
+    this.db.prepare('DELETE FROM map_texture WHERE revision=? AND id=?').run(revision,id);
   }
   saveMovement(name:string,segments:Segment[]) { this.db.prepare('INSERT OR REPLACE INTO movement VALUES (?,?)').run(name,JSON.stringify(segments)); }
   movements() {

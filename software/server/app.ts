@@ -26,13 +26,16 @@ import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {GestureMotion,type Gesture} from './gesture.ts';
 import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
-import {annotation,companionSettings,defaultCompanion,dockingSettings,name,schemas,type Revision,type ToolName} from './schema.ts';
+import {annotation,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
+import {mapAlignment} from './map-extension.ts';
+import {scanMatcher} from './scan-map.ts';
 
 type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string};
 const pair=z.object({floor:name,id:z.uuid()});
+const maxMapTextures=1200;
 const drive=z.object({
   linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),
   setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional()
@@ -56,6 +59,14 @@ export async function createApp(options:Options) {
   let driveReady=false;
   let slamReady=false;
   let mappingSession:string|null=null;
+  const setupTextures=new Map<string,MapTexture&{jpeg:Buffer}>();
+  let textureAnchor:{revision:string;segment:string;alignment:ReturnType<typeof mapAlignment>}|null=null;
+  let textureMatcher:{revision:string;match:ReturnType<typeof scanMatcher>}|null=null;
+  function textureEstimate(revision:string|null){
+    const anchor=textureAnchor,odom=wheels?.pose;
+    if(!anchor||!revision||anchor.revision!==revision||!odom||odom.segment!==anchor.segment||odometryFault(wheels))return null;
+    return {...anchor.alignment.toMap(odom.x,odom.y),heading:odom.yaw+anchor.alignment.angle};
+  }
   let mappingBusy=false;
   const mappingChecks=()=>({
     slam:slamReady,
@@ -113,8 +124,12 @@ export async function createApp(options:Options) {
       }
       moving=accelerating||Math.abs(sample.yawRate-(gyroBias??0))>.12;
     }
-    robot.updateScan(controlledLidar&&(!lidarPowered||!scan||scan.observedAt<=lidarStartedAt)?null:scan,
-      moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
+     robot.updateScan(controlledLidar&&(!lidarPowered||!scan||scan.observedAt<=lidarStartedAt)?null:scan,
+       moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0));
+    if(robot.pose&&robot.revision&&encoders?.pose&&!odometryFault(encoders)){
+      const {x,y,yaw,segment}=encoders.pose;
+      textureAnchor={revision:robot.revision,segment,alignment:mapAlignment(robot.pose,{x,y,heading:yaw})};
+    }
     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
   },()=>robot.navigating||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
@@ -705,7 +720,8 @@ export async function createApp(options:Options) {
   const dashboardState=()=>{
     const checks=mappingChecks();
     return {...robot.state(),robotName,piTerminal:options.piTerminal===true,driveReady:driveReady&&motorAwake()&&!gestureRun,
-      teachingMovement:!!teaching,movementVersion,
+       teachingMovement:!!teaching,movementVersion,textureSession:mappingSession,
+       texturePose:!robot.setupFloor&&robot.mode==='remote'?(robot.pose??textureEstimate(robot.revision)):null,
       energy:options.simulated?undefined:{mode:energy.mode,settings:energy.settings,cpuMHz,hubError,
         hubWaking:hubTarget===true&&!hubReady},
       lidar:controlledLidar?{enabled:lidarEnabled,powered:lidarPowered,idle:lidarIdle(),ready:lidarReady(),error:lidarError}:undefined,
@@ -855,6 +871,7 @@ export async function createApp(options:Options) {
     }
   }
   function stopMapping() {
+    setupTextures.clear();
     if(mappingSession&&options.rosSocket) {
       void mappingRequest(options.rosSocket,'/mapping/stop',mappingSession).catch(()=>{});
       mappingSession=null;
@@ -879,7 +896,7 @@ export async function createApp(options:Options) {
         if(!options.simulated&&(!await liveMap()||robot.setupFloor!==floor)) {
           throw new Error('Warte, bis eine SLAM-Karte verfügbar ist.');
         }
-        return robot.saveSetup();
+        return robot.saveSetup([...setupTextures.values()]);
       }
       robot.setMode('remote');
       return null;
@@ -921,7 +938,7 @@ export async function createApp(options:Options) {
     const {floor,id}=pair.parse(req.body);
     const source=robot.store.revision(id);
     if(source.floor!==floor||robot.setupFloor||robot.navigating||manualLease||robot.state().lease)throw Error('Karte oder Fahrzustand prüfen');
-    const copy=robot.store.saveDraft(floor,source.grid,source.annotations);
+    const copy=robot.store.saveDraft(floor,source.grid,source.annotations,source.id);
     robot.setMode('remote');robot.store.activate(floor,copy.id);robot.select(floor);
     return {map:copy,state:robot.state()};
   });
@@ -1237,6 +1254,72 @@ export async function createApp(options:Options) {
     if(!options.camera) return reply.code(404).send({error:'Camera is disabled'});
     reply.hijack();
     camera.attach(reply.raw);
+  });
+  app.get('/api/map/textures/:revision',(req,reply)=>{
+    const {revision}=z.object({revision:z.uuid()}).parse(req.params);
+    const frames=revision===mappingSession?[...setupTextures.values()].map(({jpeg,...frame})=>frame):robot.store.mapTextures(revision);
+    return reply.header('Cache-Control','no-store').send(frames);
+  });
+  app.get('/api/map/textures/:revision/:id',(req,reply)=>{
+    const {revision,id}=z.object({revision:z.uuid(),id:z.uuid()}).parse(req.params);
+    const jpeg=revision===mappingSession?[...setupTextures.values()].find(frame=>frame.id===id)?.jpeg:
+      robot.store.mapTextureImage(revision,id);
+    if(!jpeg)return reply.code(404).send();
+    return reply.type('image/jpeg').send(Buffer.from(jpeg));
+  });
+  app.post('/api/map/textures/remove',req=>{
+    const {revision,id}=z.object({revision:z.uuid(),id:z.uuid()}).parse(req.body);
+    if(revision===mappingSession){
+      for(const [slot,frame] of setupTextures)if(frame.id===id)setupTextures.delete(slot);
+    }else robot.store.deleteMapTexture(revision,id);
+    return {removed:id};
+  });
+  app.post('/api/map/camera-sample',async(req,reply)=>{
+    if(!options.camera||options.simulated) return reply.code(404).send({error:'Camera is disabled'});
+    const target=z.object({revision:z.uuid().nullable(),floor:name.nullable(),recording:z.boolean().optional(),previousSlot:z.string().max(80).optional(),
+      replace:z.uuid().optional()}).parse(req.body);
+    const session=mappingSession;
+    const floor=robot.setupFloor;
+    const revision=robot.revision;
+    if(mappingBusy||target.floor!==floor||(!floor&&(!revision||revision!==target.revision)))
+      return reply.code(409).send({error:'Die Aufnahmekarte ist nicht mehr aktiv.'});
+    try {
+      await wakeLidarAndWait(!floor&&!target.recording);
+      if(floor) await liveMap();
+      const {jpeg,receivedAt,sample}=await camera.snapshotWith(()=>{
+        const state=robot.state();
+        let pose=floor?state.setupPose:state.pose;
+        const odom=wheels?.pose,scan=movementScan();
+        const estimate=!pose&&target.recording&&!floor?textureEstimate(revision):null;
+        if(estimate&&revision&&odom&&scan&&!robot.navigating){
+          if(textureMatcher?.revision!==revision)
+            textureMatcher={revision,match:scanMatcher(robot.store.revision(revision).grid)};
+          pose=textureMatcher.match(scan,estimate)?.pose??null;
+          if(pose)textureAnchor={revision,segment:odom.segment,alignment:mapAlignment(pose,{x:odom.x,y:odom.y,heading:odom.yaw})};
+        }
+        return {pose,
+          unchanged:!mappingBusy&&session===mappingSession&&floor===robot.setupFloor&&revision===robot.revision};
+      });
+      if(!sample.unchanged)return reply.code(409).send({error:'Die Aufnahmekarte ist nicht mehr aktiv.'});
+      if(!sample.pose&&target.recording)return reply.send({frame:null,waitingForPose:true});
+      if(!sample.pose)return reply.code(409).send({error:'Keine Position im selben Kartenbezug verfügbar.'});
+      const {x,y,heading}=sample.pose;
+      const slot=[Math.round(x/.55),Math.round(y/.55),((Math.round(heading/(Math.PI/6))%12)+12)%12].join(':');
+      if(slot===target.previousSlot)return reply.send({frame:null,session});
+      const source=floor?robot.state().setupBase:revision;
+      const saved=source?robot.store.mapTextures(source):[];
+      if(target.replace&&(floor||!saved.some(frame=>frame.id===target.replace&&frame.slot===slot)))
+        return reply.code(409).send({error:'Für diese Aufnahme muss der Roboter wieder ungefähr am ursprünglichen Ort stehen und in dieselbe Richtung schauen.'});
+      const slots=new Set([...saved.map(frame=>frame.slot),...setupTextures.keys()]);
+      if(slots.size>=maxMapTextures&&!slots.has(slot))
+        return reply.code(409).send({error:`${maxMapTextures.toLocaleString('de-DE')} Kamerapositionen erreicht. Lösche alte Aufnahmen, um weitere hinzuzufügen.`});
+      const frame={id:randomUUID(),slot,pose:sample.pose,receivedAt};
+      if(floor)setupTextures.set(slot,{...frame,jpeg});
+      else robot.store.saveMapTexture(revision!,frame,jpeg);
+      return reply.header('Cache-Control','no-store').send({frame,grid:floor?robot.setupGrid():undefined});
+    } catch(error) {
+      return reply.code(503).send({error:error instanceof Error?error.message:String(error)});
+    }
   });
   app.get('/api/live',{websocket:true},socket=>{
     const id=randomUUID();

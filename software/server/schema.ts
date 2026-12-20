@@ -57,6 +57,7 @@ export type Segment = z.infer<typeof segment>;
 export type Mode = 'remote'|'autonomous'|'setup';
 export type Grid = {width:number;height:number;resolution:number;origin:{x:number;y:number};cells:number[]};
 export type Revision = {id:string;floor:string;grid:Grid;annotations:Annotation[]};
+export type MapTexture = {id:string;slot:string;pose:Pose;receivedAt:number};
 
 export const companionSettings=z.object({
   personality:z.string().trim().max(500),

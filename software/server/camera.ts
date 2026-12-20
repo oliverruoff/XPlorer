@@ -1,6 +1,6 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import type {ServerResponse} from 'node:http';
-import {EventEmitter,once} from 'node:events';
+import {EventEmitter} from 'node:events';
 
 export class Camera {
   private child:ChildProcess|null=null;
@@ -25,20 +25,38 @@ export class Camera {
   }
 
   async snapshot(signal?:AbortSignal):Promise<Buffer> {
+    return this.snapshotWith(()=>null,signal).then(({jpeg})=>jpeg);
+  }
+
+  async snapshotWith<T>(sample:()=>T,signal?:AbortSignal):Promise<{jpeg:Buffer;receivedAt:number;sample:T}> {
     const timeout=AbortSignal.timeout(10_000);
     const abort=signal?AbortSignal.any([signal,timeout]):timeout;
     this.snapshots++;
     try {
-      const [jpeg]=await this.capture(abort);
-      return jpeg;
+      return await this.capture(sample,abort);
     } catch { throw new Error(signal?.aborted?'Photo cancelled':'Camera did not provide a fresh frame'); }
     finally { this.snapshots--;this.idle(); }
   }
 
-  private capture(signal:AbortSignal) {
-    const result=once(this.events,'frame',{signal});
-    this.start();
-    return result;
+  private capture<T>(sample:()=>T,signal:AbortSignal) {
+    return new Promise<{jpeg:Buffer;receivedAt:number;sample:T}>((resolve,reject)=>{
+      if(signal.aborted){reject(signal.reason);return;}
+      const receive=(jpeg:Buffer,receivedAt:number)=>{
+        cleanup();
+        try {resolve({jpeg,receivedAt,sample:sample()});} catch(error){reject(error);}
+      };
+      const fail=(error:unknown)=>{cleanup();reject(error);};
+      const abort=()=>fail(signal.reason);
+      const cleanup=()=>{
+        this.events.off('frame',receive);
+        this.events.off('error',fail);
+        signal.removeEventListener('abort',abort);
+      };
+      this.events.once('frame',receive);
+      this.events.once('error',fail);
+      signal.addEventListener('abort',abort,{once:true});
+      this.start();
+    });
   }
 
   private idle() {
@@ -84,7 +102,7 @@ export class Camera {
       const end=this.buffer.indexOf(Buffer.from([0xff,0xd9]),start+2);
       if(end<0) { this.buffer=this.buffer.length>2_000_000?Buffer.alloc(0):this.buffer.subarray(start); return; }
       const jpeg=this.buffer.subarray(start,end+2);
-      this.events.emit('frame',jpeg);
+      this.events.emit('frame',jpeg,Date.now());
       const frame=Buffer.concat([Buffer.from('--xplorer\r\nContent-Type: image/jpeg\r\nContent-Length: '+jpeg.length+'\r\n\r\n'),jpeg,Buffer.from('\r\n')]);
       for(const viewer of this.viewers) if(!viewer.writableNeedDrain) viewer.write(frame);
       this.buffer=this.buffer.subarray(end+2);

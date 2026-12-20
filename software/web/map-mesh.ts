@@ -2,6 +2,7 @@ import * as T from 'three';
 import type {Grid} from '../server/schema.ts';
 
 type Point={x:number;y:number};
+export const wallHeight=1,wallFaceHeight=.985;
 // Only the outside boundary is drawn. Interior faces between occupied cells
 // would be visible through transparent surfaces, even with perfectly aligned cells.
 export function walls({width,height,resolution:r,origin,cells}:Grid,light=false){
@@ -13,13 +14,13 @@ export function walls({width,height,resolution:r,origin,cells}:Grid,light=false)
   function join(){const k=positions.length/3-4;indices.push(k,k+1,k+2,k+2,k+1,k+3);}
   const occupied=(i:number,j:number)=>i>=0&&j>=0&&i<width&&j<height&&cells[j*width+i]>0;
   function face(x:number,z:number,u:number,v:number){
-    pair(x,z,0,.307,base,edge);pair(u,v,0,.307,base,edge);join();
-    pair(x,z,.307,.32,cap,cap);pair(u,v,.307,.32,cap,cap);join();
+    pair(x,z,0,wallFaceHeight,base,edge);pair(u,v,0,wallFaceHeight,base,edge);join();
+    pair(x,z,wallFaceHeight,wallHeight,cap,cap);pair(u,v,wallFaceHeight,wallHeight,cap,cap);join();
   }
   for(let j=0;j<height;j++)for(let i=0;i<width;i++){
     if(!occupied(i,j))continue;
     const x=origin.x+i*r,z=-origin.y-j*r,u=x+r,v=z-r;
-    positions.push(x,.32,z,x,.32,v,u,.32,z,u,.32,v);
+    positions.push(x,wallHeight,z,x,wallHeight,v,u,wallHeight,z,u,wallHeight,v);
     for(let n=0;n<4;n++)colors.push(...cap.toArray());join();
     if(!occupied(i-1,j))face(x,z,x,v);
     if(!occupied(i+1,j))face(u,v,u,z);

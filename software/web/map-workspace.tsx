@@ -1,8 +1,9 @@
-import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {useRobotName} from './robot-name.ts';
 import {DeletePosition} from './position-delete.tsx';
 const Map3D=lazy(()=>import('./map-3d.tsx'));
-import {annotation,type Annotation,type Grid,type Revision} from '../server/schema.ts';
+import {TextureRecording} from './texture-recording.tsx';
+import {annotation,type Annotation,type Grid,type Pose,type Revision} from '../server/schema.ts';
 import {inside} from '../server/planning.ts';
 import {dockBearing} from '../docking.ts';
 import {corridor} from '../server/corridor.ts';
@@ -16,7 +17,7 @@ import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
 import {paintGrid} from './grid-brush.ts';
 
-type State=ReturnType<Robot['state']>&{mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean;lidar?:{enabled:boolean;ready:boolean;idle?:boolean}};
+type State=ReturnType<Robot['state']>&{textureSession?:string|null;texturePose?:Pose|null;mappingReady?:boolean;mappingChecks?:Record<MappingCheck,boolean>;rosRestarting?:boolean;lidar?:{enabled:boolean;ready:boolean;idle?:boolean}};
 const mappingComponents={
   slam:{label:'SLAM',hint:'Prüfe, ob der ROS-Container mit dem Mapping-Launch und SLAM Toolbox läuft.'},
   lidar:{label:'LiDAR',hint:'Prüfe Stromversorgung und USB-Kabel des LiDAR. Für die Aufnahme braucht SLAM gefilterte Scans.'},
@@ -42,11 +43,12 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
     angle:entry?.kind==='pose'?entry.pose.heading:0,dockAngle:entry?.kind==='dock'&&entry.finalApproach?entry.approach.heading:undefined};
 }
 
-export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed}:{
+export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed,canDrive,driveRemote}:{
   api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;
   theme:string|null;visible:boolean;onState:(state:State)=>void;driveAuthorized:boolean;
   startDriving:(linear:number,angular:number)=>void;stopDriving:()=>void;
   speed:DriveSpeed;changeSpeed:(speed:DriveSpeed)=>void;
+  canDrive:boolean;driveRemote:(linear:number,angular:number)=>void;
 }) {
   const robotName=useRobotName();
   const [library,setLibrary]=useState<LibraryEntry[]>([]);
@@ -58,6 +60,9 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [floorName,setFloorName]=useState('');
   const [grid,setGrid]=useState<Grid|null>(null);
   const [cameraFailed,setCameraFailed]=useState(false);
+  const [textureGrid,setTextureGrid]=useState<Grid|null>(null);
+  const [previewGrid,setPreviewGrid]=useState<Grid|null>(null);
+  const [recordingTextures,setRecordingTextures]=useState(false);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
   const [brush,setBrush]=useState<-1|0|100>(0);
@@ -91,6 +96,32 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const lastKnownPose=map&&state.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
   const overlay=useOverlay(api,visible&&connected&&robot&&!editor?map?.id:undefined);
   const entries=editor?.entries??map?.annotations??[];
+
+  useEffect(()=>{setTextureGrid(null);setPreviewGrid(null);},[state.textureSession]);
+  useEffect(()=>{if(captureFloor&&grid)setPreviewGrid(current=>current??grid);},[captureFloor,grid]);
+  const textureMap=useMemo<Revision|null>(()=>state.textureSession&&captureFloor&&previewGrid?
+    {id:state.textureSession,floor:captureFloor,grid:previewGrid,annotations:[]}:null,[state.textureSession,captureFloor,previewGrid]);
+
+  function liveCamera(){
+    if(state.simulated)return <p>In der Simulation gibt es kein Kamerabild.</p>;
+    if(cameraFailed)return <div className="sensor-placeholder"><p>Kamera nicht verfügbar.</p>
+      <button onClick={()=>setCameraFailed(false)}>Kamera erneut verbinden</button></div>;
+    return visible&&connected&&<img className="video camera-panel" src="/api/camera"
+      alt={`Live-Kamerabild von ${robotName}`} onError={()=>setCameraFailed(true)}/>;
+  }
+
+  function recordingViews(lidarView:ReactNode){
+    return <div className="map-texture-views">
+      <section className="map-capture-drive" aria-label="Live-Kamera">
+        <h3>Live-Kamera</h3>
+        <div className="map-texture-frame">{liveCamera()}</div>
+      </section>
+      <section className="map-capture-drive" aria-label="Live-Texturkarte">
+        <h3>3D-LiDAR · Live-Texturen</h3>
+        <div className="map-texture-frame"><Suspense fallback={<p>3D wird geladen …</p>}>{lidarView}</Suspense></div>
+      </section>
+    </div>;
+  }
 
   async function run(action:()=>Promise<void>) {
     if(lock.current) return;
@@ -131,7 +162,9 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
     async function poll() {
       try {
         const result=await api<Grid>('map/live');
-        if(current) setGrid(result);
+        if(current) setGrid(previous=>previous&&result&&previous.width===result.width&&previous.height===result.height&&
+          previous.resolution===result.resolution&&previous.origin.x===result.origin.x&&previous.origin.y===result.origin.y&&
+          previous.cells.every((cell,i)=>cell===result.cells[i])?previous:result);
       } catch {
         if(current) setGrid(null);
       }
@@ -298,11 +331,9 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
                 <div className="map-empty" role="status">{connected?'Warte auf die erste SLAM-Karte …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
             </section>
-            <section className="map-capture-drive" aria-label="Kamera und Fahrsteuerung">
-              <h3>Live-Kamera</h3>
-              {state.simulated?<p>In der Simulation gibt es kein Kamerabild.</p>:
-                cameraFailed?<div className="sensor-placeholder"><p>Kamera nicht verfügbar.</p><button onClick={()=>setCameraFailed(false)}>Kamera erneut verbinden</button></div>:
-                  visible&&connected&&<img className="video camera-panel" src="/api/camera" alt={`Live-Kamerabild von ${robotName}`} onError={()=>setCameraFailed(true)}/>}
+             <section className="map-capture-drive" aria-label="Fahrsteuerung">
+               <h3>{recordingTextures?'Fahrsteuerung':'Live-Kamera'}</h3>
+               {!recordingTextures&&liveCamera()}
               <DriveKeypad mapping simulated={state.simulated} speed={speed} changeSpeed={changeSpeed}
                 enabled={visible&&connected&&!busy&&mappingReady&&(state.simulated||Boolean(grid&&state.setupPose))}
                 status={!connected?'Verbindung unterbrochen':
@@ -310,8 +341,19 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                     mappingReady?'Warte auf die SLAM-Position …':'Fahrsteuerung oder SLAM nicht verfügbar'}
                 start={startDriving} stop={stopDriving}/>
             </section>
-          </div>
-            <div className="map-actions"><button disabled={busy||!connected} onClick={()=>completeCapture(false)}>Aufnahme verwerfen</button>
+           </div>
+             {textureMap&&!state.simulated&&<>
+               <TextureRecording key={textureMap.id} api={api} target={textureMap.id} revision={null} floor={captureFloor}
+                 enabled={visible&&connected&&!busy} canCapture={Boolean(grid)} onGrid={setTextureGrid}
+                 onRecordingChange={setRecordingTextures}/>
+               {recordingTextures?recordingViews(<Map3D map={textureMap} pose={state.setupPose} cameraView
+                 liveGrid={grid} textureGrid={textureGrid} textureBase={state.setupBase??undefined}/>):<details open>
+                 <summary>3D-Vorschau mit Kameratexturen</summary>
+                 <Suspense fallback={<p>3D wird geladen …</p>}><Map3D map={textureMap} pose={state.setupPose}
+                   followRobot liveGrid={grid} textureGrid={textureGrid} textureBase={state.setupBase??undefined}/></Suspense>
+               </details>}
+             </>}
+             <div className="map-actions"><button disabled={busy||!connected} onClick={()=>completeCapture(false)}>Aufnahme verwerfen</button>
               <button className="map-primary" disabled={busy||!grid||!connected} onClick={()=>completeCapture(true)}>Aufnahme übernehmen</button></div>
           </>:<>
              <form onSubmit={event=>{event.preventDefault();void run(async()=>{
@@ -459,10 +501,22 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                   {drawing.kind==='dock'?'3. Ladestation übernehmen':`${kinds[drawing.kind]} übernehmen`}</button>}
             </div>
           </div>}
-          {!drawing&&!testing&&(!editor||editor.creating&&step===1)&&<details key={map.id} open>
-            <summary>3D-Vorschau der gespeicherten Karte</summary>
-             <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map} pose={visibleRobot} lastKnownPose={lastKnownPose}/></Suspense>
-          </details>}
+           {!drawing&&!testing&&<>
+             {!state.simulated&&<TextureRecording key={map.id} api={api} target={map.id} revision={map.id} floor={null}
+               enabled={visible&&connected&&!busy} canCapture={map.id===state.revision} onRecordingChange={setRecordingTextures}>
+               {recordingViews(<Map3D map={display??map} cameraView pose={connected?state.texturePose??visibleRobot:null}/>)}
+               <div className="map-capture-drive map-texture-controls">
+                 <h3>Fahrsteuerung</h3>
+                 <DriveKeypad mapping enabled={visible&&canDrive} status="Warte auf die Fahrsteuerung …"
+                   speed={speed} changeSpeed={changeSpeed} start={driveRemote} stop={stopDriving}/>
+               </div>
+             </TextureRecording>}
+             {!recordingTextures&&<details key={map.id} open>
+               <summary>3D-Vorschau der Karte</summary>
+               <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map}
+                 pose={visibleRobot} lastKnownPose={lastKnownPose}/></Suspense>
+             </details>}
+           </>}
           {overlay&&<LiveKey/>}
           {dockTip?<DockApproachEditor map={{...map,grid:editor?.grid??map.grid,annotations:entries}}
             theme={theme} tip={{...dockTip,heading:drawing?.dockAngle??0}} onAim={busy?undefined:aimDock}/>:

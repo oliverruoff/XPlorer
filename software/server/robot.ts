@@ -3,7 +3,7 @@ import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {defaultCompanion,defaultDocking,schemas,type Annotation,type DockingSettings,type Grid,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {defaultCompanion,defaultDocking,schemas,type Annotation,type DockingSettings,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {dockStart} from '../docking.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
@@ -553,7 +553,7 @@ export class Robot extends EventEmitter {
     this.emit('change');
   }
 
-  saveSetup() {
+  saveSetup(textures: (MapTexture&{jpeg:Buffer})[]=[]){
     if(this.mode!=='setup'||!this.setupFloor) throw new Error('No mapping session');
     this.scanSimulation();
     const grid=this.setupMeasurement();
@@ -565,9 +565,9 @@ export class Robot extends EventEmitter {
       if(!alignment) throw new Error('Warte, bis die SLAM-Startposition verfügbar ist.');
       const merged=extendGrid(extension.base.grid,grid,alignment);
       if(!merged.added) throw new Error('Die Aufnahme enthält noch keine Messungen in unbekannten Bereichen.');
-      draft=this.store.saveDraft(this.setupFloor,merged.grid,extension.base.annotations);
+      draft=this.store.saveDraft(this.setupFloor,merged.grid,extension.base.annotations,extension.base.id,textures);
     } else {
-      draft=this.store.saveDraft(this.setupFloor,grid);
+      draft=this.store.saveDraft(this.setupFloor,grid,[],undefined,textures);
     }
     this.setMode('remote');
     return draft;
@@ -779,7 +779,7 @@ export class Robot extends EventEmitter {
     if(active&&(this.work||this.lease||this.mode==='setup')) {
       throw new Error('Vor dem Bearbeiten der aktiven Karte die Fahrt oder Kartenaufnahme beenden');
     }
-    const updated=this.store.saveDraft(base.floor,grid,annotations);
+    const updated=this.store.saveDraft(base.floor,grid,annotations,base.id);
     if(active) {
       this.store.activate(base.floor,updated.id);
       this.matchers.delete(base.id);

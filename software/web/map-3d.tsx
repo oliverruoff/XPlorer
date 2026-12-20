@@ -2,14 +2,20 @@ import {useEffect,useRef,useState} from 'react';
 import * as T from 'three';
 import {loadXPlorer} from './xplorer-model.ts';
 import {ribbon,walls} from './map-mesh.ts';
+import {mapCamera,photoGeometry} from './map-photo.ts';
+import {textureImage,useMapTextures} from './map-textures.ts';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import type {Pose,Revision} from '../server/schema.ts';
+import {Line2} from 'three/addons/lines/Line2.js';
+import {LineGeometry} from 'three/addons/lines/LineGeometry.js';
+import {LineMaterial} from 'three/addons/lines/LineMaterial.js';
+import type {Grid,MapTexture,Pose,Revision} from '../server/schema.ts';
+import {inside} from '../server/planning.ts';
 import {dockApproachDistance} from '../docking.ts';
 
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;robotView?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[]};
+type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;robotView?:boolean;followRobot?:boolean;cameraView?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[];textureBase?:string;liveGrid?:Grid|null;textureGrid?:Grid|null};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function directionRing(){
@@ -24,13 +30,15 @@ function directionRing(){
   return new T.ShapeGeometry(outline,32);
 }
 
-function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean,robotView:boolean){
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean,robotView:boolean,followRobot:boolean,cameraView:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(49,1,.015,500);
+  const fov=cameraView?T.MathUtils.radToDeg(2*Math.atan(mapCamera.height/(2*mapCamera.focalPixels))):49;
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(fov,1,.015,500);
   scene.background=new T.Color(light?0xf4f5f7:compact?0x202021:0x101a2b);
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
   host.append(renderer.domElement);
   const controls=new OrbitControls(camera,renderer.domElement);
+  controls.enabled=!followRobot;
   controls.maxPolarAngle=Math.PI*.48;
   controls.minDistance=.36;
   const labels:{element:HTMLSpanElement;point:T.Vector3;kind?:'pin'|'poi'}[]=[];
@@ -65,11 +73,15 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   const sun=new T.DirectionalLight(0xfffaff,2);
   sun.position.set(3,8,4);
   scene.add(sun,new T.HemisphereLight(0xe4f7ff,0x6979ae,1.8));
-  const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
-  const bounds=new T.Box3();
+  const bounds=new T.Box3(),raster=new T.Group();
+  scene.add(raster);
+  let grid=map.grid;
   // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
-  scene.add(walls(map.grid,light));
-  {
+  function drawGrid({width,height,resolution:r,cells,origin}:Grid){
+    raster.traverse(release);raster.clear();
+    bounds.makeEmpty();
+    raster.add(walls(grid,light));
+    const floor=new T.PlaneGeometry().rotateX(-Math.PI/2);
     const runs:T.Matrix4[]=[];
     for(let j=0;j<height;j++) for(let i=0;i<width;){
       const start=i,value=cells[j*width+i++];
@@ -83,14 +95,32 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const material=new T.MeshStandardMaterial({color:light?0xbcc5d1:compact?0x343435:0x233349,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     const mesh=new T.InstancedMesh(floor,material,runs.length);
-    runs.forEach((m,i)=>mesh.setMatrixAt(i,m));scene.add(mesh);
+    runs.forEach((m,i)=>mesh.setMatrixAt(i,m));raster.add(mesh);
   }
+  drawGrid(grid);
   // Frame the annotated home rather than distant stray LiDAR returns in a replay.
   const rooms=map.annotations.filter(a=>a.kind==='room');
+  for(const [index,room] of rooms.entries()){
+    const hue=(210+index*137.508)%360;
+    const color=`hsl(${hue}, 65%, ${light?43:68}%)`;
+    const ring=[...room.vertices,room.vertices[0]].flatMap(p=>[p.x,.013,-p.y]);
+    for(const [ink,linewidth,opacity,order] of [['#172231',4,.5,4],[color,2,.86,5]] as const){
+      const line=new Line2(new LineGeometry().setPositions(ring),
+        new LineMaterial({color:ink,linewidth,opacity,transparent:true,depthWrite:false,alphaToCoverage:true}));
+      line.renderOrder=order;scene.add(line);
+    }
+    if(cameraView)continue;
+    const center=room.vertices.reduce((sum,p)=>({x:sum.x+p.x/room.vertices.length,y:sum.y+p.y/room.vertices.length}),{x:0,y:0});
+    const label=document.createElement('span');
+    label.className='easy-label map-room-label';label.textContent=room.name;
+    label.style.setProperty('--room-color',color);
+    host.append(label);
+    labels.push({element:label,point:world(inside(center,room.vertices)?center:room.arrival,.04)});
+  }
   if(compact){
     const pinned=map.annotations.filter(a=>a.kind==='poi'||a.kind==='pose');
     const other=map.annotations.filter(a=>a.kind!=='room'&&a.kind!=='poi'&&a.kind!=='pose');
-    for(const a of [...pinned,...rooms,...other]){
+    for(const a of [...pinned,...other]){
       const element=document.createElement('span');
       element.className='easy-label';
       element.textContent=a.kind==='dock'?`⚡ ${a.name}`:a.name;
@@ -101,13 +131,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       const hasPin=a.kind==='poi'||a.kind==='pose';
       const point=world(anchor,hasPin?.01:.08);
       labels.push({element,point,kind:hasPin?'poi':undefined});
-      if(a.kind==='room'){
-        const hue=(210+rooms.indexOf(a)*137.508)%360;
-        const shape=new T.Shape(a.vertices.map(p=>new T.Vector2(p.x,p.y)));
-        const area=new T.Mesh(new T.ShapeGeometry(shape),new T.MeshBasicMaterial({color:`hsl(${hue},${light?'65%,76%':'38%,32%'})`,side:T.DoubleSide,depthWrite:false}));
-        area.rotation.x=-Math.PI/2;area.position.y=.001;area.renderOrder=1;scene.add(area);
-        element.classList.add('easy-room-label');
-      }else if(hasPin){
+      if(hasPin){
         element.classList.add('easy-poi-label');
         const pin=document.createElement('span');
         pin.className='easy-poi-pin';
@@ -176,15 +200,21 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
      bot.add(model);render();host.dataset.robot='loaded';
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
   const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
-  let following=robotView,pose:Pose|null=null,position:Pose|null=null,previous='';
+  let following=robotView||followRobot,pose:Pose|null=null,position:Pose|null=null,previous='';
   let focusPending=compact&&!robotView,focused=false;
   function view(){
     focused=false;
     const anchor=following?(robotView?position:pose):null;
     if(anchor){
       const forward=new T.Vector3(Math.cos(anchor.heading),0,-Math.sin(anchor.heading));
-      controls.target.copy(world(anchor)).addScaledVector(forward,.38);
-      camera.position.copy(world(anchor,robotView?1.55:.64)).addScaledVector(forward,robotView?-2.25:-.93);
+      if(cameraView){
+        camera.position.copy(world(anchor,mapCamera.heightMeters)).addScaledVector(forward,mapCamera.forwardOffset);
+        controls.target.copy(camera.position).add(forward);
+        camera.lookAt(controls.target);render();return;
+      }else{
+        controls.target.copy(world(anchor)).addScaledVector(forward,followRobot?1.4:.38);
+        camera.position.copy(world(anchor,followRobot?1.65:robotView?1.55:1.35)).addScaledVector(forward,robotView?-2.25:-.93);
+      }
     }else{
       bounds.getCenter(controls.target);
       const size=bounds.getSize(new T.Vector3());
@@ -203,14 +233,65 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;
     renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
     if(!focused&&(initial||compact)){
-      if(!robotView)following=!overview&&!!pose;
+      if(!robotView&&!followRobot)following=!overview&&!!pose;
       view();
     }else render();
     initial=false;
   });resize.observe(host);
   const markers=new T.Group();scene.add(markers);
   let lastLayer='';
-  return {view(follow:boolean){focusPending=false;following=follow;view();focused=true;},ground(x:number,y:number){
+  return {showGrid(next:Grid){
+    if(next===grid)return;
+    grid=next;drawGrid(grid);render();
+  },showTextures(photos:{revision:string;frame:MapTexture}[],projectionGrid:Grid){
+    const covered=new Set<number>(), group=new T.Group();
+    const textures:T.Texture[]=[];
+    const loader=new T.ImageLoader();
+    let active=true,next=0,inFlight=0,paint=0;
+    function schedule(){
+      if(active&&!disposed&&!paint)paint=requestAnimationFrame(batch);
+    }
+    function load(revision:string,frame:MapTexture){
+      const geometry=photoGeometry(projectionGrid,frame.pose,covered);
+      if(!geometry.index?.count){geometry.dispose();return;}
+      const texture=new T.Texture();
+      texture.colorSpace=T.SRGBColorSpace;
+      textures.push(texture);
+      const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({map:texture,side:T.DoubleSide}));
+      mesh.visible=false;group.add(mesh);
+      inFlight++;
+      const finish=()=>{inFlight--;schedule();};
+      loader.load(textureImage(revision,frame.id),image=>{
+        if(!active||disposed)return;
+        if(cameraView){
+          texture.image=image;
+        }else{
+          const thumbnail=document.createElement('canvas');
+          thumbnail.width=256;thumbnail.height=192;
+          thumbnail.getContext('2d')!.drawImage(image,0,0,thumbnail.width,thumbnail.height);
+          texture.image=thumbnail;texture.generateMipmaps=false;texture.minFilter=T.LinearFilter;
+        }
+        texture.needsUpdate=true;mesh.visible=true;finish();
+      },undefined,finish);
+    }
+    function batch(){
+      paint=0;
+      const deadline=performance.now()+5;
+      while(next<photos.length&&inFlight<6&&performance.now()<deadline){
+        const {revision,frame}=photos[next++];
+        load(revision,frame);
+      }
+      render();
+      if(next<photos.length&&inFlight<6)schedule();
+    }
+    scene.add(group);
+    schedule();
+    return ()=>{
+      active=false;cancelAnimationFrame(paint);group.removeFromParent();group.traverse(release);
+      for(const texture of textures)texture.dispose();
+      if(!disposed)render();
+    };
+  },view(follow:boolean){focusPending=false;following=follow;view();focused=true;},ground(x:number,y:number){
     const ray=new T.Raycaster();
     ray.setFromCamera(new T.Vector2(x,y),camera);
     const hit=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());
@@ -231,7 +312,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     position=p??lastKnownPose;
     const lastKnown=!p&&!!position;
     const key=JSON.stringify([position,lastKnown,route,trail]);if(key===previous)return;previous=key;
-    pose=p;bot.visible=!!position;
+    pose=p;bot.visible=!!position&&!cameraView;
     if(position){bot.position.copy(world(position));bot.rotation.y=position.heading;}
     if(stale!==lastKnown){
       stale=lastKnown;
@@ -256,19 +337,27 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
       controls.update();
     }
     if(following){
+      if(followRobot&&!pose){render();return;}
       if(!robotView&&!pose)following=false;
       view();
     }else render();
   },dispose(){
     disposed=true;resize.disconnect();controls.dispose();scene.traverse(release);
     labels.forEach(({element})=>element.remove());
-    delete host.dataset.robot;renderer.dispose();renderer.domElement.remove();
+    delete host.dataset.robot;renderer.dispose();renderer.forceContextLoss();renderer.domElement.remove();
   }};
 }
 
-export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,robotView=false,onDestination}:Props){
+export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,robotView=false,cameraView=false,followRobot=cameraView,onDestination,textureBase,liveGrid,textureGrid}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
+  const textures=useMapTextures(map.id), baseTextures=useMapTextures(textureBase);
+  const regionX=cameraView&&pose?Math.round(pose.x/2)*2:null;
+  const regionY=cameraView&&pose?Math.round(pose.y/2)*2:null;
+  const [textureRegion,setTextureRegion]=useState<{x:number;y:number}|null>(null);
+  useEffect(()=>{
+    if(regionX!==null&&regionY!==null)setTextureRegion({x:regionX,y:regionY});
+  },[regionX,regionY]);
   const destination=useRef(onDestination);
   useEffect(()=>{destination.current=onDestination;},[onDestination]);
   const picking=!!onDestination;
@@ -300,17 +389,31 @@ export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,o
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
-    const current=create(host.current!,map,renderer,overview,light,compact,robotView);scene.current=current;
+    const current=create(host.current!,map,renderer,overview,light,compact,robotView,followRobot,cameraView);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
-  },[map,overview,light,compact,robotView]);
-  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light,compact,robotView]);
-  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact,robotView]);
-  return <div style={{position:'relative',flex:1,minHeight:240,borderRadius:16,background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
+  },[map,overview,light,compact,robotView,followRobot,cameraView]);
+  useEffect(()=>scene.current?.showGrid(liveGrid??map.grid),[map,liveGrid,overview,light,compact,robotView,followRobot,cameraView]);
+  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light,compact,robotView,followRobot,cameraView]);
+  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact,robotView,followRobot,cameraView]);
+  useEffect(()=>{
+    const taken=new Set(textures.map(frame=>frame.slot));
+    const photos=textures.map(frame=>({revision:map.id,frame}));
+    if(textureBase)photos.push(...baseTextures.filter(frame=>!taken.has(frame.slot)).map(frame=>({revision:textureBase,frame})));
+    photos.sort((a,b)=>b.frame.receivedAt-a.frame.receivedAt);
+    const visiblePhotos=cameraView?photos.filter(({frame})=>textureRegion&&
+      Math.hypot(frame.pose.x-textureRegion.x,frame.pose.y-textureRegion.y)<=11):photos;
+    return scene.current?.showTextures(visiblePhotos,textureGrid??map.grid);
+  },[map,textures,baseTextures,textureBase,textureGrid,overview,light,compact,robotView,followRobot,cameraView,textureRegion]);
+  return <div style={{position:'relative',flex:1,minHeight:cameraView?0:240,aspectRatio:cameraView?'4 / 3':undefined,borderRadius:cameraView?8:16,
+    background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
-      {failed?'WebGL nicht verfügbar – bitte 2D wählen.':<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>
+      {failed?'WebGL nicht verfügbar – bitte 2D wählen.':followRobot?
+        <small style={{color:'white',background:'#101a2bdd',padding:'2px 5px',borderRadius:4}}>
+          {cameraView?(pose?'Kameraperspektive':'Warte auf Roboterposition …'):'Fahrtrichtung'}
+        </small>:<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>
       <button disabled={!pose} onClick={()=>scene.current?.view(true)}>Folgen</button></>}
     </div>
-    <small style={{position:'absolute',bottom:5,left:8,color:'white',background:'#101a2bdd'}}>Höhen schematisch · <span style={{color:'#00eeff'}}>Plan</span> · <span style={{color:'#ffb444'}}>Gefahren</span></small>
+    {!cameraView&&<small style={{position:'absolute',bottom:5,left:8,color:'white',background:'#101a2bdd'}}>Höhen schematisch · <span style={{color:'#00eeff'}}>Plan</span> · <span style={{color:'#ffb444'}}>Gefahren</span></small>}
   </div>;
 }

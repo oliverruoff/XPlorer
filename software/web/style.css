@@ -419,6 +419,16 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .map-capture-drive .camera-panel { width:100%; height:auto; aspect-ratio:4 / 3; border-radius:8px; }
 .map-capture-drive .camera-keypad { width:min(100%,320px); height:145px; justify-self:center; box-sizing:border-box; }
 .map-capture-drive .drive-speed-selector { grid-template-rows:repeat(2,minmax(0,1fr)); }
+.map-texture-views {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));
+  align-items:start; gap:16px; margin-block:12px;
+}
+.map-texture-views > section { min-width:0; }
+.map-texture-frame { display:grid; aspect-ratio:4 / 3; min-width:0; overflow:hidden; border-radius:8px; background:#101a2b; }
+.map-texture-frame .camera-panel { display:block; object-fit:contain; }
+#map .map-texture-frame canvas { margin:0; border:0; border-radius:0; max-height:none; cursor:default; }
+.map-texture-controls { max-width:380px; }
+.map-texture-controls .camera-keypad { height:180px; }
 .map-drawing { border-inline-start:4px solid; }
 .map-drawing label { max-width:330px; margin-bottom:8px; }
 .easy-save-dialog .dock-checkbox,.map-drawing .dock-checkbox { display:flex; align-items:center; gap:9px; width:fit-content; cursor:pointer; }

@@ -73,6 +73,7 @@
 .easy-map.mini :is(.easy-label,.easy-poi-pin){display:none}
 .easy-label{position:absolute;left:0;top:0;pointer-events:none;white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis;font:bold 11px/1.5 Arial;padding:1px 5px;background:#ffffffed;border-radius:6px;box-shadow:0 1px 4px #182f5533}
 .easy-room-label,.easy-poi-label{background:none;box-shadow:none;padding:0 2px;color:#24374c;font-weight:500;letter-spacing:.15px;text-shadow:0 0 3px #ffffffbf}
+.map-room-label{border-left:3px solid var(--room-color);padding:1px 6px;font-weight:600}
 .easy-poi-label{font-size:10px;color:#173b67}
 .easy-poi-pin{position:absolute;top:0;left:0;width:16px;height:19px;pointer-events:none;filter:drop-shadow(0 1px 1px #173b6755)}
 .easy-poi-pin:before{content:'';position:absolute;inset:0 0 auto;height:16px;box-sizing:border-box;border:1.5px solid white;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:radial-gradient(circle,#fff 2px,#1769cf 2.5px)}

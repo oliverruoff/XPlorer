@@ -546,7 +546,7 @@ function App() {
         </section>
       </div></div>}
       <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
-         driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release}
+         driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release} canDrive={canDrive} driveRemote={hold}
          speed={mappingSpeed} changeSpeed={speed=>{currentMappingSpeed.current=speed;setMappingSpeed(speed);}}/>}</div>
       {view==='Sensors'&&state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>
