@@ -226,8 +226,12 @@ function App() {
   useEffect(()=>{
     if(speakerDraft===null) return;
     let active=true;
-    const timer=setTimeout(()=>void api<{percent:number}>('speaker-volume',{percent:speakerDraft}).then(result=>{
-      if(active) {setSpeakerVolume(result.percent);setSpeakerDraft(null);}
+    const timer=setTimeout(()=>void api<{percent:number;previewFailed?:boolean}>('speaker-volume',{percent:speakerDraft}).then(result=>{
+      if(active) {
+        setSpeakerVolume(result.percent);
+        setSpeakerDraft(null);
+        if(result.previewFailed) setNotice('Volume saved, but the preview sound could not play.',true);
+      }
     },error=>{
       if(active) {setSpeakerDraft(null);setNotice(error.message,true);}
     }),250);

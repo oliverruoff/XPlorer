@@ -52,6 +52,11 @@ export class Media {
     await run('amixer',['-q','-c',card,'sset','PCM',percent+'%'],AbortSignal.timeout(3000),3000);
   }
 
+  async previewVolume() {
+    if(this.simulated) return;
+    await this.withAudio('playing',undefined,abort=>this.speaker(robotSound('wake-acknowledged'),abort));
+  }
+
   expire() {
     for(const [id,entry] of this.entries) if(Date.now()-entry.item.createdAt>=maxAge) this.entries.delete(id);
   }

@@ -1,0 +1,3 @@
+# Give the robot's USB audio cards stable ALSA IDs regardless of plug order.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card[0-9]*", ATTRS{idVendor}=="4c4a", ATTRS{idProduct}=="4155", ATTR{id}="XPlorerSpeaker"
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="card[0-9]*", ATTRS{idVendor}=="3769", ATTRS{idProduct}=="b021", ATTR{id}="XPlorerMic"

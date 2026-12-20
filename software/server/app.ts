@@ -649,10 +649,15 @@ export async function createApp(options:Options) {
     const update=volumeUpdate.then(async()=>{
       await media.setVolume(percent);
       robot.store.set('speakerVolume',percent);
+      try { await media.previewVolume(); }
+      catch(error) {
+        app.log.warn({err:error},'Speaker volume preview could not play');
+        return {percent,previewFailed:true};
+      }
+      return {percent};
     });
-    volumeUpdate=update.catch(()=>{});
-    await update;
-    return {percent};
+    volumeUpdate=update.then(()=>{},()=>{});
+    return update;
   });
   if(options.piTerminal) {
     const {registerPiTerminal}=await import('./terminal.ts');

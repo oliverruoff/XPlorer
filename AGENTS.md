@@ -19,12 +19,12 @@ Nach Änderungen am Dashboard oder an dessen Backend die neue Version auf dem Ra
 
 ## USB-Lautsprecher
 
-Der Lautsprecher hängt am USB-Hub. Bei der zuletzt geprüften USB-Belegung erkennt ALSA ihn als `USB Composite Device` (Jieli Technology) mit Karten-ID `Device_1` und Playback-Gerät `0`. Bei geänderter USB-Belegung mit `aplay -l` prüfen.
+Der Lautsprecher hängt am USB-Hub. ALSA erkennt ihn als `USB Composite Device` (Jieli Technology) mit Playback-Gerät `0`. Die installierte Regel `deploy/99-xplorer-audio.rules` vergibt die feste Karten-ID `XPlorerSpeaker` und benennt das USB-Mikrofon `XPlorerMic`. Bei geänderter USB-Belegung mit `aplay -l` und `arecord -l` prüfen.
 
 ```sh
 aplay -l
-aplay -D plughw:CARD=Device_1,DEV=0 test.wav
-amixer -c Device_1 sget PCM
+aplay -D plughw:CARD=XPlorerSpeaker,DEV=0 test.wav
+amixer -c XPlorerSpeaker sget PCM
 ```
 
 Die Wiedergabe über dieses Gerät wurde vor Ort bestätigt. Der Regler `PCM` stand im Normalbetrieb auf 30 % (ALSA-Rohwert 44 auf beiden Kanälen). Für einen kurzen Lautstärketest wurde er auf 100 % gesetzt und danach auf den vorherigen Wert zurückgestellt.

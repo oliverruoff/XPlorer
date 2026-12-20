@@ -34,6 +34,8 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_OPEN_DASHBOARD=1` | Anyone who can reach the dashboard can drive, manage settings, read voice logs and use the enabled Pi terminal without a token. |
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
+
+For the robot's Jieli speaker and Generic USB Audio microphone, install `deploy/99-xplorer-audio.rules` in `/etc/udev/rules.d/`. Run `sudo udevadm control --reload-rules`, `sudo udevadm trigger --action=add --subsystem-match=sound --sysname-match='card[0-9]*'` and `sudo udevadm settle`. Confirm the IDs with `aplay -l` and `arecord -l`, then set `XPLORER_SPEAKER=plughw:CARD=XPlorerSpeaker,DEV=0`, `XPLORER_MIXER_CARD=XPlorerSpeaker` and `XPLORER_MIC=plughw:CARD=XPlorerMic,DEV=0` in the dashboard environment and restart the service.
 | `XPLORER_IMU_REST` | Measured resting acceleration as x,y,z in m/s². The 3D arrow subtracts this reference. |
 | `XPLORER_VOICE=1` | Start local wake detection. Set `XPLORER_VOSK_MODEL` to the English model directory and optionally `XPLORER_VOSK_MODEL_DE` to the German model directory. Use small Vosk models that support custom wake-word grammars. |
 
