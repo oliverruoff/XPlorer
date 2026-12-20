@@ -59,6 +59,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [locating,setLocating]=useState(false);
   const [floorName,setFloorName]=useState('');
   const [grid,setGrid]=useState<Grid|null>(null);
+  const [captureBase,setCaptureBase]=useState<Revision|null>(null);
+  const [captureBaseError,setCaptureBaseError]=useState(false);
   const [cameraFailed,setCameraFailed]=useState(false);
   const [textureGrid,setTextureGrid]=useState<Grid|null>(null);
   const [previewGrid,setPreviewGrid]=useState<Grid|null>(null);
@@ -84,6 +86,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const captureFloor=state.setupFloor;
   const captureOpen=setup||Boolean(captureFloor);
   const extending=captureFloor?Boolean(state.setupBase):extend;
+  const selectedBase=selected?.id===state.setupBase?selected:null;
+  const comparison=selectedBase??(captureBase?.id===state.setupBase?captureBase:null);
   const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
@@ -98,6 +102,15 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const entries=editor?.entries??map?.annotations??[];
 
   useEffect(()=>{setTextureGrid(null);setPreviewGrid(null);},[state.textureSession]);
+  useEffect(()=>{
+    setCaptureBaseError(false);
+    if(!state.setupBase||selectedBase||!visible||!connected)return;
+    let current=true;
+    void api<Revision>('revision/'+state.setupBase)
+      .then(base=>{if(current)setCaptureBase(base);})
+      .catch(()=>{if(current)setCaptureBaseError(true);});
+    return ()=>{current=false;};
+  },[state.setupBase,selectedBase,visible,connected]);
   useEffect(()=>{if(captureFloor&&grid)setPreviewGrid(current=>current??grid);},[captureFloor,grid]);
   const textureMap=useMemo<Revision|null>(()=>state.textureSession&&captureFloor&&previewGrid?
     {id:state.textureSession,floor:captureFloor,grid:previewGrid,annotations:[]}:null,[state.textureSession,captureFloor,previewGrid]);
@@ -318,7 +331,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
         {captureOpen?<div className="map-content">
            <h2>{extending?`${captureFloor??selected?.floor} · LiDAR-Messungen hinzufügen`:captureFloor??'Neue Karte erstellen'}</h2>
            {extending?<p className="map-instructions">{captureFloor?
-             'Fahre langsam in die noch unbekannten Bereiche. Vorhandene Rasterzellen und Markierungen bleiben erhalten.':
+             'Fahre langsam durch die geänderten oder noch unbekannten Bereiche. Links siehst du neue Wände grün und entfernte Wände rot. Die Markierungen bleiben erhalten.':
              'Stelle den Roboter in einen bereits erfassten Bereich. Er bestimmt seine Position und Blickrichtung per LiDAR. Lass ihn stehen, bis die Live-Karte erscheint.'}</p>:<ul className="map-instructions">
             <li>Stelle {robotName} auf eine ebene Fläche, öffne die Türen der Etage und starte die Aufnahme.</li>
             <li>Fahre langsam mit WASD, den Pfeiltasten oder den eingeblendeten Tasten durch alle erreichbaren Räume und Flure. Beim Loslassen hält der Roboter an.</li>
@@ -327,8 +340,11 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
            </ul>}
           {captureFloor?<><div className="map-capture-live">
             <section aria-label="Live-Karte">
-              <h3>Live-Karte</h3>
-              {grid?<div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
+               <h3>{extending?'Live-Karte · 3D-Wandänderungen':'Live-Karte'}</h3>
+               {grid?extending?(comparison?<Suspense fallback={<p>3D wird geladen …</p>}>
+                 <Map3D map={comparison} pose={state.setupPose} liveGrid={grid} compareWalls light={theme==='light'}/>
+               </Suspense>:<div className="map-empty" role="status">{captureBaseError?'Die Ausgangskarte konnte nicht geladen werden.':'Ausgangskarte wird geladen …'}</div>):
+                 <div className="map-board"><MapCanvas grid={grid} theme={theme} robot={state.setupPose}/></div>:
                 <div className="map-empty" role="status">{connected?'Warte auf die erste SLAM-Karte …':'Verbindung unterbrochen. Die Aufnahme kann nach dem Wiederverbinden fortgesetzt werden.'}</div>}
             </section>
              <section className="map-capture-drive" aria-label="Fahrsteuerung">

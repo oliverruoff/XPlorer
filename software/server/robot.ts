@@ -564,7 +564,7 @@ export class Robot extends EventEmitter {
       const alignment=this.setupAlignment();
       if(!alignment) throw new Error('Warte, bis die SLAM-Startposition verfügbar ist.');
       const merged=extendGrid(extension.base.grid,grid,alignment);
-      if(!merged.added) throw new Error('Die Aufnahme enthält noch keine Messungen in unbekannten Bereichen.');
+      if(!merged.changed) throw new Error('Die Aufnahme zeigt noch keine Änderungen an der Karte.');
       draft=this.store.saveDraft(this.setupFloor,merged.grid,extension.base.annotations,extension.base.id,textures);
     } else {
       draft=this.store.saveDraft(this.setupFloor,grid,[],undefined,textures);

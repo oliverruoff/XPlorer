@@ -110,6 +110,13 @@ try {
   await button('Karte speichern').click();
   await page.getByText(/Karte als neue Version gespeichert/).waitFor();
   assert.ok(robot.store.mapLibrary().find(entry=>entry.map.floor==='Erdgeschoss').map.annotations.some(entry=>entry.kind==='carpet'));
+  await button('LiDAR-Messungen hinzufügen').click();
+  await button('Automatisch lokalisieren und aufnehmen').click();
+  const liveMap=page.getByRole('region',{name:'Live-Karte',exact:true});
+  await liveMap.locator('canvas').waitFor();
+  await liveMap.getByText('Entfernte Wände',{exact:true}).waitFor();
+  await liveMap.getByText('Neue Wände',{exact:true}).waitFor();
+  await button('Aufnahme verwerfen').click();
   await button('Testnavigation').click();
   await mark(.17,.58);
   await mark(.83,.45);

@@ -16,7 +16,7 @@ import {dockApproachDistance} from '../docking.ts';
 type Point={x:number;y:number};
 import type {Overlay} from '../server/changes.ts';
 import {keys,layers} from './live-overlay.tsx';
-type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;robotView?:boolean;followRobot?:boolean;cameraView?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[];textureBase?:string;liveGrid?:Grid|null;textureGrid?:Grid|null};
+type Props={onDestination?:(point:Point)=>void;compact?:boolean;overlay?:Overlay|null;light?:boolean;overview?:boolean;robotView?:boolean;followRobot?:boolean;cameraView?:boolean;compareWalls?:boolean;map:Revision;pose:Pose|null;lastKnownPose?:Pose|null;route?:Point[];trail?:Point[];textureBase?:string;liveGrid?:Grid|null;textureGrid?:Grid|null};
 const world=(p:Point,h=0)=>new T.Vector3(p.x,h,-p.y);
 
 function directionRing(){
@@ -31,7 +31,7 @@ function directionRing(){
   return new T.ShapeGeometry(outline,32);
 }
 
-function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean,robotView:boolean,followRobot:boolean,cameraView:boolean){
+function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overview:boolean,light:boolean,compact:boolean,robotView:boolean,followRobot:boolean,cameraView:boolean,compareWalls:boolean){
   const {width,height,resolution:r,cells,origin}=map.grid;
   const fov=cameraView?T.MathUtils.radToDeg(2*Math.atan(mapCamera.height/(2*mapCamera.focalPixels))):49;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(fov,1,.015,500);
@@ -81,7 +81,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   let wallColor:Parameters<typeof walls>[2];
   function drawWalls(){
     if(wallMesh){raster.remove(wallMesh);release(wallMesh);}
-    wallMesh=walls(grid,light,wallColor);
+    wallMesh=walls(grid,light,wallColor,compareWalls?map.grid:undefined);
     raster.add(wallMesh);
   }
   // Coalesce horizontal runs. Unknown space stays dark; obstacle heights are illustrative.
@@ -373,10 +373,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
   }};
 }
 
-export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,robotView=false,cameraView=false,followRobot=cameraView,onDestination,textureBase,liveGrid,textureGrid}:Props){
+export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,overview=false,light=false,compact=false,robotView=false,cameraView=false,followRobot=cameraView,compareWalls=false,onDestination,textureBase,liveGrid,textureGrid}:Props){
   const host=useRef<HTMLDivElement>(null),scene=useRef<ReturnType<typeof create>|null>(null);
   const [failed,setFailed]=useState(false);
-  const textures=useMapTextures(map.id), baseTextures=useMapTextures(textureBase);
+  const textures=useMapTextures(compareWalls?undefined:map.id), baseTextures=useMapTextures(textureBase);
   const regionX=cameraView&&pose?Math.round(pose.x/2)*2:null;
   const regionY=cameraView&&pose?Math.round(pose.y/2)*2:null;
   const [textureRegion,setTextureRegion]=useState<{x:number;y:number}|null>(null);
@@ -414,13 +414,14 @@ export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,o
   useEffect(()=>{
     let renderer:T.WebGLRenderer;
     try{renderer=new T.WebGLRenderer({antialias:true});}catch{setFailed(true);return;}
-    const current=create(host.current!,map,renderer,overview,light,compact,robotView,followRobot,cameraView);scene.current=current;
+    const current=create(host.current!,map,renderer,overview,light,compact,robotView,followRobot,cameraView,compareWalls);scene.current=current;
     return ()=>{current.dispose();scene.current=null;};
-  },[map,overview,light,compact,robotView,followRobot,cameraView]);
-  useEffect(()=>scene.current?.showGrid(liveGrid??map.grid),[map,liveGrid,overview,light,compact,robotView,followRobot,cameraView]);
-  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light,compact,robotView,followRobot,cameraView]);
-  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact,robotView,followRobot,cameraView]);
+  },[map,overview,light,compact,robotView,followRobot,cameraView,compareWalls]);
+  useEffect(()=>scene.current?.showGrid(liveGrid??map.grid),[map,liveGrid,overview,light,compact,robotView,followRobot,cameraView,compareWalls]);
+  useEffect(()=>scene.current?.show(overlay),[map,overlay,overview,light,compact,robotView,followRobot,cameraView,compareWalls]);
+  useEffect(()=>scene.current?.update(pose,lastKnownPose,route,trail),[map,pose,lastKnownPose,route,trail,overview,light,compact,robotView,followRobot,cameraView,compareWalls]);
   useEffect(()=>{
+    if(compareWalls)return;
     const taken=new Set(textures.map(frame=>frame.slot));
     const photos=textures.map(frame=>({revision:map.id,frame}));
     if(textureBase)photos.push(...baseTextures.filter(frame=>!taken.has(frame.slot)).map(frame=>({revision:textureBase,frame})));
@@ -428,17 +429,19 @@ export default function Map3D({map,pose,lastKnownPose=null,route,trail,overlay,o
     const visiblePhotos=cameraView?photos.filter(({frame})=>textureRegion&&
       Math.hypot(frame.pose.x-textureRegion.x,frame.pose.y-textureRegion.y)<=11):photos;
     return scene.current?.showTextures(visiblePhotos,textureGrid??map.grid);
-  },[map,textures,baseTextures,textureBase,textureGrid,overview,light,compact,robotView,followRobot,cameraView,textureRegion]);
+  },[map,textures,baseTextures,textureBase,textureGrid,overview,light,compact,robotView,followRobot,cameraView,textureRegion,compareWalls]);
   return <div style={{position:'relative',flex:1,minHeight:cameraView?0:240,aspectRatio:cameraView?'4 / 3':undefined,borderRadius:cameraView?8:16,
     background:light?'#f4f5f7':compact?'#202021':'#101a2b',overflow:'hidden'}}>
     <div ref={host} style={{position:'absolute',inset:0}}/>
     <div style={{position:'absolute',top:6,left:6,display:'flex',gap:6}}>
-      {failed?'WebGL nicht verfügbar – bitte 2D wählen.':followRobot?
+       {failed?(compareWalls?'WebGL für die 3D-Karte nicht verfügbar.':'WebGL nicht verfügbar – bitte 2D wählen.'):followRobot?
         <small style={{color:'white',background:'#101a2bdd',padding:'2px 5px',borderRadius:4}}>
           {cameraView?(pose?'Kameraperspektive':'Warte auf Roboterposition …'):'Fahrtrichtung'}
         </small>:<><button onClick={()=>scene.current?.view(false)}>Übersicht</button>
       <button disabled={!pose} onClick={()=>scene.current?.view(true)}>Folgen</button></>}
     </div>
-    {!cameraView&&<small style={{position:'absolute',bottom:5,left:8,color:'white',background:'#101a2bdd'}}>Höhen schematisch · <span style={{color:'#00eeff'}}>Plan</span> · <span style={{color:'#ffb444'}}>Gefahren</span></small>}
+    {!cameraView&&<small style={{position:'absolute',bottom:5,left:8,color:'white',background:'#101a2bdd'}}>Höhen schematisch · {compareWalls?
+      <><span style={{color:'#ff777b'}}>Entfernte Wände</span> · <span style={{color:'#67f99b'}}>Neue Wände</span></>:
+      <><span style={{color:'#00eeff'}}>Plan</span> · <span style={{color:'#ffb444'}}>Gefahren</span></>}</small>}
   </div>;
 }

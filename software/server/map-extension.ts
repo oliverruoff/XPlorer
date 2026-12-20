@@ -28,23 +28,19 @@ export function extendGrid(base:Grid,capture:Grid,alignment:ReturnType<typeof ma
   const height=Math.max(base.height,Math.ceil(Math.max(...ys)-1e-6))-bottom;
   if(width*height>1_000_000) throw new Error('Die erweiterte Karte ist zu groß.');
   const cells=new Array<number>(width*height).fill(-1);
-  let added=false;
+  let changed=false;
   for(let row=0;row<height;row++) {
     for(let col=0;col<width;col++) {
       const x=col+left,y=row+bottom;
       const index=row*width+col;
-      if(x>=0&&x<base.width&&y>=0&&y<base.height) {
-        cells[index]=base.cells[y*base.width+x];
-        if(cells[index]!==-1) continue;
-      }
+      const previous=x>=0&&x<base.width&&y>=0&&y<base.height?base.cells[y*base.width+x]:-1;
       const point=alignment.toCapture(origin.x+(x+.5)*resolution,origin.y+(y+.5)*resolution);
       const cx=Math.floor((point.x-capture.origin.x)/capture.resolution);
       const cy=Math.floor((point.y-capture.origin.y)/capture.resolution);
-      if(cx>=0&&cx<capture.width&&cy>=0&&cy<capture.height) {
-        cells[index]=capture.cells[cy*capture.width+cx];
-        if(cells[index]!==-1) added=true;
-      }
+      const measured=cx>=0&&cx<capture.width&&cy>=0&&cy<capture.height?capture.cells[cy*capture.width+cx]:-1;
+      cells[index]=measured===-1?previous:measured;
+      if(cells[index]!==previous) changed=true;
     }
   }
-  return {grid:{width,height,resolution,origin:{x:origin.x+left*resolution,y:origin.y+bottom*resolution},cells},added};
+  return {grid:{width,height,resolution,origin:{x:origin.x+left*resolution,y:origin.y+bottom*resolution},cells},changed};
 }

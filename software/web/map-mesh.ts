@@ -5,27 +5,38 @@ type Point={x:number;y:number};
 export const wallHeight=1,wallFaceHeight=.985;
 // Only the outside boundary is drawn. Interior faces between occupied cells
 // would be visible through transparent surfaces, even with perfectly aligned cells.
-export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,fill?:(x:number,y:number,target:T.Color)=>T.Color){
+export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,fill?:(x:number,y:number,target:T.Color)=>T.Color,comparison?:Grid){
   const positions:number[]=[],colors:number[]=[],indices:number[]=[];
-  const base=new T.Color(light?0x8791a0:0x263e5c),edge=new T.Color(light?0xd4dae2:0x759ac3),cap=new T.Color(light?0xffffff:0xc8e3f9);
+  const normal=[new T.Color(light?0x8791a0:0x263e5c),new T.Color(light?0xd4dae2:0x759ac3),new T.Color(light?0xffffff:0xc8e3f9)] as const;
+  const added=[new T.Color(0x107448),new T.Color(0x22b964),new T.Color(0x67f99b)] as const;
+  const removed=[new T.Color(0x9d2935),new T.Color(0xe34b50),new T.Color(0xff777b)] as const;
+  // The merged grid keeps the original resolution and shifts by whole cells.
+  const offsetX=comparison?Math.round((origin.x-comparison.origin.x)/r):0;
+  const offsetY=comparison?Math.round((origin.y-comparison.origin.y)/r):0;
+  function wasWall(i:number,j:number){
+    const x=i+offsetX,y=j+offsetY;
+    return !!comparison&&x>=0&&y>=0&&x<comparison.width&&y<comparison.height&&comparison.cells[y*comparison.width+x]>0;
+  }
   function pair(x:number,z:number,y:number,top:number,lo:T.Color,hi:T.Color){
     positions.push(x,y,z,x,top,z);colors.push(...lo.toArray(),...hi.toArray());
   }
   function join(){const k=positions.length/3-4;indices.push(k,k+1,k+2,k+2,k+1,k+3);}
-  const occupied=(i:number,j:number)=>i>=0&&j>=0&&i<width&&j<height&&cells[j*width+i]>0;
-  function face(x:number,z:number,u:number,v:number){
+  const occupied=(i:number,j:number)=>i>=0&&j>=0&&i<width&&j<height&&
+    (cells[j*width+i]>0||cells[j*width+i]===0&&wasWall(i,j));
+  function face(x:number,z:number,u:number,v:number,[base,edge,cap]:typeof normal){
     pair(x,z,0,wallFaceHeight,base,edge);pair(u,v,0,wallFaceHeight,base,edge);join();
     pair(x,z,wallFaceHeight,wallHeight,cap,cap);pair(u,v,wallFaceHeight,wallHeight,cap,cap);join();
   }
   for(let j=0;j<height;j++)for(let i=0;i<width;i++){
     if(!occupied(i,j))continue;
+    const palette=cells[j*width+i]===0?removed:comparison&&!wasWall(i,j)?added:normal;
     const x=origin.x+i*r,z=-origin.y-j*r,u=x+r,v=z-r;
     positions.push(x,wallHeight,z,x,wallHeight,v,u,wallHeight,z,u,wallHeight,v);
-    for(let n=0;n<4;n++)colors.push(...cap.toArray());join();
-    if(!occupied(i-1,j))face(x,z,x,v);
-    if(!occupied(i+1,j))face(u,v,u,z);
-    if(!occupied(i,j-1))face(u,z,x,z);
-    if(!occupied(i,j+1))face(x,v,u,v);
+    for(let n=0;n<4;n++)colors.push(...palette[2].toArray());join();
+    if(!occupied(i-1,j))face(x,z,x,v,palette);
+    if(!occupied(i+1,j))face(u,v,u,z,palette);
+    if(!occupied(i,j-1))face(u,z,x,z,palette);
+    if(!occupied(i,j+1))face(x,v,u,v,palette);
   }
   if(fill){
     const color=new T.Color();
