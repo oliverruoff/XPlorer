@@ -81,6 +81,12 @@ export async function createApp(options:Options) {
   const controlledHub=!!(!controlledLidar&&!options.simulated&&options.rosSocket&&process.env.XPLORER_USB_HUB==='1');
   let lidarEnabled=robot.store.setting<boolean>('lidarEnabled',true);
   let lidarPowered:boolean|undefined,lidarError:string|undefined,lidarStartedAt=0,nextLidarRetry=0;
+  let powerLoadSettlesAt=0;
+  const settlePowerLoad=()=>{powerLoadSettlesAt=Date.now()+5000;};
+  const switchLidarRelay=(on:boolean)=>{
+    settlePowerLoad();
+    switchRelay(on);
+  };
   let lidarLastUse=performance.now(),lidarRequests=0,lidarParked=false;
   const lidarReady=()=>!controlledLidar||(lidarEnabled&&lidarPowered===true&&
     !!robot.liveScan&&robot.liveScan.observedAt>lidarStartedAt&&Date.now()-robot.liveScan.observedAt<1500);
@@ -130,7 +136,8 @@ export async function createApp(options:Options) {
       const {x,y,yaw,segment}=encoders.pose;
       textureAnchor={revision:robot.revision,segment,alignment:mapAlignment(robot.pose,{x,y,heading:yaw})};
     }
-    robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0));
+    robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0),
+      !!power&&power.observedAt<powerLoadSettlesAt);
   },()=>robot.navigating||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessions=new Set<string>();
@@ -459,13 +466,15 @@ export async function createApp(options:Options) {
       if(!powerOn){
         await stopListening();
         if(signal.aborted)return;
+        settlePowerLoad();
         authorizeHub(false);
-        switchRelay(false);
+        switchLidarRelay(false);
         return;
       }
-      switchRelay(true);
+      switchLidarRelay(true);
       await waitForHub(hubConnected,8000,signal);
       if(signal.aborted)return;
+      settlePowerLoad();
       authorizeHub(true);
       if(!rosRestarting())writeFileSync(rosRestartRequest,'',{flag:'wx'});
       const restartedAt=Date.now();
@@ -499,7 +508,7 @@ export async function createApp(options:Options) {
     const on=lidarEnabled&&energy.mode==='active'&&!lidarIdle();
     if(!controlledLidar||closing||lidarPowered===on||performance.now()<nextLidarRetry)return;
     try {
-      switchRelay(on);
+      switchLidarRelay(on);
       lidarPowered=on;
       lidarStartedAt=Date.now();
       lidarError=undefined;
@@ -512,6 +521,7 @@ export async function createApp(options:Options) {
     robot.updateScan(null,false);
   };
   const energy=new Standby(idleSettings.parse(robot.store.setting('standby',defaults)),mode=>{
+    settlePowerLoad();
     try {cpuMHz=limit(mode);}catch(err){cpuMHz=undefined;app.log.warn({err},'CPU limit unavailable');}
     if(mode==='active')wakeTime=Date.now();
     else lidarParked=true;
@@ -1471,6 +1481,9 @@ export async function createApp(options:Options) {
     },curve);
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
+  robot.on('dock-contact',()=>{
+    void media.sound('relieve').catch(error=>app.log.warn({err:error},'Dock contact reaction could not play'));
+  });
   const companion=setInterval(()=>{
     media.expire();
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}

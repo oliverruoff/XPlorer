@@ -1,6 +1,6 @@
 import {z} from 'zod';
 
-export const moods=['greeting','happy','playful','thinking','confused','annoyed','angry','sad','surprised','success','attention'] as const;
+export const moods=['greeting','happy','playful','thinking','confused','annoyed','angry','sad','surprised','success','attention','relieve'] as const;
 export type Mood=(typeof moods)[number];
 export const soundCues=[...moods,'wake-acknowledged'] as const;
 export type SoundCue=(typeof soundCues)[number];

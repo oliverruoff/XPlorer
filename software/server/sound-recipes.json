@@ -2,6 +2,17 @@
   "version": 1,
   "sounds": [
     {
+      "cue": "relieve",
+      "leadingMs": 0,
+      "phrase": [
+        {
+          "pitches": [365, 422, 478, 472, 442, 411, 382, 354],
+          "ms": 1250,
+          "level": 0.62
+        }
+      ]
+    },
+    {
       "cue": "greeting",
       "leadingMs": 0,
       "phrase": [

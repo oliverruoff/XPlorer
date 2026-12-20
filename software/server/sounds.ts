@@ -42,8 +42,8 @@ export function robotSound(cue:SoundCue) {
 
 export function robotPcm(cue:SoundCue,phrase=phrases[cue],leadingMs=cue==='wake-acknowledged'?90:0,syllabic=false) {
   const wake=cue==='wake-acknowledged';
-  const attack=syllabic?.016:wake||cue==='greeting'?.019:cue==='angry'?.026:.038;
-  const release=syllabic?.045:cue==='greeting'?.06:wake?.085:cue==='angry'?.055:.115;
+  const attack=syllabic?.016:cue==='relieve'?.14:wake||cue==='greeting'?.019:cue==='angry'?.026:.038;
+  const release=syllabic?.045:cue==='relieve'?.46:cue==='greeting'?.06:wake?.085:cue==='angry'?.055:.115;
   const body=wake?-.14:cue==='angry'?.12:cue==='annoyed'?.06:0;
   const samplesPerMs=audioRate/1000;
   const leadingSamples=Math.round(leadingMs*samplesPerMs);

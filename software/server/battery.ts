@@ -105,6 +105,66 @@ export function estimateVoltageRuntime(samples:PowerSample[],now=Date.now()) {
   return Math.round(Math.max(0,(trend.level-batteryVoltageRange.empty)/-trend.slope));
 }
 
+export const dockCurrentDrop=.25;
+const netChargeCurrent=-.05;
+const dockConfirmMs=1800;
+
+export class DockContact {
+  connected=false;
+  private last=0;
+  private baseline:number|null=null;
+  private settledSince=0;
+  private pendingSince:number|null=null;
+
+  confirm() {
+    if(this.connected) return false;
+    this.connected=true;
+    this.baseline=null;
+    this.pendingSince=null;
+    return true;
+  }
+
+  update(sample:PowerSample|null,moving:boolean) {
+    if(!sample||sample.voltage<=0||!Number.isFinite(sample.current)) {
+      this.baseline=null;
+      this.pendingSince=null;
+      return false;
+    }
+    const {observedAt:now,current}=sample;
+    if(now<=this.last) return false;
+    if(now-this.last>2000) {
+      this.baseline=null;
+      this.pendingSince=null;
+    }
+    this.last=now;
+    if(moving) {
+      if(!this.connected) this.baseline=null;
+      this.pendingSince=null;
+      return false;
+    }
+    const baseline=this.baseline;
+    const settled=baseline!==null&&now-this.settledSince>=dockConfirmMs;
+    // Positive shunt current flows out of the pack. A large drop can
+    // indicate contact even when the remaining pack current is positive.
+    const edge=this.connected
+      ? current>=0&&settled&&current-baseline>=(baseline<=netChargeCurrent?.15:dockCurrentDrop)
+      : current<=netChargeCurrent||settled&&baseline-current>=dockCurrentDrop;
+    if(edge) {
+      this.pendingSince??=now;
+      if(now-this.pendingSince<dockConfirmMs) return false;
+      if(!this.connected) return this.confirm();
+      this.connected=false;
+      this.baseline=null;
+    }
+    this.pendingSince=null;
+    if(this.baseline===null||Math.abs(current-this.baseline)>.10) {
+      this.baseline=current;
+      this.settledSince=now;
+    }
+    return false;
+  }
+}
+
 export class VoltageChargingEstimate {
   private samples:PowerSample[]=[];
   private settleUntil=0;

@@ -3,7 +3,7 @@ import {robotPcm,wav,type Call} from './sounds.ts';
 
 const register:Record<Mood,number>={
   greeting:2,happy:3,playful:4,thinking:-1,confused:1,annoyed:-2,
-  angry:-3,sad:-5,surprised:5,success:2,attention:0
+  angry:-3,sad:-5,surprised:5,success:2,attention:0,relieve:-2
 };
 
 export function speechPhrase(text:string,mood:Mood='attention',pitch=0) {
