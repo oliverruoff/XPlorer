@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCharging,defaultCompanion,defaultDocking,schemas,type Annotation,type ChargingSettings,type DockingSettings,type DockStation,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {dockStart} from '../docking.ts';
 import {checkDockLane,consensusPose,dockPose,learnCorner,measureDock,relativeToDock,type DockLeg} from './dock-reference.ts';
-import {planDockExit} from './dock-exit.ts';
+import {dockLaneMap,planDockExit} from './dock-exit.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
 import {changes} from './changes.ts';
@@ -873,9 +873,11 @@ export class Robot extends EventEmitter {
     const stations=map.annotations.filter(station=>station.kind==='dock'&&station.finalApproach&&
       Math.hypot(station.approach.x-origin.x,station.approach.y-origin.y)<=.075&&
       Math.abs(wrap(station.approach.heading-origin.heading))<=.20);
-    if(stations.length!==1)return null;
-    const recorded=this.store.revision(map.id);
-    return segmentFree(recorded,origin,origin)?null:planDockExit(recorded,origin);
+    if(!stations.length&&!this.state().telemetry.charging)return null;
+    if(stations.length!==1)throw Error('Ausfahrt gestoppt: Ladestation nicht eindeutig lokalisiert.');
+    const exit=planDockExit(dockLaneMap(map,origin,this.liveScan),origin);
+    if(!exit)throw Error('Ausfahrt gestoppt: 40 cm gerade rückwärts nicht frei.');
+    return exit;
   }
 
   private nearbySavedPosePath(map:Revision,origin:Pose,goal:Pose) {
@@ -923,7 +925,7 @@ export class Robot extends EventEmitter {
     }
     const exit=this.dockExit(map,this.pose)??[];
     const start=exit.at(-1)??this.pose;
-    const planningMap=exit.length?this.store.revision(revision):map;
+    const planningMap=exit.length?dockLaneMap(map,this.pose,this.liveScan):map;
     const path=this.navigationPath(planningMap,start,goal,null,saved.success);
     return {revision,points:[this.pose,...exit,...carpetPlan(planningMap,start,path)]};
   }
@@ -1183,7 +1185,7 @@ export class Robot extends EventEmitter {
       const exact=target.kind==='room'?target.arrival:target.kind==='pose'?target.pose:target.kind==='dock'?target.approach:null;
        let navigationMap=navigation?this.navigationMap(current):current;
        const exit=hardware?this.dockExit(navigationMap,origin):null;
-       if(exit)navigationMap=current;
+       if(exit)navigationMap=dockLaneMap(navigationMap,origin,this.liveScan);
        let start=exit?.at(-1)??origin;
        let departure=0;
        let path:Pose[];
@@ -1203,7 +1205,6 @@ export class Robot extends EventEmitter {
          signal.throwIfAborted();
          if(!this.pose||this.revision!==current.id)throw Error('Position nach der Ausfahrt nicht verfügbar.');
          start=this.pose;
-         this.navigationLive=null;
          navigationMap=this.navigationMap(current);
          path=plan();
          if(this.job)delete this.job.detail;

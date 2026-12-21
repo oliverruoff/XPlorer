@@ -50,19 +50,27 @@ export function dockExitClear(map:Revision,sweep:Pose[]) {
   });
 }
 
-export function planDockExit(map:Revision,start:Pose) {
-  for(const distance of [.06,.08,.04,.10,.12,.16]){
-    const retreat={distance},back=exitPose(start,retreat);
-    if(!dockExitClear(map,exitSweep(start,withStoppingRoom(retreat))))continue;
-    if(segmentFree(map,back,back,.04))return [back];
-    for(const turn of [.35,-.35,.55,-.55,.75,-.75,1,-1,1.3,-1.3]){
-      const pivot={turn},facing=exitPose(back,pivot);
-      if(!dockExitClear(map,exitSweep(back,withStoppingRoom(pivot))))continue;
-      for(const distance of [.16,.24,.32,.40]){
-        const leave={distance},end=exitPose(facing,leave);
-        if(segmentFree(map,end,end,.04)&&dockExitClear(map,exitSweep(facing,withStoppingRoom(leave))))return [back,facing,end];
-      }
-    }
+// Resolve only occupied edge pixels seen through by fresh LiDAR rays. Keep
+// unknown space, protected zones and the persistent map unchanged.
+export function dockLaneMap(map:Revision,start:Pose,scan:import('./hardware.ts').ScanSample|null,now=Date.now()) {
+  if(!scan||scan.yaw===null||now-scan.observedAt>300||now<scan.observedAt)return map;
+  const {origin,width,height,resolution:r}=map.grid,cells=map.grid.cells.slice();
+  const c=Math.cos(start.heading),s=Math.sin(start.heading);
+  const col=Math.floor((start.x-origin.x)/r),row=Math.floor((start.y-origin.y)/r),n=Math.ceil(.65/r);
+  for(let j=Math.max(0,row-n);j<=Math.min(height-1,row+n);j++)for(let i=Math.max(0,col-n);i<=Math.min(width-1,col+n);i++){
+    const id=j*width+i;
+    if(cells[id]!==100)continue;
+    const dx=origin.x+(i+.5)*r-start.x,dy=origin.y+(j+.5)*r-start.y;
+    const x=dx*c+dy*s,y=dy*c-dx*s;
+    if(x>0||x<-.56||Math.abs(y)>.17||Math.abs(y)<.13)continue;
+    const bin=Math.round((Math.atan2(y,x)-scan.yaw)*180/Math.PI)+180;
+    const limit=Math.hypot(x,y)+.005;
+    if([-1,0,1].every(k=>(scan.ranges[(bin+k+720)%360]??0)>limit))cells[id]=0;
   }
-  return null;
+  return {...map,grid:{...map.grid,cells}};
+}
+
+export function planDockExit(map:Revision,start:Pose) {
+  const retreat={distance:.40},back=exitPose(start,retreat);
+  return dockExitClear(map,exitSweep(start,withStoppingRoom(retreat)))&&segmentFree(map,back,back)?[back]:null;
 }

@@ -180,7 +180,7 @@ type NavigationIO={
   waitForResume?:()=>Promise<number>;
 };
 export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal=true,localizationGrid:Grid=map.grid) {
-  if(io.dockExit)return leaveDock({...map,grid:localizationGrid},start,path,signal,io);
+  if(io.dockExit)return leaveDock(map,start,path,signal,io);
   if(io.corner)return driveDockLeg(map,start,io.corner,signal,io);
   let pose=start,originalSegment:string|undefined;
   const goal=io.failure?.goal??path.at(-1);
@@ -243,20 +243,24 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 }
 
 async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO) {
-  let from=start,displacement=0;
+  const from=start;
   const clock=io.clock??performance;
   const wait=()=>io.clock?io.clock.advance(50):sleep(50,undefined,{signal});
   try{
-    for(const target of path){
-      const turn=wrapDockAngle(target.heading-from.heading);
-      const pivot=Math.abs(turn)>.02;
+    if(path.length!==1)throw Error('Ausfahrt erfordert genau eine gerade Strecke.');
+    const target=path[0];
+    {
       const c=Math.cos(from.heading),s=Math.sin(from.heading);
       const distanceBack=(from.x-target.x)*c+(from.y-target.y)*s;
-      let deadline=clock.now()+4500;
+      if(Math.abs(distanceBack-.40)>.0001||Math.abs(wrapDockAngle(target.heading-from.heading))>.0001||
+        Math.abs((target.x-from.x)*s-(target.y-from.y)*c)>.0001)throw Error('Ausfahrt muss 40 cm gerade rückwärts verlaufen.');
+      let deadline=clock.now()+11000;
+      let best=0,stalledAt=clock.now();
       io.drive(0,0);
       let stillAt:number|null=null;
       for(;;){
-        deadline+=(await io.waitForResume?.())??0;
+        const paused=(await io.waitForResume?.())??0;
+        deadline+=paused;stalledAt+=paused;
         signal.throwIfAborted();
         const {scan,wheels,pose}=await io.read();
         signal.throwIfAborted();
@@ -265,38 +269,34 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         const headingError=wrapDockAngle(target.heading-pose.heading);
         const travelled=(from.x-pose.x)*c+(from.y-pose.y)*s;
         const remaining=distanceBack-travelled;
-        if(!pivot&&(Math.abs((pose.x-from.x)*s-(pose.y-from.y)*c)>.018||Math.abs(headingError)>.065||travelled<-.02||remaining<-.025)||
-           pivot&&(Math.abs(wrapDockAngle(pose.heading-from.heading))>Math.abs(turn)+.12||
-           Math.hypot(pose.x+lidarBehindAxle*Math.cos(pose.heading)-from.x-lidarBehindAxle*c,
-             pose.y+lidarBehindAxle*Math.sin(pose.heading)-from.y-lidarBehindAxle*s)>.025))
+        if(travelled>best+.003){best=travelled;stalledAt=clock.now();}
+        if(clock.now()-stalledAt>750)throw Error('Ausfahrt gestoppt: Kein Fahrfortschritt.');
+        if(Math.abs((pose.x-from.x)*s-(pose.y-from.y)*c)>.008||Math.abs(headingError)>.045||travelled<-.01||remaining<-.015)
           throw Error('Ausfahrt gestoppt: Roboter ist von der geprüften Spur abgewichen.');
-        const done=pivot?Math.sign(turn)*headingError<=.035:remaining<=.006;
-        if(done){
+        if(remaining<=.006){
           io.drive(0,0);
           if(wheels.motorDuty?.every(duty=>duty===0)){
             stillAt??=wheels.observedAt;
             if(wheels.observedAt>stillAt){
-              if(!pivot)displacement+=Math.max(0,travelled);
-              break;
+              return travelled;
             }
           }
           await wait();
           continue;
         }
-        const sweep=exitSweep(pose,withStoppingRoom(pivot?{turn:headingError}:{distance:remaining}));
+        stillAt=null;
+        const sweep=exitSweep(pose,withStoppingRoom({distance:remaining}));
         if(!dockExitClear(map,sweep))throw Error('Ausfahrt gestoppt: Der Fahrbereich auf der Karte ist blockiert.');
         const cp=Math.cos(pose.heading),sp=Math.sin(pose.heading);
-        const obstacle=scanObstruction(scan,pivot?headingError:null,driveSpeeds.slow.maxDuty,-1,(x,y)=>
+        const obstacle=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1,(x,y)=>
           sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)));
         if(obstacle)throw Error(obstacle);
-        if(pivot)io.drive(...pivotWheelDuty(headingError,driveSpeeds.normal.pivotDuty));
-        else io.drive(-driveSpeeds.slow.maxDuty,-driveSpeeds.slow.maxDuty);
+        const speed=remaining<.055?55:85;
+        io.drive(-speed,-speed);
         io.pose(pose);
         await wait();
       }
-      from=target;
     }
-    return displacement;
   }finally{io.drive(0,0);}
 }
 

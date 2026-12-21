@@ -30,6 +30,7 @@ import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
 import {PickupReaction} from './pickup.ts';
 import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
+import {LineHold} from './line-hold.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
 import {VoiceLog,type VoiceTool} from './voice-log.ts';
 import {mapAlignment} from './map-extension.ts';
@@ -108,6 +109,7 @@ export async function createApp(options:Options) {
   let manualLease:{id:string;left:number;right:number;until:number}|null=null;
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
+  const lineHold=new LineHold();
   let activeDrive:{stopRequired:boolean;stoppedAt:number;refresh:NavigationRefresh;error?:unknown;corner:boolean;dockExit:boolean}|null=null;
   let teachingDock=false;
   let gestureRun:{motion:GestureMotion|MovementReplay;capture:MovementCapture;
@@ -280,7 +282,7 @@ export async function createApp(options:Options) {
               throw Error('Navigation gestoppt: ROS-Brücke, Encoder oder Sensordaten nicht bereit');
             }
             run.refresh.check(wheels,scan,Date.now(),driveReady&&!run.stopRequired);
-            if(corner&&commandedMotion&&(run.refresh.pending||!wheels?.velocityMode))
+            if((corner||dockExit)&&commandedMotion&&(run.refresh.pending||!wheels?.velocityMode))
               throw Error('Ladefahrt gestoppt: Sensor- oder Antriebsausfall.');
             const pose=robot.revision===map.id?robot.pose:null;
             if(!pose)throw Error('Navigation gestoppt: Positionskontinuität verloren.');
@@ -1561,7 +1563,11 @@ export async function createApp(options:Options) {
     }
     const run=robot.navigating?activeDrive:null;
     if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
-    if(run?.corner&&!wheels?.velocityMode)left=right=0;
+    const dockDrive=!!(run?.corner||run?.dockExit);
+    if(dockDrive&&!wheels?.velocityMode)left=right=0;
+    if(!gesture&&!legacyDrive&&(run?.dockExit||!robot.navigating&&manualLease))
+      [left,right]=lineHold.update(left,right,wheels,Date.now());
+    else lineHold.update(0,0,null,0);
     const curve=!!run&&!run.corner&&left>0&&right>0&&left!==right;
     if(legacyDrive) {
       // Older bridges use different commands for encoder-balanced straight driving.
@@ -1592,7 +1598,7 @@ export async function createApp(options:Options) {
       if(run&&!accepted)wasDriving=true;
       if(run&&run===activeDrive){
         if(!accepted){
-          if(run.corner)run.error=Error('Ladefahrt gestoppt: Motorbefehl nicht bestätigt.');
+          if(dockDrive)run.error=Error('Ladefahrt gestoppt: Motorbefehl nicht bestätigt.');
           if(!run.stopRequired)console.warn('Navigation: Motorbefehl nicht bestätigt; warte auf Quittung für Stopp');
           run.stopRequired=true;
           navigationDuty=[0,0];
@@ -1604,7 +1610,7 @@ export async function createApp(options:Options) {
         }
       }
       drivePending=false;
-    },curve,run?.corner);
+    },curve,dockDrive);
   },35);
   robot.on('greeting',text=>{broadcast('greeting',text);void media.sound('greeting').catch(()=>{});});
   robot.on('dock-contact',()=>{

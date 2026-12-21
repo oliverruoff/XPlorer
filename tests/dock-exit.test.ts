@@ -15,8 +15,7 @@ test('a dock beside a wall gets an exit without changing the map or crossing a k
   const map=fixture(),before=structuredClone(map);
   assert.equal(segmentFree(map,start,start),false);
   const path=planDockExit(map,start);
-  assert.ok(path?.length);
-  assert.ok(segmentFree(map,path.at(-1)!,path.at(-1)!,.04));
+  assert.deepEqual(path,[exitPose(start,{distance:.4})]);
   assert.deepEqual(map,before);
   map.annotations.push({kind:'keep-out',name:'Thin boundary',vertices:[
     {x:-.22,y:-.6},{x:-.218,y:-.6},{x:-.218,y:0},{x:-.22,y:0}
@@ -43,7 +42,7 @@ for(const blocked of [false,true]){
       await assert.rejects(drive,/Hindernis/);
       assert.equal(moves,0);
     }else{
-      assert.ok(await drive>.20);
+      assert.ok(Math.abs(await drive-.4)<.007);
       assert.ok(segmentFree(map,pose,pose));
     }
     assert.deepEqual(duty,[0,0]);
