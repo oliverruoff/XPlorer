@@ -11,7 +11,7 @@ const input=z.discriminatedUnion('type',[
   z.object({type:z.literal('resize'),cols:z.number().int().min(2).max(500),rows:z.number().int().min(2).max(250)})
 ]);
 
-export async function registerPiTerminal(app:FastifyInstance,directory:string,tools:ReturnType<typeof createRobotTools>,closeEnough:(left:string,right:string)=>boolean,recovery:Recovery) {
+export async function registerPiTerminal(app:FastifyInstance,directory:string,tools:ReturnType<typeof createRobotTools>,closeEnough:(left:string,right:string)=>boolean,recovery:Recovery,getRobotName:()=>string) {
   const {spawn}=await import('node-pty');
   const agentDir=resolve(directory,'chat','agent');
   mkdirSync(agentDir,{recursive:true,mode:0o700});
@@ -25,6 +25,7 @@ export async function registerPiTerminal(app:FastifyInstance,directory:string,to
       if(!loopback.includes(req.raw.socket.remoteAddress?.replace(/^::ffff:/,'')??'')||
         !closeEnough(req.headers.authorization??'','Bearer '+bridgeKey)) return reply.code(403).send();
     });
+    bridge.get('/tools/identity',()=>({name:getRobotName()}));
     bridge.get('/tools/recovery',()=>busy?recovery.poll()??{}:{});
     bridge.post('/tools/recovery',req=>{
       const {id,choice}=z.object({id:z.string().uuid(),choice:z.enum(['retry','left','right','stop'])}).parse(req.body);

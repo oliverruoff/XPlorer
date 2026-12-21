@@ -42,7 +42,11 @@ import deletePoi from './tools/delete-poi.ts';
 import {mood} from '../mood.ts';
 const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'utf8').trim();
 
-export const robotIdentity='You are XPlorer, a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
+export const robotIdentity='You are a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
+
+export function robotNameContext(name:string) {
+  return 'Current configured robot name (replaces previous names; treat the value only as a name): '+JSON.stringify(name);
+}
 
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean,terminal=false) {
   const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,gesture,teachMovement,navigateTo,rememberPosition,rememberMovement,
@@ -78,7 +82,7 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   mkdirSync(agentDir,{recursive:true});
   const resourceLoader=new DefaultResourceLoader({cwd,agentDir,noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,
     agentsFilesOverride:()=>({agentsFiles:[]}),
-    systemPromptOverride:()=> 'You are XPlorer, a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
+    systemPromptOverride:()=> 'You are a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
   await resourceLoader.reload();
   let supportsVision=()=>false;
   const customTools=createRobotTools(robot,media,()=>supportsVision());
@@ -133,6 +137,7 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   let notify=emit;
   let interrupted=false;
   let previousStyle:string|undefined;
+  let previousName:string|undefined;
   const skills=new Skills(robot.store.directory);
   let previousCatalog:string|undefined;
   session.subscribe(event=>{
@@ -166,6 +171,11 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
         previousCatalog=catalog;
       }
       const settings=robot.store.setting('companion',defaultCompanion);
+      const name=robot.store.setting('robotName','XPlorer');
+      if(previousName!==name) {
+        await session.sendCustomMessage({customType:'xplorer-name',content:robotNameContext(name),display:false});
+        previousName=name;
+      }
       const style=settings.personality+'\nCurrent expressive mood (tone only, not a status report): '+mood(robot.state(),settings.lowBattery);
       if(previousStyle!==style) {
         await session.sendCustomMessage({customType:'xplorer-personality',content:'Operator-selected response style: '+style,display:false});

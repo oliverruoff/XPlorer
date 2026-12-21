@@ -896,7 +896,8 @@ export async function createApp(options:Options) {
   });
   if(options.piTerminal) {
     const {registerPiTerminal}=await import('./terminal.ts');
-    await registerPiTerminal(app,robot.store.directory,createRobotTools(robot,media,()=>true,true),closeEnough,recovery);
+    await registerPiTerminal(app,robot.store.directory,createRobotTools(robot,media,()=>true,true),closeEnough,recovery,
+      ()=>robot.store.setting('robotName','XPlorer'));
   }
   app.get('/api/floors',()=>robot.store.floors());
   app.get('/api/floor-learning/:id',req=>{

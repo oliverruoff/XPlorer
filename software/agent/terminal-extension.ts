@@ -1,6 +1,6 @@
 import type {ExtensionAPI,ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {Type} from 'typebox';
-import {robotIdentity} from './chat.ts';
+import {robotIdentity,robotNameContext} from './chat.ts';
 import {terminalRecoveryPrompt,type Incident} from '../server/recovery.ts';
 import {recoveryEntry} from './recovery-events.ts';
 import type {MessageEndEvent,ToolExecutionStartEvent,ToolExecutionEndEvent} from '@earendil-works/pi-coding-agent';
@@ -75,8 +75,10 @@ export default async function configureRobot(pi:ExtensionAPI) {
     },1000);
   });
   pi.on('session_shutdown',()=>{clearInterval(timer);});
-  pi.on('before_agent_start',event=>{
+  pi.on('before_agent_start',async event=>{
     event.systemPromptOptions.appendSystemPrompt=robotIdentity;
+    const identity=await request<{name:string}>('/identity',undefined,AbortSignal.timeout(1500)).catch(()=>undefined);
+    if(identity)event.systemPromptOptions.appendSystemPrompt+='\n\n'+robotNameContext(identity.name);
     if(event.messageType==='custom'&&event.message.customType==='navigation-incident')
       activeIncident=(event.message.details as {id:string}).id;
   });
