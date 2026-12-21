@@ -531,6 +531,26 @@ export class Robot extends EventEmitter {
     });
   }
 
+  deleteMap(floor:string) {
+    const deleted=this.store.deleteMap(floor);
+    if(this.floor===floor||this.revision&&deleted.has(this.revision)){
+      this.floor=null;
+      this.revision=null;
+      this.pose=null;
+      this.navigationLive=null;
+      this.navigationLivePose=null;
+    }
+    if(this.localizationFloor===floor)this.localizationFloor=null;
+    if(this.locationMap&&deleted.has(this.locationMap.id))this.locationMap=null;
+    if(this.lastKnownPose&&deleted.has(this.lastKnownPose.revision))this.lastKnownPose=null;
+    if(this.previousMatch&&deleted.has(this.previousMatch.id))this.previousMatch=null;
+    for(const id of deleted)this.matchers.delete(id);
+    for(const [id,proposal] of this.proposals)if(deleted.has(proposal.revision))this.proposals.delete(id);
+    for(const [id,pending] of this.poiDeletions)if(deleted.has(pending.revision))this.poiDeletions.delete(id);
+    this.mapUpdates++;
+    this.emit('change');
+  }
+
   select(floor:string) {
     const row=this.store.floors().find(row=>row.name===floor);
     if(!row) throw new Error('Unknown floor');

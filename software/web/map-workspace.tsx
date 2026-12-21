@@ -65,6 +65,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [textureGrid,setTextureGrid]=useState<Grid|null>(null);
   const [previewGrid,setPreviewGrid]=useState<Grid|null>(null);
   const [recordingTextures,setRecordingTextures]=useState(false);
+  const [previewMap,setPreviewMap]=useState<string|null>(null);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
   const [brush,setBrush]=useState<-1|0|100>(0);
@@ -517,23 +518,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                   {drawing.kind==='dock'?'3. Ladestation übernehmen':`${kinds[drawing.kind]} übernehmen`}</button>}
             </div>
           </div>}
-           {!drawing&&!testing&&<>
-             {!state.simulated&&<TextureRecording key={map.id} api={api} target={map.id} revision={map.id} floor={null}
-               enabled={visible&&connected&&!busy} canCapture={map.id===state.revision} onRecordingChange={setRecordingTextures}>
-               {recordingViews(<Map3D map={display??map} cameraView pose={connected?state.texturePose??visibleRobot:null}/>)}
-               <div className="map-capture-drive map-texture-controls">
-                 <h3>Fahrsteuerung</h3>
-                 <DriveKeypad mapping enabled={visible&&canDrive} status="Warte auf die Fahrsteuerung …"
-                   speed={speed} changeSpeed={changeSpeed} start={driveRemote} stop={stopDriving}/>
-               </div>
-             </TextureRecording>}
-             {!recordingTextures&&<details key={map.id} open>
-               <summary>3D-Vorschau der Karte</summary>
-               <Suspense fallback={<p>3D wird geladen …</p>}><Map3D overlay={overlay} map={display??map}
-                 pose={visibleRobot} lastKnownPose={lastKnownPose}/></Suspense>
-             </details>}
-           </>}
-          {overlay&&<LiveKey/>}
+           {overlay&&<LiveKey/>}
           {dockTip?<DockApproachEditor map={{...map,grid:editor?.grid??map.grid,annotations:entries}}
             theme={theme} tip={{...dockTip,heading:drawing?.dockAngle??0}} onAim={busy?undefined:aimDock}/>:
           <div className="map-board" style={editor&&step===5?{overflow:'auto',maxHeight:600,justifyContent:'flex-start',alignItems:'flex-start'}:undefined}>
@@ -555,8 +540,9 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
             <span style={{color:`var(${mapColors.poi})`}}>● Interessanter Ort</span>
             <span style={{color:`var(${mapColors.pose})`}}>● Gespeicherte Position</span><span>⚡ Ladestation</span>{testing&&<span className="map-route-key">━ Testroute</span>}
           </div>
-          {!editor&&!testing&&<div className="map-instructions">
-            <h3>Gespeicherte Positionen</h3>
+           {!editor&&!testing&&<div className="map-instructions">
+             <h3>Gespeicherte Positionen</h3>
+             {!entries.some(entry=>entry.kind==='pose'||entry.kind==='dock')&&<p>Noch keine Positionen oder Ladestationen gespeichert.</p>}
             <ul className="map-features">{entries.map((entry,index)=>(entry.kind==='pose'||entry.kind==='dock')&&
               <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?'⚡ Ladestation':`${Math.round(entry.pose.heading*180/Math.PI)}°`}</small>
                 <button disabled={busy} aria-label={`Position „${entry.name}“ bearbeiten`}
@@ -564,8 +550,30 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                 <DeletePosition name={entry.name} disabled={busy||!connected}
                   onDelete={()=>save({base:map,grid:map.grid,entries:entries.filter((_,i)=>i!==index),step:4,creating:false})}/>
               </li>)}</ul>
-            <button disabled={busy} onClick={()=>beginEdit(map,false,editDrawing('pose',null))}>+ Position hinzufügen</button>
-          </div>}
+             <button disabled={busy} onClick={()=>beginEdit(map,false,editDrawing('pose',null))}>+ Position hinzufügen</button>
+           </div>}
+           {!editor&&!testing&&<details key={map.id} className="map-details map-preview-tools"
+             open={previewMap===map.id} onToggle={event=>{
+               if(event.currentTarget.open)setPreviewMap(map.id);
+               else setPreviewMap(current=>current===map.id?null:current);
+             }}>
+             <summary>3D-Vorschau und Kamerabilder</summary>
+             {previewMap===map.id&&<>
+               <p>Kamerabilder zeigen in der 3D-Ansicht, wie es an den aufgenommenen Stellen aussieht.</p>
+               {!recordingTextures&&<Suspense fallback={<p>3D wird geladen …</p>}>
+                 <Map3D overlay={overlay} map={display??map} pose={visibleRobot} lastKnownPose={lastKnownPose}/>
+               </Suspense>}
+               {!state.simulated&&<TextureRecording api={api} target={map.id} revision={map.id} floor={null}
+                 enabled={visible&&connected&&!busy} canCapture={map.id===state.revision} onRecordingChange={setRecordingTextures}>
+                 {recordingViews(<Map3D map={display??map} cameraView pose={connected?state.texturePose??visibleRobot:null}/>)}
+                 <div className="map-capture-drive map-texture-controls">
+                   <h3>Fahrsteuerung</h3>
+                   <DriveKeypad mapping enabled={visible&&canDrive} status="Warte auf die Fahrsteuerung …"
+                     speed={speed} changeSpeed={changeSpeed} start={driveRemote} stop={stopDriving}/>
+                 </div>
+               </TextureRecording>}
+             </>}
+           </details>}
           {editor&&step!==5&&!drawing&&<ul className="map-features">{entries.map((entry,index)=>(stageKind===null||entry.kind===stageKind||step===2&&entry.kind==='carpet')&&
             <li key={index}><span style={{color:`var(${mapColors[entry.kind]})`}}>●</span><strong>{entry.name}</strong><small>{kinds[entry.kind]}</small>
               <button disabled={busy} onClick={()=>setDrawing(editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
@@ -584,7 +592,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
           </footer>:!testing&&<details key={map.floor} className="map-details" onToggle={event=>{
             if(event.currentTarget.open) void run(async()=>setRevisions(await api('revisions?floor='+encodeURIComponent(map.floor))));
           }}>
-            <summary>Versionen und Roboter</summary>
+             <summary>Versionen und Roboter</summary>
             <div className="map-actions">
               {revisions&&<select aria-label="Kartenversion" value={map.id} disabled={busy} onChange={event=>{
                 const id=event.target.value;void run(async()=>{setSelected(await api('revision/'+id));resetRoute();setStatus('');});
@@ -602,7 +610,17 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
                 await api('map/delete-version',{floor:map.floor,id:map.id});
                 const rows=await api<NonNullable<typeof revisions>>('revisions?floor='+encodeURIComponent(map.floor));
                 select(await api('revision/'+(active??rows[0].id)));setRevisions(rows);await load();setStatus('Version gelöscht.');
-              })}>Version löschen</button>
+               })}>Version löschen</button>
+               <button disabled={busy||!connected||recordingTextures} onClick={()=>void run(async()=>{
+                 if(!confirm(`Karte „${map.floor}“ mit allen Versionen, Markierungen und Texturen endgültig löschen?`))return;
+                 const result=await api<{maps:LibraryEntry[];state:State}>('map/delete',{floor:map.floor});
+                 onState(result.state);
+                 setLibrary(result.maps);
+                 setSelected((result.maps.find(({map})=>map.floor===result.state.floor)??result.maps[0])?.map??null);
+                 setRevisions(null);
+                 resetRoute();
+                 setStatus(`Karte „${map.floor}“ gelöscht.`);
+               })}>Karte löschen</button>
               <button disabled={busy||!active} onClick={()=>void run(async()=>{
                 await api('command/relocalize',{floor:map.floor});setStatus('Lokalisierung angefragt.');
               })}>Roboter lokalisieren</button>

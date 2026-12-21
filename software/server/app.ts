@@ -1004,6 +1004,13 @@ export async function createApp(options:Options) {
   });
   app.post('/api/map/save',()=>finishMapping(true));
   app.get('/api/map/overlay',(_,reply)=>reply.header('Cache-Control','no-store').send(robot.overlay()));
+  app.post('/api/map/delete',req=>{
+    const {floor}=z.object({floor:name}).parse(req.body);
+    if(busy()||robot.mode==='setup'||robot.state().lease)
+      throw Error('Bitte zuerst die aktuelle Fahrt, Bewegung oder Aufnahme beenden.');
+    robot.deleteMap(floor);
+    return {maps:robot.store.mapLibrary(),state:dashboardState()};
+  });
   app.post('/api/map/delete-version',req=>{
     const {floor,id}=pair.parse(req.body);
     if(robot.setupFloor||robot.navigating||robot.revision===id)throw Error('Kartenversion wird verwendet');

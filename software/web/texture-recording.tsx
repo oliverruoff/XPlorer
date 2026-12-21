@@ -77,25 +77,25 @@ export function TextureRecording({api,target,revision,floor,enabled,canCapture,o
 
   return <section aria-label="Kameratexturen">
     <div className="map-actions">
-      <button disabled={!enabled||!canCapture||busy} aria-pressed={recording} onClick={()=>{
+      {canCapture&&<><button disabled={!enabled||busy} aria-pressed={recording} onClick={()=>{
         setError('');setWaiting(false);setRecording(value=>!value);
       }}>{recording?'Fahransicht schließen':'Fahransicht öffnen'}</button>
-      <button ref={shutter} aria-keyshortcuts="T" disabled={!enabled||!canCapture||busy} onClick={()=>void edit(()=>capture())}>Textur aufnehmen (T)</button>
-      <label><input type="checkbox" checked={automatic} disabled={!enabled||!canCapture||busy}
-        onChange={event=>{setError('');setWaiting(false);setAutomatic(event.target.checked);}}/> Automatische Texturaufnahme</label>
-      <small role="status">{frames.length} Kamerapositionen{waiting?(automatic?' · Warte auf Roboterposition':' · Keine Position erkannt. Bitte erneut auslösen.'):''}</small>
+      <button ref={shutter} aria-keyshortcuts="T" disabled={!enabled||busy} onClick={()=>void edit(()=>capture())}>Textur aufnehmen (T)</button>
+      <label><input type="checkbox" checked={automatic} disabled={!enabled||busy}
+        onChange={event=>{setError('');setWaiting(false);setAutomatic(event.target.checked);}}/> Automatische Texturaufnahme</label></>}
+      <small role="status">{frames.length===0?'Keine Kamerabilder gespeichert':frames.length===1?'1 Kamerabild gespeichert':`${frames.length} Kamerabilder gespeichert`}{waiting&&canCapture?(automatic?' · Warte auf Roboterposition':' · Keine Position erkannt. Bitte erneut auslösen.'):''}</small>
     </div>
-    <small>{automatic?'Automatische Aufnahme läuft. Fahre langsam durch den Raum.':canCapture?'Fahre zur gewünschten Stelle und drücke T, um die Textur vor dem Roboter aufzunehmen.':'Für neue Aufnahmen muss diese Karte aktiv sein.'}
+    <small>{!canCapture?'Wähle „Als aktive Karte festlegen“, um hier neue Kamerabilder aufzunehmen.':automatic?'Automatische Aufnahme läuft. Fahre langsam durch den Raum.':'Öffne die Fahransicht, um Kamera und Fahrsteuerung zu sehen. Drücke T für ein einzelnes Kamerabild.'}
       {floor?' Die Bilder werden mit „Aufnahme übernehmen“ gespeichert.':''}</small>
     {error&&<p role="alert">{error}</p>}
     {recording&&children}
     {frames.length>0&&<details>
-      <summary>Texturaufnahmen bearbeiten</summary>
+      <summary>Gespeicherte Kamerabilder ansehen und bearbeiten</summary>
       <ul>{[...frames].sort((a,b)=>b.receivedAt-a.receivedAt).map(frame=><li key={frame.id}>
         <a href={textureImage(target,frame.id)} target="_blank" rel="noreferrer">
           Aufnahme {new Date(frame.receivedAt).toLocaleTimeString('de-DE')} ({frame.pose.x.toFixed(1)}, {frame.pose.y.toFixed(1)} m)
         </a>{' '}
-        {!floor&&<button disabled={!enabled||!canCapture||recording||automatic||busy} onClick={()=>void edit(()=>capture(frame.id))}>Neu aufnehmen</button>}{' '}
+        {!floor&&canCapture&&<button disabled={!enabled||recording||automatic||busy} onClick={()=>void edit(()=>capture(frame.id))}>Neu aufnehmen</button>}{' '}
         <button disabled={!enabled||recording||automatic||busy} onClick={()=>void edit(async()=>{
           await api('map/textures/remove',{revision:target,id:frame.id});refreshMapTextures(target);
         })}>Entfernen</button>

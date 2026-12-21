@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync, readFileSync, writeFileSync, unlinkSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync, unlinkSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {voltageHistoryWindow} from './battery.ts';
@@ -59,6 +59,27 @@ export class Store {
     this.db.prepare('DELETE FROM revision WHERE id=? AND floor=?').run(id,floor);
     this.db.prepare('DELETE FROM setting WHERE name IN (?,?)').run('review:'+id,'learned:'+id);
     unlinkSync(join(this.directory,'maps',id+'.json'));
+  }
+  deleteMap(floor:string){
+    const revisions=this.revisions(floor) as {id:string}[];
+    if(!revisions.length)throw Error('Karte nicht gefunden.');
+    this.db.exec('BEGIN');
+    try {
+      const deleteSettings=this.db.prepare('DELETE FROM setting WHERE name IN (?,?)');
+      for(const {id} of revisions)deleteSettings.run('review:'+id,'learned:'+id);
+      this.db.prepare('DELETE FROM revision WHERE floor=?').run(floor);
+      this.db.prepare('DELETE FROM floor WHERE name=?').run(floor);
+      this.db.prepare("DELETE FROM setting WHERE name='selectedFloor' AND value=?").run(JSON.stringify(floor));
+      this.db.exec('COMMIT');
+    } catch(error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    for(const {id} of revisions){
+      try { rmSync(join(this.directory,'maps',id+'.json'),{force:true}); }
+      catch(error) { console.warn('Kartendatei konnte nicht entfernt werden:',id,error); }
+    }
+    return new Set(revisions.map(({id})=>id));
   }
   lidarDraft(id:string,added:number[],cleared:number[]){
     if(!this.floors().some(f=>f.active===id)||this.pendingDraft(id))return;
