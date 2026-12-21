@@ -1428,6 +1428,7 @@ export async function createApp(options:Options) {
           const [left,right]=manualWheelDuty(linear,angular,profile);
           if(!manualLease&&(left||right))robot.dockActivity();
           manualLease={id,left,right,until:now+200};
+          if(lidarPowered)lidarLastUse=now;
           return;
         }
         if(mappingBusy||(setupFloor??null)!==robot.setupFloor) return;
