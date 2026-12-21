@@ -26,6 +26,7 @@ import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {GestureMotion,type Gesture} from './gesture.ts';
 import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
+import {PickupReaction} from './pickup.ts';
 import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
@@ -112,6 +113,7 @@ export async function createApp(options:Options) {
   let imuObservedAt=0;
   let gyroBias:number|null=null;
   let gravity=imuRest?Math.hypot(...imuRest):null;
+  const pickup=new PickupReaction(imuRest);
   const startHardware=()=>options.rosSocket&&!options.simulated?pollHardware(options.rosSocket,(power,sample,scan,encoders,ready,slam)=>{
     imu=sample;
     wheels=encoders;
@@ -138,8 +140,15 @@ export async function createApp(options:Options) {
       const {x,y,yaw,segment}=encoders.pose;
       textureAnchor={revision:robot.revision,segment,alignment:mapAlignment(robot.pose,{x,y,heading:yaw})};
     }
-    robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0),
-      !!power&&power.observedAt<powerLoadSettlesAt);
+     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0),
+       !!power&&power.observedAt<powerLoadSettlesAt);
+     const parked=!closing&&hubReady&&!robot.navigating&&!manualLease&&!gestureRun&&!teaching&&
+       !wasDriving&&!drivePending&&encoders!==null&&Date.now()-encoders.observedAt<600&&
+       encoders.motorDuty?.every(duty=>duty===0)===true;
+     const mood=pickup.update(sample,parked);
+     if(mood&&!media.busy&&voicePhase==='idle'&&!pendingVoice&&!pendingText) {
+       void media.sound(mood).catch(error=>console.warn('Pickup sound:',error));
+     }
   },()=>robot.navigating||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
   const sessionsPath=resolve(options.directory,'.dashboard-sessions.json');
