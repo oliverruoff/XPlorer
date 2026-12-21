@@ -6,6 +6,7 @@ import {LidarView} from './live-sensors.tsx';
 import {RecoveryChat} from './recovery-chat.tsx';
 import {cropMap,MapCanvas,type MapPoint} from './map-canvas.tsx';
 import {DockApproachEditor} from './dock-approach-editor.tsx';
+import {DockLearning,existingDock} from './dock-learning.tsx';
 import {TripCard} from './trip-card.tsx';
 import './easy.css';
 import {DeletePosition} from './position-delete.tsx';
@@ -100,6 +101,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const [savePose,setSavePose]=useState<Pose|null>(null);
   const [saveRevision,setSaveRevision]=useState<string|null>(null);
   const [isDock,setIsDock]=useState(false);
+  const [learn,setLearn]=useState(false);
   const [dockHeading,setDockHeading]=useState<number|null>(null);
   const [goal,setGoal]=useState<Goal|null>(null);
   const [preview,setPreview]=useState<Pose[]|null>(null);
@@ -144,6 +146,11 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const enabled=available&&(needsWake?state?.mode==='remote':!!pose&&ready);
   const teaching=state?.teachingMovement===true;
   const hardware=state?.simulated===false;
+  const charging=state?.telemetry.charging===true;
+  const learning=hardware&&isDock&&learn;
+  const replaceDock=!!map&&learning&&existingDock(map,name);
+  const canSubmit=!!name.trim()&&revision===saveRevision&&(learning?available&&charging:
+    canSave&&(!isDock||!!savePose&&dockHeading!==null));
   useEffect(()=>{
     if(!expanded||!connected||!hardware)return;
     let active=true;
@@ -178,10 +185,11 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     targetDialog.current?.showModal();
   }
   async function savePosition(){
-    if(!canSave||!name.trim()||revision!==saveRevision||isDock&&(!savePose||dockHeading===null))return;
+    if(!canSubmit)return;
     setPending(true);setSaveError('');
     try{
-      await api('command/remember-position',{name:name.trim(),revision,
+      if(learning)await api('docking/learn',{name:name.trim(),revision,replace:replaceDock});
+      else await api('command/remember-position',{name:name.trim(),revision,
         ...(isDock&&savePose&&dockHeading!==null?{dock:{...savePose,heading:dockHeading}}:{})});
       saveDialog.current?.close();
     }catch(reason){setSaveError((reason as Error).message)}
@@ -194,7 +202,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   }
   async function send(path:string,body:unknown){
     setError('');setPending(true);
-    try{await api(path,body)}catch{setError('Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
+    try{await api(path,body)}catch(reason){setError((reason as Error).message||'Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
   async function startNavigation(){
     if(!goal||!revision||!enabled||wakeRequest.current||(!needsWake&&!preview))return;
@@ -263,20 +271,26 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
          control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
        <RecoveryChat api={api} connected={connected}/>
-      {!trip&&<button className="easy-save" disabled={!canSave} onClick={()=>{
-         setName('');setSaveError('');setIsDock(false);setDockHeading(null);
+      {!trip&&<button className="easy-save" disabled={!canSave&&!(available&&hardware&&charging)} onClick={()=>{
+         setName('');setSaveError('');setIsDock(!pose&&hardware&&charging);setLearn(hardware&&charging);setDockHeading(null);
          setSavePose(pose??null);setSaveRevision(revision??null);saveDialog.current?.showModal();
       }}>＋ Aktuelle Position speichern</button>}
-       <dialog className="easy-dialog easy-save-dialog" ref={saveDialog} aria-label="Position speichern">
+       <dialog className="easy-dialog easy-save-dialog" ref={saveDialog} aria-label="Position speichern" onCancel={event=>{if(pending)event.preventDefault();}}>
         <form onSubmit={event=>{event.preventDefault();void savePosition()}}>
            <label>Wie soll die Position heißen?
-            <input autoFocus required maxLength={80} value={name} onChange={event=>setName(event.target.value)}/>
+            <input autoFocus required maxLength={80} value={name} disabled={pending} onChange={event=>setName(event.target.value)}/>
            </label>
            <label className="dock-checkbox">
-             <input type="checkbox" checked={isDock} onChange={event=>setIsDock(event.target.checked)}/>
+             <input type="checkbox" checked={isDock} disabled={pending} onChange={event=>setIsDock(event.target.checked)}/>
              <span>Als Ladestation speichern</span>
            </label>
-           {isDock&&map&&savePose&&<>
+           {isDock&&hardware&&<label className="dock-checkbox">
+             <input type="checkbox" checked={learn} disabled={pending} onChange={event=>{setLearn(event.target.checked);setSaveError('');}}/>
+             <span>Ecke am Ladekontakt einlernen</span>
+           </label>}
+           {learning?<DockLearning charging={charging} pending={pending} replace={replaceDock}/>:
+             !savePose?<p>Für die manuelle Position muss der Roboter lokalisiert sein. Aktiviere den LiDAR und öffne den Dialog erneut.</p>:
+             isDock&&map&&<>
              <ol>
                <li>Der rote Punkt ist der feste Ladepunkt.</li>
                <li>Ziehe den weißen Griff auf die Anfahrseite. Der Pfeil bleibt 30 cm lang und zeigt zum Ladepunkt.</li>
@@ -291,8 +305,8 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
            </>}
            {revision!==saveRevision&&<p role="alert">Die Karte hat sich geändert. Öffne den Dialog erneut.</p>}
            {saveError&&<p role="alert">{saveError}</p>}
-          <div><button type="button" onClick={()=>saveDialog.current?.close()}>Abbrechen</button>
-             <button disabled={!canSave||!name.trim()||revision!==saveRevision||isDock&&dockHeading===null}>Speichern</button></div>
+          <div><button type="button" disabled={pending} onClick={()=>saveDialog.current?.close()}>Abbrechen</button>
+             <button disabled={!canSubmit}>{learning?replaceDock?'Station aktualisieren':'Einlernen und speichern':'Speichern'}</button></div>
         </form>
       </dialog>
        <dialog className="easy-dialog navigation-confirmation" ref={targetDialog} aria-label="Fahrt bestätigen" onClose={()=>{
@@ -363,6 +377,11 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
         <DeletePosition name={position.name} disabled={!connected||busy||pending||!!state?.lease||state?.mode==='setup'||map.id!==revision}
           onDelete={()=>void send('map/edit',{id:map.id,annotations:map.annotations.filter(entry=>entry!==position)})}/>
       </div>)}</div>
+      {hardware&&map&&positions.map(position=>position.kind==='dock'&&position.corner&&charging&&!trip&&
+        <button key={position.name} className="easy-save" disabled={!available} onClick={()=>{
+          if(window.confirm(`„${position.name}“ testen? Der Roboter fährt 10 cm rückwärts und dockt selbstständig wieder an. Nur starten, wenn der Boden frei und eben ist und du die Fahrt beaufsichtigst.`))
+            void send('docking/test',{name:position.name,revision,distance:.1,areaClear:true});
+        }}>Andocken testen · {position.name} · 10 cm</button>)}
       {map&&!positions.length&&'Noch keine Positionen gespeichert.'}
   </>;
 }

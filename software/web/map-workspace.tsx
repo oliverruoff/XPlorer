@@ -12,6 +12,7 @@ import type {Robot} from '../server/robot.ts';
 import {LiveKey,useOverlay} from './live-overlay.tsx';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {DockApproachEditor} from './dock-approach-editor.tsx';
+import {DockLearning,existingDock,type LearnedDock} from './dock-learning.tsx';
 import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
@@ -68,6 +69,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [previewMap,setPreviewMap]=useState<string|null>(null);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
+  const [dockName,setDockName]=useState<string|null>(null);
   const [brush,setBrush]=useState<-1|0|100>(0);
   const [brushSize,setBrushSize]=useState(1);
   const [cellPixels,setCellPixels]=useState(4);
@@ -193,7 +195,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   }
 
   function select(next:Revision) {
-    setSelected(next);setRevisions(null);resetRoute();setError('');setStatus('');
+    setSelected(next);setRevisions(null);resetRoute();setError('');setStatus('');setDockName(null);
   }
 
   function beginEdit(base:Revision,creating:boolean,position?:Drawing) {
@@ -491,6 +493,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
               <input type="range" min="-180" max="180" value={Math.round((drawing.dockAngle??0)*180/Math.PI)}
                 onChange={event=>setDrawing({...drawing,dockAngle:Number(event.target.value)*Math.PI/180})}/>
             </label>}
+            {drawing.kind==='dock'&&drawing.index!==null&&entries.some((entry,i)=>i===drawing.index&&entry.kind==='dock'&&entry.corner)&&
+              <p>Diese Ecke ist eingelernt. Wenn du Ladepunkt oder Richtung änderst, musst du die Ecke am Ladekontakt neu einlernen.</p>}
             {drawing.kind==='pose'&&<label>Ausrichtung: {Math.round(drawing.angle*180/Math.PI)}°
               <input type="range" min="-180" max="180" value={Math.round(drawing.angle*180/Math.PI)}
                 onChange={event=>setDrawing({...drawing,angle:Number(event.target.value)*Math.PI/180})}/>
@@ -543,14 +547,40 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
            {!editor&&!testing&&<div className="map-instructions">
              <h3>Gespeicherte Positionen</h3>
              {!entries.some(entry=>entry.kind==='pose'||entry.kind==='dock')&&<p>Noch keine Positionen oder Ladestationen gespeichert.</p>}
-            <ul className="map-features">{entries.map((entry,index)=>(entry.kind==='pose'||entry.kind==='dock')&&
-              <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?'⚡ Ladestation':`${Math.round(entry.pose.heading*180/Math.PI)}°`}</small>
+             <ul className="map-features">{entries.map((entry,index)=>(entry.kind==='pose'||entry.kind==='dock')&&
+              <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?entry.corner?
+                `⚡ Ecke eingelernt · ${Math.round(entry.corner.entryDistance*100)} cm Anfahrt · ${Math.round(entry.approach.heading*180/Math.PI)}°`:
+                '⚡ Ladestation':`${Math.round(entry.pose.heading*180/Math.PI)}°`}</small>
+                {entry.kind==='dock'&&!state.simulated&&map.id===state.revision&&
+                  <button disabled={busy||!connected} onClick={()=>setDockName(entry.name)}>Ecke einlernen</button>}
                 <button disabled={busy} aria-label={`Position „${entry.name}“ bearbeiten`}
                   onClick={()=>beginEdit(map,false,editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
                 <DeletePosition name={entry.name} disabled={busy||!connected}
                   onDelete={()=>save({base:map,grid:map.grid,entries:entries.filter((_,i)=>i!==index),step:4,creating:false})}/>
               </li>)}</ul>
              <button disabled={busy} onClick={()=>beginEdit(map,false,editDrawing('pose',null))}>+ Position hinzufügen</button>
+             {!state.simulated&&map.id===state.revision&&(dockName===null?
+               <button disabled={busy||!connected} onClick={()=>setDockName('Ladestation')}>⚡ Ladestation in einer Ecke einlernen</button>:
+               <form className="map-dock-learning" onSubmit={event=>{
+                 event.preventDefault();
+                 if(!dockName.trim()||!connected||busy||!state.telemetry.charging)return;
+                 void run(async()=>{
+                   const result=await api<LearnedDock>('docking/learn',{name:dockName.trim(),revision:map.id,replace:existingDock(map,dockName)});
+                   const updated=await api<Revision>('revision/'+result.revision);
+                   select(updated);setDockName(null);
+                   onState(await api<State>('state'));
+                   await load();
+                   setStatus(`„${result.station.name}“ eingelernt. Anfahrt: ${Math.round(result.station.corner!.entryDistance*100)} cm.`);
+                 });
+               }}>
+                 <label>Name der Ladestation<input autoFocus required disabled={busy} maxLength={80} value={dockName} onChange={event=>setDockName(event.target.value)}/></label>
+                 <DockLearning pending={busy} charging={state.telemetry.charging===true} replace={existingDock(map,dockName)}/>
+                 <div className="map-actions">
+                   <button type="button" disabled={busy} onClick={()=>setDockName(null)}>Abbrechen</button>
+                   <button className="map-primary" disabled={busy||!connected||!state.telemetry.charging||!dockName.trim()}>
+                     {existingDock(map,dockName)?'Station aktualisieren':'Einlernen und speichern'}</button>
+                 </div>
+               </form>)}
            </div>}
            {!editor&&!testing&&<details key={map.id} className="map-details map-preview-tools"
              open={previewMap===map.id} onToggle={event=>{

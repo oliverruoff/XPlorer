@@ -1,7 +1,7 @@
 export const dockApproachDistance=.30;
 
-export function dockStart(tip:{x:number;y:number;heading:number}) {
-  return {x:tip.x-dockApproachDistance*Math.cos(tip.heading),y:tip.y-dockApproachDistance*Math.sin(tip.heading)};
+export function dockStart(tip:{x:number;y:number;heading:number},distance=dockApproachDistance) {
+  return {x:tip.x-distance*Math.cos(tip.heading),y:tip.y-distance*Math.sin(tip.heading)};
 }
 
 export function dockBearing(tip:{x:number;y:number},tail:{x:number;y:number}) {

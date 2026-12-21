@@ -65,6 +65,7 @@ class Bridge(Node):
         self.latest_power = {}
         self.latest_imu = None
         self.latest_scan = None
+        self.last_range_scan_at = None
         self.energy_request = ('active', 0.)
         self.sleeping = False
         self.last_scan_publish = 0.
@@ -94,6 +95,7 @@ class Bridge(Node):
         if sleeping != self.sleeping:
             self.sleeping = sleeping
             self.latest_scan = self.last_angle = self.scan_started = None
+            self.last_range_scan_at = None
             self.samples.clear()
             self.decoder = Decoder()
         self.reduced = mode == 'standby'
@@ -121,7 +123,12 @@ class Bridge(Node):
                 command = self.drive_command
                 left, right, expires = command[:3]
                 active = (left or right) and now < expires
-                if self.velocity_mode:
+                # Never reinterpret a slow wheel velocity as open-loop PWM on
+                # a controller restart or a change of drive protocol.
+                if len(command) == 4 and command[3] == 'dock':
+                    active = active and self.dock_ready()
+                    self.curve.reset()
+                elif self.velocity_mode:
                     # No host PWM correction on top of the ESP32 speed loop.
                     if active and len(command) == 4:
                         wheels = self.latest_wheels
@@ -197,6 +204,8 @@ class Bridge(Node):
                     yaw=self.laser_yaw if self.scan is not None else None,
                     observedAt=int(time.time()*1000),
                 )
+                if any(value is not None and .03 <= value <= 12 for value in self.latest_scan['ranges']):
+                    self.last_range_scan_at = self.latest_scan['observedAt']
             self.scan_started = now
             self.samples.clear()
         self.last_angle = angle
@@ -254,7 +263,8 @@ class Bridge(Node):
             net=self.preview.net_ticks[:], travel=diagnostics[5:][::-1] or self.preview.travel_ticks[:],
             distance=self.preview.travel,
         )
-        wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose)
+        wheels = dict(left=left_ticks, right=right_ticks, observedAt=int(time.time()*1000), pose=pose,
+                      velocityMode=self.velocity_mode)
         if esp_temperature is not None and math.isfinite(esp_temperature):
             wheels['espTemperatureC'] = esp_temperature
         if diagnostics:
@@ -302,6 +312,23 @@ class Bridge(Node):
     def drive_ready(self):
         return not self.sleeping and self.esp is not None and time.monotonic() - self.drive_telemetry_at <= .35
 
+    def dock_ready(self):
+        scan = self.latest_scan
+        return bool(self.velocity_mode and self.drive_ready() and self.latest_wheels and
+                    self.latest_wheels.get('curveReady') and time.monotonic() - self.drive_telemetry_at <= .18 and
+                    scan and scan.get('yaw') is not None and self.last_range_scan_at is not None and
+                    0 <= int(time.time()*1000) - self.last_range_scan_at < 300)
+
+    def dock_drive(self, left, right):
+        self.drive_command = (0, 0, 0.)
+        if not left and not right:
+            return True
+        if (not self.dock_ready() or left * right <= 0 or
+                max(abs(left), abs(right)) > 90 or abs(left-right) > 40):
+            return False
+        self.drive_command = (left, right, time.monotonic() + .12, 'dock')
+        return True
+
     def curve_drive(self, left, right):
         if (not self.drive_ready() or not self.latest_wheels or not self.latest_wheels.get('curveReady') or
                 self.curve.failed or max(left, right) != MAX_DUTY or min(left, right) not in (108, 126, 144, 162)):
@@ -325,7 +352,7 @@ def main():
     server = serve(path, lambda: {**node.latest_power, 'imu': node.latest_imu, 'scan': node.latest_scan,
                                     'wheels': node.latest_wheels, 'driveReady': node.drive_ready(),
                                     'mappingReady': bool(node.mapping and node.mapping.ready())},
-                    node.manual_drive, node.mapping, node.curve_drive, node.energy) if path else None
+                    node.manual_drive, node.mapping, node.curve_drive, node.energy, node.dock_drive) if path else None
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

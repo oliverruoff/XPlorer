@@ -479,6 +479,12 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .dock-approach-editor nav button,.easy-dialog .dock-approach-editor nav button:last-child { display:grid; place-items:center; width:30px; height:30px; min-height:0;
   padding:0; border:1px solid var(--line); border-radius:5px; background:var(--card); color:var(--ink); font-size:17px; line-height:1; }
 .dock-approach-editor small { display:block; }
+.dock-learning { margin:12px 0; padding:12px 14px; border-radius:12px; background:var(--well); color:var(--ink); }
+.dock-learning p { margin:4px 0; line-height:1.45; font-size:.92rem; }
+.dock-learning small { display:block; margin-top:8px; }
+.map-dock-learning { display:block; max-width:32rem; margin-top:12px; }
+.map-dock-learning label { display:grid; gap:5px; }
+.easy-save-dialog > form > div { flex-wrap:wrap; }
 .map-empty { min-height:180px; display:grid; align-content:center; background:var(--well); border-radius:13px; padding:24px; color:var(--muted); }
 .map-empty h2 { color:var(--ink); }
 .map-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:.83rem; }

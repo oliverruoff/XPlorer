@@ -32,13 +32,12 @@ test('no guess on turns, poor location, unknown surface, invalid calibration or 
   const path=[{...start,x:3.5}];assert.equal(avoidPatches(map,start,path,patches(db,'a')),path);
   forget(db,'a');assert.deepEqual(patches(db,'a'),[]);
 });
-test('real navigation pairs a stopped image with the next fix and tolerates a camera outage',async()=>{
-  const pairs:number[]=[];
-  const run=await simulate('free',42,'retry',0,1,true,'bridge',undefined,async()=>({observe:async(a,b)=>{pairs.push(b.x-a.x);}}));
-  assert.equal(run.error,'');assert.ok(pairs.length&&pairs.every(d=>d>.7));
+test('floor photos use existing stops and a camera outage does not interrupt the route',async()=>{
+  const baseline=await simulate('free',42,'retry',0,1,true,'bridge');
   let attempts=0;
   const outage=await simulate('free',42,'retry',0,1,true,'bridge',undefined,async()=>{attempts++;throw new Error('offline');});
   assert.ok(attempts>0);assert.equal(outage.error,'');assert.ok(outage.stopped&&!outage.collision);
+  assert.deepEqual(outage.frames,baseline.frames);
 });
 test('overlapping patches merge without spanning gaps',()=>{
   const areas=learnedCarpets([0,.2,1].map(x=>({x,y:1,slip:true,votes:2,time:0,trip:'a'})));

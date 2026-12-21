@@ -11,6 +11,8 @@ const supports=[.1125,.1424,.1529,.1424,.1125,.1125,.1126,.1125,
   return {x:Math.cos(angle),y:Math.sin(angle),extent};
 });
 
-export function inChassis(x:number,y:number,margin:number) {
-  return supports.every(axis=>axis.x*x+axis.y*y<=axis.extent+margin);
+export function inChassis(x:number,y:number,margin:number,cellHalf=0,heading=0) {
+  const c=Math.cos(heading),s=Math.sin(heading);
+  return supports.every(axis=>axis.x*x+axis.y*y<=axis.extent+margin+
+    cellHalf*(Math.abs(axis.x*c-axis.y*s)+Math.abs(axis.x*s+axis.y*c)));
 }

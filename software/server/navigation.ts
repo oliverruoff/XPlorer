@@ -3,6 +3,7 @@ import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import {defaultCompanion,type Grid,type Pose,type Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
+import {dockExitClear,exitSweep,inExitFootprint,withStoppingRoom,wrapDockAngle} from './dock-exit.ts';
 import {corridor,replanCorridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
 import {dockSegmentFree,inside,route,segmentFree,navigationGrid} from './planning.ts';
@@ -11,6 +12,8 @@ import {RollingFix} from './rolling-fix.ts';
 import {scanMatcher} from './scan-map.ts';
 import {clearance,inChassis,lidarBehindAxle,navigationRadius} from './chassis.ts';
 import {liveMap,type Observe,type MovingBuffer} from './live-map.ts';
+import {driveDockLeg} from './dock-drive.ts';
+import type {DockLeg} from './dock-reference.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const distance=(a:Pick<Pose,'x'|'y'>,b:Pick<Pose,'x'|'y'>)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -158,13 +161,16 @@ class NoTravelProgress extends Error {}
 type NavigationIO={
   straightOnly?:boolean;
   dockStraight?:boolean;
+  corner?:DockLeg;
+  dockExit?:boolean;
+  suppressDockFixes?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
   noProgressSeconds?:number;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
-  read:()=>Promise<{wheels:WheelSample;scan:ScanSample}>;
+  read:()=>Promise<{wheels:WheelSample;scan:ScanSample;pose?:Pose}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
   observe?:Observe;
@@ -174,6 +180,8 @@ type NavigationIO={
   waitForResume?:()=>Promise<number>;
 };
 export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal=true,localizationGrid:Grid=map.grid) {
+  if(io.dockExit)return leaveDock({...map,grid:localizationGrid},start,path,signal,io);
+  if(io.corner)return driveDockLeg(map,start,io.corner,signal,io);
   let pose=start,originalSegment:string|undefined;
   const goal=io.failure?.goal??path.at(-1);
   const track={...io,read:async()=>{
@@ -201,8 +209,8 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     let parked:WheelSample['pose'];
     for(let i=0;i<2;i++){
       if(io.clock)await io.clock.advance(200);else await sleep(200,undefined,{signal});
-      const {scan,wheels}=await track.read();
-      const fix=match(scan,stopped)?.pose;
+       const {scan,wheels,pose:estimate}=await track.read();
+       const fix=estimate??match(scan,stopped)?.pose;
       if(scan.yaw===null||!fix||!wheels.pose?.calibrated||scan.observedAt<=last||wheels.observedAt<=lastWheel||
         parked&&(distance(parked,wheels.pose)>.004||Math.abs(wrap(parked.yaw-wheels.pose.yaw))>.025)||
         distance(fix,stopped)>.08||Math.abs(wrap(fix.heading-stopped.heading))>.12||
@@ -234,6 +242,64 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   }
 }
 
+async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO) {
+  let from=start,displacement=0;
+  const clock=io.clock??performance;
+  const wait=()=>io.clock?io.clock.advance(50):sleep(50,undefined,{signal});
+  try{
+    for(const target of path){
+      const turn=wrapDockAngle(target.heading-from.heading);
+      const pivot=Math.abs(turn)>.02;
+      const c=Math.cos(from.heading),s=Math.sin(from.heading);
+      const distanceBack=(from.x-target.x)*c+(from.y-target.y)*s;
+      let deadline=clock.now()+4500;
+      io.drive(0,0);
+      let stillAt:number|null=null;
+      for(;;){
+        deadline+=(await io.waitForResume?.())??0;
+        signal.throwIfAborted();
+        const {scan,wheels,pose}=await io.read();
+        signal.throwIfAborted();
+        if(!pose||clock.now()>=deadline)throw Error('Ausfahrt gestoppt: Position oder Fahrfortschritt fehlt.');
+        if(io.motionNear?.(pose))throw Error('Ausfahrt gestoppt: Bewegung nahe der Ladestation.');
+        const headingError=wrapDockAngle(target.heading-pose.heading);
+        const travelled=(from.x-pose.x)*c+(from.y-pose.y)*s;
+        const remaining=distanceBack-travelled;
+        if(!pivot&&(Math.abs((pose.x-from.x)*s-(pose.y-from.y)*c)>.018||Math.abs(headingError)>.065||travelled<-.02||remaining<-.025)||
+           pivot&&(Math.abs(wrapDockAngle(pose.heading-from.heading))>Math.abs(turn)+.12||
+           Math.hypot(pose.x+lidarBehindAxle*Math.cos(pose.heading)-from.x-lidarBehindAxle*c,
+             pose.y+lidarBehindAxle*Math.sin(pose.heading)-from.y-lidarBehindAxle*s)>.025))
+          throw Error('Ausfahrt gestoppt: Roboter ist von der geprüften Spur abgewichen.');
+        const done=pivot?Math.sign(turn)*headingError<=.035:remaining<=.006;
+        if(done){
+          io.drive(0,0);
+          if(wheels.motorDuty?.every(duty=>duty===0)){
+            stillAt??=wheels.observedAt;
+            if(wheels.observedAt>stillAt){
+              if(!pivot)displacement+=Math.max(0,travelled);
+              break;
+            }
+          }
+          await wait();
+          continue;
+        }
+        const sweep=exitSweep(pose,withStoppingRoom(pivot?{turn:headingError}:{distance:remaining}));
+        if(!dockExitClear(map,sweep))throw Error('Ausfahrt gestoppt: Der Fahrbereich auf der Karte ist blockiert.');
+        const cp=Math.cos(pose.heading),sp=Math.sin(pose.heading);
+        const obstacle=scanObstruction(scan,pivot?headingError:null,driveSpeeds.slow.maxDuty,-1,(x,y)=>
+          sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)));
+        if(obstacle)throw Error(obstacle);
+        if(pivot)io.drive(...pivotWheelDuty(headingError,driveSpeeds.normal.pivotDuty));
+        else io.drive(-driveSpeeds.slow.maxDuty,-driveSpeeds.slow.maxDuty);
+        io.pose(pose);
+        await wait();
+      }
+      from=target;
+    }
+    return displacement;
+  }finally{io.drive(0,0);}
+}
+
 async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid,
   live=liveMap(base,io.observe,io.movingBuffer)) {
   const performance=io.clock??globalThis.performance;
@@ -251,7 +317,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   const map=live.map;
   const goal=path.at(-1);
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
-  const {wheels}=await io.read();
+  const {wheels,pose:initialEstimate}=await io.read();
   let origin=wheels.pose!,anchor=start;
   const segment=origin.segment;
   const wheelPose=(odometry:NonNullable<WheelSample['pose']>):Pose=>{
@@ -268,7 +334,8 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   };
   const rugs=map.annotations.filter(a=>a.kind==='carpet');
   const shortcuts:Revision=rugs.length?{...map,annotations:map.annotations.map(a=>a.kind==='carpet'?{...a,kind:'keep-out' as const}:a)}:map;
-  let floorFrame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>=null;
+  let floorFrame:{at:Pose;capture:ReturnType<NonNullable<NavigationIO['floorPhoto']>>}|null=null;
+  let photoStop:AbortController|null=null;
   const plan=(at:Pose,steps:Pose[])=>carpetPlan(map,at,io.avoid?.(map,at,steps)??steps);
   let targets=io.straightOnly?path:plan(start,path);
   let protectedPath=targets!==path;
@@ -302,6 +369,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
     if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
     if(driving&&!left&&!right)stops[reason]=(stops[reason]??0)+1;
     driving=!!(left||right);
+    if(left||right){photoStop?.abort();photoStop=null;}
     if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
     if(left<=0||left!==right){lastRolling=-Infinity;straightStart=null;}
     bending=left>0&&right>0&&left!==right;
@@ -341,14 +409,25 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(pivotRecovery) pivotRecovery.until+=paused;
         if(retry) retry.until+=paused;
       }
-      const {scan,wheels}=await io.read();
+       const {scan,wheels,pose:estimate}=await io.read();
       if(performance.now()>deadline) throw new Error('Maximum navigation time exceeded');
-      const next=wheelPose(wheels.pose!);
+       const next=estimate??wheelPose(wheels.pose!);
       live.update(scan,next);
       local=localSpace(map,next);
       displacement+=distance(pose,next);
-      pose=next;
-      io.pose(pose);
+       pose=next;
+       io.pose(pose);
+       if(io.floorPhoto&&!driving&&!photoStop&&(wheels.motorDuty?.every(duty=>duty===0)||io.clock&&!wheels.motorDuty)&&
+          (!floorFrame||distance(floorFrame.at,pose)>=.8)){
+         const previous=floorFrame;
+         const at=pose;
+         if(previous){
+           const fix=match(scan,at)?.pose;
+           if(fix&&distance(at,fix)<.12)void previous.capture.then(frame=>frame?.observe(previous.at,at,fix)).catch(()=>{});
+         }
+         photoStop=new AbortController();
+         floorFrame={at,capture:io.floorPhoto(at,photoStop.signal).catch(()=>null)};
+       }
       // Additional conservative pause. Static obstacles and all raw LiDAR
       // interlocks still apply independently of the motion estimate.
       const at=performance.now();
@@ -512,7 +591,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const rollingClear=(p:Pose)=>segmentFree(map,p,{
         x:p.x+.45*Math.cos(p.heading),y:p.y+.45*Math.sin(p.heading)
       },.055);
-      if(rollingFix&&sinceFix>=(beforeCorner?.14:.45)&&motion==='forward'&&forwardDuty&&
+       if(!initialEstimate&&rollingFix&&sinceFix>=(beforeCorner?.14:.45)&&motion==='forward'&&forwardDuty&&
         !protectedPath&&!rugs.length&&!io.floorPhoto&&!rescanTurn&&!retry&&!assist&&blockedSince===null&&
         distance(pose,targets[index])>.22&&rollingClear(pose)&&!scanObstruction(scan,null,forwardDuty)){
         const fix=rollingFix.moving(scan,wheels.observedAt,pose,match);
@@ -529,54 +608,6 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
           io.pose(pose);
         }
       }else rollingFix?.reset();
-      if(displacement-lastFix>=.8) {
-        rollingFix?.reset();
-        rollingFixes=0;
-        drive(0,0,'Positionsabgleich');
-        // Overlap capture with the existing stop. Never await the camera or
-        // accept a late frame after the robot resumes moving.
-        const capture:{frame:Awaited<ReturnType<NonNullable<NavigationIO['floorPhoto']>>>}={frame:null};
-        const stop=new AbortController();
-        if(io.floorPhoto&&distance(pose,targets[index])>=.8){
-          void io.floorPhoto(pose,stop.signal).then(frame=>{capture.frame=frame;}).catch(()=>{});
-        }
-        // Confirm stillness from distinct encoder and scan frames rather
-        // than idling for a fixed 650 ms at every localization checkpoint.
-        await delay(flow?100:200,undefined,{signal});
-        let candidate:Pose|null=null,previousStop:Pose|null=null;
-        let lastWheelTime=wheels.observedAt;
-        let confirmed:Pose|null=null;
-        let observedAt=scan.observedAt;
-        for(let attempt=0;attempt<10;attempt++) {
-          if(attempt) await delay(100,undefined,{signal});
-          const sample=await io.read();
-          const stoppedPose=wheelPose(sample.wheels.pose!);
-          if(sample.scan.observedAt<=observedAt||sample.wheels.observedAt<=lastWheelTime)continue;
-          observedAt=sample.scan.observedAt;lastWheelTime=sample.wheels.observedAt;
-          const fix=match(sample.scan,stoppedPose)?.pose??null;
-          const still=previousStop&&distance(previousStop,stoppedPose)<.004&&Math.abs(wrap(previousStop.heading-stoppedPose.heading))<.025;
-          previousStop=stoppedPose;
-          if(still&&fix&&candidate&&distance(candidate,fix)<=.15&&Math.abs(wrap(candidate.heading-fix.heading))<=.15) {
-            confirmed=fix;
-            origin=sample.wheels.pose!;
-            break;
-          }
-          candidate=fix;
-        }
-        stop.abort();
-        if(!confirmed) throw new Error('LiDAR konnte die Radposition nicht bestätigen');
-        if(floorFrame&&previousStop)void floorFrame.observe(anchor,previousStop,confirmed).catch(()=>{});
-        floorFrame=distance(confirmed,targets[index])>=.8?capture.frame:null;
-        signal.throwIfAborted();
-        anchor=pose=confirmed;
-        lastFix=displacement;
-        lastProgress=performance.now();
-        progressPose=pose;
-        motion=null;
-        assist=null;
-        io.pose(pose);
-        continue;
-      }
       if(!protectedPath&&index+1<targets.length&&!rescanTurn&&blockedSince===null) {
         // A live opening can make an old detour unnecessary. Near a waypoint,
         // prefer the clear onward leg over pivoting to hit its exact center.
@@ -860,6 +891,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
     }
     return displacement;
   } finally {
+    photoStop?.abort();
     drive(0,0,'Fahrtende');
     if(hardware)console.info('Navigation: Stopps nach Grund',JSON.stringify(stops));
   }

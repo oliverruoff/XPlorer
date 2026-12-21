@@ -146,6 +146,35 @@ class RoboticsTests(unittest.TestCase):
                     server.server_close()
         self.assertEqual(calls, [(144, 180)])
 
+    @unittest.skipIf(os.name == 'nt', 'ROS bridge uses Unix socket locks')
+    def test_dock_endpoint_never_falls_back_to_manual_or_curve_drive(self):
+        from local_api import serve
+        calls = []
+
+        def unexpected(*args):
+            calls.append('unexpected')
+            return False
+
+        def dock(left, right):
+            calls.append((left, right))
+            return True
+
+        with tempfile.TemporaryDirectory() as directory:
+            for i, handler in enumerate((None, dock)):
+                path = str(Path(directory) / f'dock{i}.sock')
+                server = serve(path, lambda: {}, unexpected, curve_drive=unexpected, dock_drive=handler)
+                try:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(2)
+                        client.connect(path)
+                        client.sendall(b'POST /dock-drive HTTP/1.0\r\nContent-Length: 7\r\n\r\n-45 -48')
+                        with client.makefile('rb') as response:
+                            self.assertIn(b'204' if handler else b'404', response.read().splitlines()[0])
+                finally:
+                    server.shutdown()
+                    server.server_close()
+        self.assertEqual(calls, [(-45, -48)])
+
     def test_poles_match_the_viewer_mesh_at_scan_height(self):
         viewer = Path(__file__).resolve().parents[1] / 'docs/assembly/XPlorer-Konstruktionsverzeichnis.html'
         data = viewer.read_text(encoding='utf-8').split('window.XPLORER_STEP=', 1)[1].lstrip()

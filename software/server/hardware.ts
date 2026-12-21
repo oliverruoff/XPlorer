@@ -17,6 +17,7 @@ const wheelSample=z.object({
   espTemperatureC:z.number().optional(),
   motorDuty:z.tuple([motorDuty,motorDuty]).optional(),
   curveReady:z.boolean().optional(),
+  velocityMode:z.boolean().optional(),
   channels:z.tuple([z.int(),z.int(),z.int(),z.int()]).optional(),
   pose:z.object({
     x:z.number(),y:z.number(),yaw:z.number(),track:z.number().positive(),
@@ -26,6 +27,11 @@ const wheelSample=z.object({
   }).optional()
 });
 export type WheelSample=z.infer<typeof wheelSample>;
+
+export const lidarRangeTimeoutMs=300;
+export function hasLidarRanges(scan:ScanSample|null):scan is ScanSample {
+  return !!scan&&scan.ranges.some(range=>range!==null&&Number.isFinite(range)&&range>=.03&&range<=12);
+}
 
 export function odometryFault(wheels:WheelSample|null,now=Date.now()){
   if(!wheels?.pose||wheels.observedAt>now||now-wheels.observedAt>250)return 'No fresh wheel odometry';
@@ -37,7 +43,7 @@ export function odometryFault(wheels:WheelSample|null,now=Date.now()){
 export function navigationFault(wheels:WheelSample|null,scan:ScanSample|null,now=Date.now()){
   const fault=odometryFault(wheels,now);
   if(fault)return fault;
-  if(!scan||scan.observedAt>now||now-scan.observedAt>300)return 'No fresh LiDAR measurement';
+  if(!hasLidarRanges(scan)||scan.observedAt>now||now-scan.observedAt>=lidarRangeTimeoutMs)return 'No fresh LiDAR measurement';
   if(scan.yaw===null)return 'LiDAR-Ausrichtung fehlt';
   return null;
 }
@@ -122,11 +128,11 @@ export async function mappingRequest(socketPath:string,path:'/mapping'|'/mapping
 export const legacyDriveLimit=150;
 export const limitWheelDuty=(duty:number,limit:number)=>Math.max(-limit,Math.min(limit,duty));
 
-export function writeManualDrive(socketPath:string,left:number,right:number,done:(limited:boolean,accepted:boolean)=>void,curve=false) {
+export function writeManualDrive(socketPath:string,left:number,right:number,done:(limited:boolean,accepted:boolean)=>void,curve=false,docking=false) {
   const body=`${left} ${right}`;
   let limited=false,accepted=false;
   const request=sendRequest({
-    socketPath,path:curve?'/curve-drive':'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
+    socketPath,path:docking?'/dock-drive':curve?'/curve-drive':'/manual-drive',method:'POST',timeout:90,headers:{'Content-Length':body.length}
   },response=>{
     accepted=response.statusCode===204;
     limited=!curve&&response.statusCode===400&&Math.max(Math.abs(left),Math.abs(right))>legacyDriveLimit;

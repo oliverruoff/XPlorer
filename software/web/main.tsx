@@ -37,7 +37,8 @@ import type {VoiceTurn} from '../server/voice-log.ts';
 import type {ImuSample,ScanSample,WheelSample} from '../server/hardware.ts';
 
 type State=ReturnType<Robot['state']>&{energy?:{mode:EnergyMode;settings:IdleSettings;cpuMHz?:number;hubWaking?:boolean;hubError?:string};lidar?:{enabled:boolean;powered?:boolean;idle?:boolean;ready:boolean;error?:string};piTerminal?:boolean;imu?:ImuSample|null;wheels?:WheelSample|null;imuRest?:[number,number,number]|null;systemPower?:boolean;driveReady?:boolean;mappingReady?:boolean;teachingMovement?:boolean;movementVersion?:number;
-  cpuTemperature?:{celsius:number;observedAt:number}|null};
+  cpuTemperature?:{celsius:number;observedAt:number}|null;
+  localization?:{mode:'uninitialized'|'fused'|'dead_reckoning'|'recovering';imuUsed:boolean;lidarRangesAvailable:boolean}};
 const energyLabels={active:'Aktiv',lidar:'LiDAR aus',standby:'Standby',deep:'Tiefstandby'};
 
 type VoiceSettings=VoiceStatus;
@@ -574,7 +575,13 @@ function App() {
           <section className="sensor-pane">
             <div className="card-title"><h2>LiDAR</h2>{(lidarIdle||sleeping&&state?.lidar?.enabled)&&
               <button type="button" disabled={!connected} onClick={()=>void changeEnergy('active')}>LiDAR einschalten</button>}</div>
-            <LidarView scan={connected&&!lidarStandby?scan:null} unavailable={lidarStandby?'LiDAR in Standby':undefined}/>
+             <LidarView scan={connected&&!lidarStandby?scan:null} unavailable={lidarStandby?'LiDAR in Standby':undefined}/>
+             {connected&&state?.localization&&<p className="muted">
+               {state.localization.mode==='uninitialized'?'Kartenposition unbekannt':
+                 state.localization.mode==='recovering'?'Kartenposition wird korrigiert':
+                 `Position: ${state.localization.mode==='fused'?'LiDAR + ':''}Encoder${state.localization.imuUsed?' + MPU':''}`}
+               {' · '}{state.localization.lidarRangesAvailable?'Abstandsdaten verfügbar':'Keine aktuellen Abstandsdaten'}
+             </p>}
           </section>
         <dl className="sensor-summary">
           <div><dt>Voltage</dt><dd>{state?.telemetry.voltage==null?'—':`${state.telemetry.voltage.toFixed(4)} V`}</dd></div>

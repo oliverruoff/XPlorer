@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {scanMatcher,stationaryGrid} from '../software/server/scan-map.ts';
+import {LocalizationEstimator} from '../software/server/localization.ts';
+import type {WheelSample} from '../software/server/hardware.ts';
+import type {Revision} from '../software/server/schema.ts';
 
 const room=[[-2,-1.7],[.7,-1.7],[.7,-1],[2.5,-1],[2.5,2],[-2,2]];
 
@@ -39,4 +42,23 @@ test('missing returns and symmetric headings do not produce a location',()=>{
   const grid=stationaryGrid(scan);
   assert.ok(grid);
   assert.equal(scanMatcher(grid)(scan),null);
+});
+
+test('independent scans correct a continuous estimate without jumping to the scan pose',async t=>{
+  const grid=stationaryGrid(sample());
+  assert.ok(grid);
+  const map={id:'map',grid} as Revision;
+  const estimator=new LocalizationEstimator();
+  t.after(()=>estimator.close());
+  const wheels=(observedAt:number):WheelSample=>({
+    observedAt,left:0,right:0,motorDuty:[0,0],
+    pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'a'}
+  });
+  estimator.anchor({x:.10,y:0,heading:0},map.id,wheels(0),0);
+  for(let at=200;at<=1800;at+=200){
+    estimator.predict(wheels(at),null,at);
+    await estimator.correct(map,{...sample(),yaw:0,observedAt:at},at);
+  }
+  assert.ok(estimator.lastFix!>0);
+  assert.ok(Math.abs(estimator.pose!.x)<.10);
 });

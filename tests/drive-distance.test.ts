@@ -33,6 +33,8 @@ test('chat requests straight travel in remote mode without replacing a paused jo
   };
   const tool=driveDistance(robot);
   const run=tool.execute('test',{distance:1},undefined);
+  // The tool awaits LiDAR preparation even when the fixture has no relay.
+  await Promise.resolve();
   const id=robot.job!.id;
   robot.controlNavigation(id,'pause');
   assert.throws(()=>robot.command('drive-distance',{distance:1}),/bereits/);

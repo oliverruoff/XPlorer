@@ -160,9 +160,10 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     };
     if(a.finalApproach){
       const head=new T.Shape();
-      head.moveTo(-dockApproachDistance,-.025);
+      const length=a.corner?.entryDistance??dockApproachDistance;
+      head.moveTo(-length,-.025);
       head.lineTo(-.11,-.025);head.lineTo(-.11,-.072);head.lineTo(0,0);
-      head.lineTo(-.11,.072);head.lineTo(-.11,.025);head.lineTo(-dockApproachDistance,.025);
+      head.lineTo(-.11,.072);head.lineTo(-.11,.025);head.lineTo(-length,.025);
       head.closePath();
       add(new T.ShapeGeometry(head),red,12);
     }

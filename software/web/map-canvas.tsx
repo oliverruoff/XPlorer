@@ -110,8 +110,8 @@ export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnai
     };
     const renderedWidth=displayWidth*(view?.zoom??1);
     const dockColor=colorToken(mapColors.dock);
-    const arrow=(tip:Pose,editable=false)=>{
-      const tail=dockStart(tip);
+    const arrow=(tip:Pose,editable=false,distance?:number)=>{
+      const tail=dockStart(tip,distance);
       const pixel=renderedWidth>0?width*scale/renderedWidth:1;
       const arrowPixels=Math.hypot(x(tail.x)-x(tip.x),y(tail.y)-y(tip.y));
       const unit=Math.min(pixel,arrowPixels/10);
@@ -200,7 +200,7 @@ export function MapCanvas({grid,overlay,annotations=noAnnotations,theme,thumbnai
       context.restore();
     }
     for(const entry of annotations)if(entry.kind==='dock'){
-      if(entry.finalApproach)arrow(entry.approach);
+      if(entry.finalApproach)arrow(entry.approach,false,entry.corner?.entryDistance);
       else dot(entry.approach,'#fff',4,dockColor);
     }
     if(dockArrow)arrow(dockArrow,true);

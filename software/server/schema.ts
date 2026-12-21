@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import type {DockReference} from './dock-reference.ts';
 
 export const name = z.string().trim().min(1).max(80);
 export const point = z.object({x:z.number().min(-100).max(100),y:z.number().min(-100).max(100)});
@@ -64,7 +65,11 @@ export const schemas = {
 };
 export type ToolName = keyof typeof schemas;
 export type Pose = z.infer<typeof pose>;
-export type Annotation = z.infer<typeof annotation>;
+// Calibration is produced only from live hardware. Never accept wall geometry
+// or cell exemptions in an annotation submitted by a dashboard client.
+type DrawnAnnotation=z.infer<typeof annotation>;
+export type DockStation=Extract<DrawnAnnotation,{kind:'dock'}>&{corner?:DockReference};
+export type Annotation=Exclude<DrawnAnnotation,{kind:'dock'}>|DockStation;
 export type Segment = z.infer<typeof segment>;
 export type Mode = 'remote'|'autonomous'|'setup';
 export type Grid = {width:number;height:number;resolution:number;origin:{x:number;y:number};cells:number[]};

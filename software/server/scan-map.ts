@@ -52,24 +52,43 @@ export function scanMatcher(grid:Grid,stationaryRecovery=false) {
       weights[j]=Math.max(weights[j],1-Math.hypot(dx,dy)/3);
     }
   }
-  const stride=Math.max(1,Math.round(.28/step));
-  const free=cells.flatMap((value,i)=>value===0&&i%width%stride===0&&Math.floor(i/width)%stride===0?[i]:[]);
+  const seedsFor=(spacing:number)=>{
+    const stride=Math.max(1,Math.round(spacing/step));
+    const free:number[]=[];
+    for(let row=0;row<height;row+=stride)for(let col=0;col<width;col+=stride){
+      const i=row*width+col;
+      if(cells[i]===0)free.push(i);
+    }
+    return {stride,free};
+  };
+  const normal=seedsFor(.28),confined=seedsFor(.25);
   return (scan:ScanSample,estimate?:Pose):{pose:Pose;score:number}|null=>{
     const hits=returns(scan);
     if(hits.length<90) return null;
     // Once stopped for recovery, use all beams, including the close sides of
     // narrow openings. During normal navigation bound the work per scan.
-    const points=stationaryRecovery&&estimate?hits:hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
+    // At a wall or in a bay most angular bins describe a few centimetres of
+    // surface. Give the longer, independent sight lines a say in global search.
+    // Local odometry corrections retain their original likelihood and cost.
+    const close=!estimate&&hits.filter(p=>p.x*p.x+p.y*p.y<.65**2).length>hits.length/3;
+    const {stride,free}=close?confined:normal;
+    const points=close?Array.from({length:48},(_,i)=>hits[Math.floor((i+.5)*hits.length/48)]):
+      stationaryRecovery&&estimate?hits:hits.filter((_,index)=>index%Math.ceil(hits.length/48)===0);
     const candidates:{pose:Pose;score:number}[]=[];
-    const evaluate=(x:number,y:number,heading:number,offsets:{x:number;y:number}[])=>{
-      let score=0;
+    const evaluate=(x:number,y:number,heading:number,offsets:{x:number;y:number;weight:number}[],verify=false)=>{
+      let score=0,total=0;
       for(const point of offsets) {
+        total+=point.weight;
         const col=Math.floor(x+point.x),row=Math.floor(y+point.y);
-        if(col>=0&&col<width&&row>=0&&row<height) score+=weights[row*width+col];
+        if(col<0||col>=width||row<0||row>=height)continue;
+        // A hit behind a mapped wall is weaker evidence than a visible hit.
+        const occluded=verify&&cells[Math.floor(y+point.y/2)*width+Math.floor(x+point.x/2)]!==0;
+        score+=point.weight*weights[row*width+col]*(occluded?.5:1);
       }
-      return {pose:{x:origin.x+x*step,y:origin.y+y*step,heading:Math.atan2(Math.sin(heading),Math.cos(heading))},score:score/offsets.length};
+      return {pose:{x:origin.x+x*step,y:origin.y+y*step,heading:Math.atan2(Math.sin(heading),Math.cos(heading))},score:score/total};
     };
-    const rotated=(heading:number)=>points.map(p=>({
+    const rotated=(heading:number,beams=points)=>beams.map(p=>({
+      weight:close?.25+.75*Math.min(1,Math.hypot(p.x,p.y)):1,
       x:(p.x*Math.cos(heading)-p.y*Math.sin(heading))/step,
       y:(p.x*Math.sin(heading)+p.y*Math.cos(heading))/step
     }));
@@ -136,10 +155,26 @@ export function scanMatcher(grid:Grid,stationaryRecovery=false) {
           if(candidate.score>best.score) best=candidate;
         }
       }
-      return best;
+      if(!close)return best;
+      const p=best.pose;
+      return evaluate((p.x-origin.x)/step,(p.y-origin.y)/step,p.heading,rotated(p.heading,hits),true);
     }).sort((a,b)=>b.score-a.score);
-    const best=refined[0];
+    let best=refined[0];
     if(!best||best.score<.68||refined.some(candidate=>distinct(best.pose,candidate.pose)&&best.score-candidate.score<.09)) return null;
+    if(close){
+      // Only refine an already unambiguous solution. Do not give one of two
+      // competing rooms an advantage by refining just that room first.
+      const x=(best.pose.x-origin.x)/step,y=(best.pose.y-origin.y)/step,h=best.pose.heading;
+      for(let angle=-5;angle<=5;angle++){
+        const heading=h+angle*Math.PI/360,offsets=rotated(heading,hits);
+        for(let dx=-3;dx<=3;dx++)for(let dy=-3;dy<=3;dy++){
+          const u=x+dx/4,v=y+dy/4;
+          if(u<0||u>=width||v<0||v>=height||cells[Math.floor(v)*width+Math.floor(u)]!==0)continue;
+          const candidate=evaluate(u,v,heading,offsets,true);
+          if(candidate.score>best.score)best=candidate;
+        }
+      }
+    }
     return best;
   };
 }
