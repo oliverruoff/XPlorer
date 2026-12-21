@@ -14,7 +14,7 @@ npm run test:browser
 ./scripts/start-simulator.ps1
 ```
 
-Open http://127.0.0.1:8080 and enter the token shown by the script. On Linux set a private `XPLORER_TOKEN` of at least 16 characters, then run `npm start`.
+Open http://127.0.0.1:8080 and enter the dashboard password `alf-e`. On Linux run `npm start`.
 
 In **Map setup**, select a floor, start capture, save a draft and activate it. **Relocalize** establishes a simulated pose. Draw annotations in the draft editor and activate the resulting revision when ready. Older revisions remain selectable. Simulated floors begin with the same deterministic occupancy grid, so supply a floor hint if several active floors match. Hold a drive button to move in Remote and release it to stop. The Stop button also cancels a running job.
 
@@ -23,7 +23,6 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_BACKEND` | Select `simulator` or `hardware`. |
 | `XPLORER_DATA` | SQLite and immutable map grids. Defaults to `data`. Use a separate directory for each backend. |
 | `XPLORER_HOST`, `XPLORER_PORT` | Defaults to `127.0.0.1:8080`. Set `0.0.0.0` for direct LAN access. |
-| `XPLORER_TOKEN` | Standalone dashboard credential kept outside Git. |
 | `XPLORER_SECURE_COOKIE=1` | Enable for HTTPS deployment. |
 | `XPLORER_CHAT=pi` | Use Pi SDK chat with provider credentials in the environment or the isolated `data/chat/agent` directory. Simulator chat is model-free. |
 | `XPLORER_CAMERA=1` | Share 640 × 480, 10 fps MJPEG from host `rpicam-vid` with both mounting flips. |
@@ -31,7 +30,6 @@ In **Map setup**, select a floor, start capture, save a draft and activate it. *
 | `XPLORER_CPU_LIMIT=1` | Pi 4 only. Install `deploy/xplorer-standby.conf` as `/etc/systemd/system/xplorer-web.service.d/standby.conf` and reload systemd. The drop-in sets this flag, gives the xplorer group write access to the CPU frequency ceiling while the service runs and restores 1500 MHz on stop. |
 | `XPLORER_LIDAR_RELAY=1` | For an active-high relay on BCM GPIO 17 that switches only LiDAR power. Install `deploy/xplorer-lidar-relay.conf` as `/etc/systemd/system/xplorer-web.service.d/lidar-relay.conf` and reload systemd. This takes precedence over `XPLORER_USB_HUB`. The LiDAR is powered off in both standby modes; the saved `/settings` switch controls whether it powers up in active mode. |
 | `XPLORER_USB_HUB=1` | For the robot wired with an active-high hub relay on BCM GPIO 17. Install `deploy/xplorer-usb-hub.conf` as `/etc/systemd/system/xplorer-web.service.d/usb-hub.conf` and `deploy/99-xplorer-usb-hub.rules` in `/etc/udev/rules.d/`. Reload udev rules and re-trigger the add event for USB device `1-1.3` before starting the dashboard. Install and enable the ROS restart path/service from `deploy/`. Keep boot storage and the ESP32 on unswitched ports. When entering deep standby, Linux deauthorizes the external hub before cutting its power. On wake, the dashboard restores power, authorizes the hub, waits for the LiDAR USB serial adapter and restarts the ROS service before enabling drive. |
-| `XPLORER_OPEN_DASHBOARD=1` | Anyone who can reach the dashboard can drive, manage settings, read voice logs and use the enabled Pi terminal without a token. |
 | `XPLORER_PI_TERMINAL=1` | Replace the chat panel with the interactive Pi CLI. The terminal requires a matching browser origin. |
 | `XPLORER_MIXER_CARD` | ALSA speaker card ID with a PCM mixer. The dashboard persists the volume and restores it at service startup. |
 
@@ -154,7 +152,7 @@ Anyone with access to the hardware dashboard can reboot or shut down the Pi from
 
 The map setup can also request a restart of the Docker container named `xplorer-ros`. With the same tmpfiles configuration installed, copy `deploy/xplorer-ros-restart.path` and `deploy/xplorer-ros-restart.service` into `/etc/systemd/system/`, run `sudo systemctl daemon-reload`, then `sudo systemctl enable --now xplorer-ros-restart.path`.
 
-Read the generated dashboard token on the Pi with `sed -n 's/^XPLORER_TOKEN=//p' ~/.config/xplorer/web.env`. The same private environment file controls camera, voice and provider configuration. For a fresh deployment with the same paths, prepare the application and its production dependencies under `/home/xplorer/xplorer-software` and install the ARM64 Node distribution at the path in the unit. Create `~/.config/xplorer/web.env` with mode 0600 and set `XPLORER_BACKEND=hardware`, `XPLORER_HOST=0.0.0.0`, `XPLORER_CAMERA=1` and `XPLORER_DATA=/home/xplorer/xplorer-software/data-hardware`, alongside a generated token. Then install and enable the unit.
+Sign in with `alf-e`. The browser remembers the sign-in across dashboard and Pi restarts. The private environment file controls camera, voice and provider configuration. For a fresh deployment with the same paths, prepare the application and its production dependencies under `/home/xplorer/xplorer-software` and install the ARM64 Node distribution at the path in the unit. Create `~/.config/xplorer/web.env` with mode 0600 and set `XPLORER_BACKEND=hardware`, `XPLORER_HOST=0.0.0.0`, `XPLORER_CAMERA=1` and `XPLORER_DATA=/home/xplorer/xplorer-software/data-hardware`. Then install and enable the unit.
 
 ```sh
 sudo install -m 0644 deploy/xplorer-web.service /etc/systemd/system/xplorer-web.service

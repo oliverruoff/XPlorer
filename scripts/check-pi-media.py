@@ -2,7 +2,6 @@
 import argparse
 import http.cookiejar
 import json
-from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -11,12 +10,9 @@ import urllib.request
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:8080')
-    parser.add_argument('--config', type=Path, default=Path.home()/'.config/xplorer/web.env')
     parser.add_argument('--seconds', type=int, default=10, choices=range(3, 31), metavar='3-30')
     options = parser.parse_args()
     base = options.url.rstrip('/')
-    token = next(line.partition('=')[2].strip() for line in options.config.read_text().splitlines()
-                 if line.startswith('XPLORER_TOKEN='))
     session = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def request(path, body=None):
@@ -31,9 +27,9 @@ def main():
         if error.code != 401:
             raise
 
-    with request('/api/login', {'token': token}) as response:
+    with request('/api/login', {'password': 'alf-e'}) as response:
         if not json.load(response)['ok']:
-            raise RuntimeError('Dashboard rejected the access token')
+            raise RuntimeError('Dashboard rejected the password')
     with request('/api/state') as response:
         state = json.load(response)
         if state['simulated'] or state['mode'] != 'remote':

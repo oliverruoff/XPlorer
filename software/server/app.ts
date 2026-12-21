@@ -34,7 +34,7 @@ import {mapAlignment} from './map-extension.ts';
 import {scanMatcher} from './scan-map.ts';
 import {activeDataDirectory,backupContentType,exportRobotBackup,stageRobotBackup} from './backup.ts';
 
-type Options={directory:string;token:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string;restartAfterRestore?:()=>void};
+type Options={directory:string;token?:string;simulated:boolean;provider:string;camera?:boolean;secureCookie?:boolean;rosSocket?:string;voice?:boolean;openDashboard?:boolean;piTerminal?:boolean;imuRest?:string;restartAfterRestore?:()=>void};
 const pair=z.object({floor:name,id:z.uuid()});
 const maxMapTextures=1200;
 const drive=z.object({
@@ -47,7 +47,7 @@ const closeEnough=(a:string,b:string)=>{
 };
 
 export async function createApp(options:Options) {
-  if(!options.openDashboard&&options.token.length<16) throw new Error('Set XPLORER_TOKEN to at least 16 characters');
+  const password=options.token??'alf-e';
   const app=Fastify({bodyLimit:256_000});
   const imuRest=z.tuple([z.number(),z.number(),z.number()]).safeParse(options.imuRest?.split(',').map(Number)).data;
   const robot=new Robot(new Store(activeDataDirectory(options.directory)),options.simulated);
@@ -142,7 +142,10 @@ export async function createApp(options:Options) {
       !!power&&power.observedAt<powerLoadSettlesAt);
   },()=>robot.navigating||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const sockets=new Map<string,(message:string)=>void>();
-  const sessions=new Set<string>();
+  const sessionsPath=resolve(options.directory,'.dashboard-sessions.json');
+  const storedSessions=!options.openDashboard&&existsSync(sessionsPath)
+    ? z.array(z.uuid()).parse(JSON.parse(readFileSync(sessionsPath,'utf8'))) : [];
+  const sessions=new Set(storedSessions);
 
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
@@ -748,12 +751,17 @@ export async function createApp(options:Options) {
     } finally {backupBusy=false;}
   });
   app.post('/api/login',async(req,reply)=>{
-    const {token}=z.object({token:z.string().max(512)}).parse(req.body);
-    if(!closeEnough(token,options.token)) return reply.code(401).send({error:'Invalid access token'});
+    const credential=z.string().max(512);
+    const login=z.union([z.object({password:credential}),z.object({token:credential})]).parse(req.body);
+    if(!closeEnough('password' in login?login.password:login.token,password)) return reply.code(401).send({error:'Invalid password'});
     const id=randomUUID();
+    const nextSessions=[...sessions].slice(-99).concat(id);
+    const pending=sessionsPath+'.tmp';
+    writeFileSync(pending,JSON.stringify(nextSessions),{mode:0o600});
+    renameSync(pending,sessionsPath);
     if(sessions.size>=100) sessions.delete(sessions.values().next().value!);
     sessions.add(id);
-    return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/'+(options.secureCookie?'; Secure':'')).send({ok:true});
+    return reply.header('Set-Cookie','xplorer='+id+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000'+(options.secureCookie?'; Secure':'')).send({ok:true});
   });
   let robotName=robot.store.setting<string>('robotName','XPlorer');
   app.post('/api/robot-name',req=>{

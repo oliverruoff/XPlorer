@@ -21,7 +21,7 @@ try {
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(url);
-  await page.getByLabel('LAN access token').fill(token);
+  await page.getByLabel('Password').fill(token);
   await page.getByRole('button',{name:'Connect',exact:true}).click();
   await page.getByRole('heading',{name:'Raumnavigation'}).waitFor();
   await page.getByLabel('Menu',{exact:true}).click();

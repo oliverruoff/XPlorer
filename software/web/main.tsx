@@ -79,7 +79,7 @@ function App() {
   const [state,setState]=useState<(State&{robotName?:string})|null>(null);
   const robotName=state?.robotName??'XPlorer';
   useEffect(()=>{document.title=robotName;},[robotName]);
-  const [token,setToken]=useState('');
+  const [password,setPassword]=useState('');
   const [loggedIn,setLoggedIn]=useState<boolean|null>(null);
   const [connected,setConnected]=useState(false);
   const [driveAuthorized,setDriveAuthorized]=useState(false);
@@ -352,10 +352,22 @@ function App() {
   useEffect(()=>{if(sleeping)setCameraReady(false);},[sleeping]);
   useEffect(()=>{if(!connected||state?.mode==='autonomous') release();},[connected,state?.mode]);
 
-  if(loggedIn===null) return <main><p role="status">Connecting…</p></main>;
-  if(!loggedIn) return <main className="login"><img className="login-mascot" src={mascot} alt=""/><h1>Robot dashboard</h1><form onSubmit={event=>{event.preventDefault();void run(async()=>{
-    await api('login',{token});setToken('');setLoggedIn(true);
-  });}}><label>LAN access token<input type="password" autoComplete="current-password" value={token} onChange={event=>setToken(event.target.value)} required/></label><button>Connect</button></form>{notice.text&&<p role="alert">{notice.text}</p>}</main>;
+  if(loggedIn===null) return <main className="login-page"><p role="status">Connecting…</p></main>;
+  if(!loggedIn) return <main className="login-page">
+    <section className="login" aria-labelledby="login-title">
+      <img className="login-mascot" src={mascot} alt=""/>
+      <h1 id="login-title">Robot dashboard</h1>
+      <form onSubmit={event=>{event.preventDefault();void run(async()=>{
+        await api('login',{password});setPassword('');setLoggedIn(true);
+      });}}>
+        <label>Password
+          <input type="password" autoComplete="current-password" value={password} onChange={event=>setPassword(event.target.value)} required/>
+        </label>
+        <button type="submit">Connect</button>
+      </form>
+      {notice.text&&<p role="alert">{notice.text}</p>}
+    </section>
+  </main>;
 
   const mode=(mode:Mode)=>run(async()=>{release();setState(await api<State>('mode',{mode}));});
   const hardwareDrive=state?.simulated===false&&driveAuthorized;

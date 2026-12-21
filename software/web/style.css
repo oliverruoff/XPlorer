@@ -147,7 +147,7 @@ a { color: inherit; text-underline-offset: .25em; }
   @keyframes battery-charge { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 }
 .battery-value { position: relative; font-size: .74rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-section,.login { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: clamp(14px, 2vw, 24px); margin-bottom: 16px; min-width: 0; box-shadow: var(--shadow); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: clamp(14px, 2vw, 24px); margin-bottom: 16px; min-width: 0; box-shadow: var(--shadow); }
 
 .card-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 15px; }
 .card-title h2 { margin: 0; }
@@ -246,9 +246,15 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .imu-plots svg { display: block; width: 100%; font-size: 12px; }
 .imu-plots .plot-swatch { display: inline-block; width: 24px; margin-right: 5px; vertical-align: middle; }
 .imu-plots figure p { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; font-variant-numeric: tabular-nums; }
-.login { margin: 10vh auto; max-width: 420px; }
-.login label { display: grid; gap: 6px; }
-.login-mascot { width: 152px; display: block; margin: -5px auto 4px; }
+.login-page { display: grid; place-items: center; min-height: 100dvh; padding: 16px; text-align: center; }
+.login { display: grid; gap: 20px; width: min(100%, 420px); padding: clamp(20px, 5vw, 32px); margin: 0; }
+.login h1,.login p,.login-page > p { margin: 0; }
+.login-mascot { display: block; width: 152px; max-width: 100%; justify-self: center; }
+.login form { display: grid; gap: 12px; width: min(100%, 280px); margin: 0 auto; }
+.login label { display: grid; gap: 8px; }
+.login input,.login button { width: 100%; min-height: 44px; text-align: center; }
+.login button { border-color: var(--line); background: var(--well); }
+.login button:hover:not(:disabled) { background: var(--card); }
 .brand-icon { width: 38px; height: 38px; object-fit: contain; }
 .media-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); gap: 12px; padding: 0; list-style: none; }
 .media-items li { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; align-content: start; }
@@ -259,7 +265,6 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
   .top-bar { gap: 8px; }
   .identity { gap: 4px; }
   .header-controls { gap: 6px; }
-  .login { margin: 10vh 12px; }
 }
 @media (max-width: 430px) {
   .top-bar { padding-inline: 8px; }
