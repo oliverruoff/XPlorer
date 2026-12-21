@@ -84,6 +84,12 @@ export class Robot extends EventEmitter {
   private locationMap:Revision|null=null;
   private navigationLive:ReturnType<typeof liveMap>|null=null;
   private navigationLivePose:Pose|null=null;
+  resetLocationEvidence(){
+    this.navigationLive=null;
+    this.navigationLivePose=null;
+    this.observations=null;
+    this.previousMatch=null;
+  }
   private observations:ReturnType<typeof changes>|null=null;
   reviewMap?: (patch:string)=>Promise<boolean>;
   navigationHelp?: import('./recovery.ts').Help;

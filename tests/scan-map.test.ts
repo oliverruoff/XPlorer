@@ -44,7 +44,7 @@ test('missing returns and symmetric headings do not produce a location',()=>{
   assert.equal(scanMatcher(grid)(scan),null);
 });
 
-test('independent scans correct a continuous estimate without jumping to the scan pose',async t=>{
+test('independent scans correct a continuous estimate',async t=>{
   const grid=stationaryGrid(sample());
   assert.ok(grid);
   const map={id:'map',grid} as Revision;
@@ -61,4 +61,26 @@ test('independent scans correct a continuous estimate without jumping to the sca
   }
   assert.ok(estimator.lastFix!>0);
   assert.ok(Math.abs(estimator.pose!.x)<.10);
+});
+
+test('two consistent global scans replace a wrong room in one update',async t=>{
+  const grid=stationaryGrid(sample());
+  assert.ok(grid);
+  const map={id:'map',grid} as Revision;
+  const estimator=new LocalizationEstimator();
+  t.after(()=>estimator.close());
+  const wheels=(observedAt:number):WheelSample=>({
+    observedAt,left:0,right:0,motorDuty:[0,0],
+    pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'a'}
+  });
+  const wrong={x:5,y:-4,heading:-1};
+  estimator.anchor(wrong,map.id,wheels(0),0);
+  for(let at=200;at<=1800;at+=200){
+    estimator.predict(wheels(at),null,at);
+    await estimator.correct(map,{...sample(.55,.45,.5),yaw:0,observedAt:at},at);
+    if(at<1800)assert.deepEqual(estimator.pose,wrong);
+  }
+  assert.equal(estimator.jumps,1);
+  assert.ok(Math.hypot(estimator.pose!.x-.55,estimator.pose!.y-.45)<.2);
+  assert.ok(Math.abs(estimator.pose!.heading-.5)<.2);
 });

@@ -8,6 +8,7 @@ parentPort!.on('message',({grid,scan,estimate,recovery}:{
   grid?:Grid;scan:ScanSample;estimate:Pose;recovery:boolean
 })=>{
   if(grid)matcher=scanMatcher(grid,true);
-  const local=matcher?.(scan,estimate);
-  parentPort!.postMessage(local&&local.score>=.72?local:recovery?matcher?.(scan):null);
+  const global=recovery?matcher?.(scan):null;
+  const local=global?null:matcher?.(scan,estimate);
+  parentPort!.postMessage({hit:global??local,global:!!global});
 });

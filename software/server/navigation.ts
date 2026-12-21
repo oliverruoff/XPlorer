@@ -170,7 +170,7 @@ type NavigationIO={
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
-  read:()=>Promise<{wheels:WheelSample;scan:ScanSample;pose?:Pose}>;
+  read:()=>Promise<{wheels:WheelSample;scan:ScanSample;pose?:Pose;jumps?:number}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
   observe?:Observe;
@@ -301,7 +301,7 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
 }
 
 async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,alignAtGoal:boolean,localizationGrid:Grid,
-  live=liveMap(base,io.observe,io.movingBuffer)) {
+  live=liveMap(base,io.observe,io.movingBuffer)):Promise<number> {
   const performance=io.clock??globalThis.performance;
   // All real routes use the full controller. Only the simulator isolates features for A/B runs.
   const hardware=!io.clock;
@@ -317,7 +317,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   const map=live.map;
   const goal=path.at(-1);
   const terminal=goal&&alignAtGoal?{x:goal.x+lidarBehindAxle*Math.cos(goal.heading),y:goal.y+lidarBehindAxle*Math.sin(goal.heading)}:null;
-  const {wheels,pose:initialEstimate}=await io.read();
+  const {wheels,pose:initialEstimate,jumps:initialJumps}=await io.read();
   let origin=wheels.pose!,anchor=start;
   const segment=origin.segment;
   const wheelPose=(odometry:NonNullable<WheelSample['pose']>):Pose=>{
@@ -409,7 +409,19 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(pivotRecovery) pivotRecovery.until+=paused;
         if(retry) retry.until+=paused;
       }
-       const {scan,wheels,pose:estimate}=await io.read();
+       const {scan,wheels,pose:estimate,jumps}=await io.read();
+       if(jumps!==initialJumps&&estimate){
+         drive(0,0,'LiDAR-Positionskorrektur');
+         if(io.straightOnly||!goal)throw Error('Streckenfahrt gestoppt: LiDAR hat die Startposition korrigiert.');
+         const fresh={...base,grid:localizationGrid};
+         const updated=liveMap(fresh,io.observe,io.movingBuffer);
+         updated.update(scan,estimate);
+         const nextPath=corridor(updated.map,estimate,goal);
+         if(!nextPath)throw Error('Kein erreichbarer Weg zum Ziel nach LiDAR-Positionskorrektur');
+         io.pose(estimate);
+         io.route?.([estimate,...nextPath]);
+         return displacement+await runRoute(fresh,estimate,nextPath,signal,io,alignAtGoal,localizationGrid,updated);
+       }
       if(performance.now()>deadline) throw new Error('Maximum navigation time exceeded');
        const next=estimate??wheelPose(wheels.pose!);
       live.update(scan,next);

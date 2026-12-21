@@ -5,7 +5,6 @@ import type {Pose,Revision} from './schema.ts';
 
 const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const sinc=(angle:number)=>Math.abs(angle)<1e-6?1:Math.sin(angle)/angle;
-const limit=(value:number,max:number)=>Math.max(-max,Math.min(max,value));
 const distance=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y);
 
 export class LocalizationEstimator {
@@ -15,9 +14,7 @@ export class LocalizationEstimator {
   imuUsed=false;
   mode(now:number) {
     if(!this.pose)return 'uninitialized';
-    if((this.candidate?.count??0)>=3&&this.candidate&&
-       (Math.hypot(this.candidate.offset.x,this.candidate.offset.y)>.05||Math.abs(this.candidate.offset.heading)>.06))
-      return 'recovering';
+    if(this.globalCandidate&&now-this.globalCandidate.at<=3500)return 'recovering';
     return this.lastFix!==null&&now-this.lastFix<1000?'fused':'dead_reckoning';
   }
   private wheel:WheelSample|null=null;
@@ -30,6 +27,9 @@ export class LocalizationEstimator {
   private pending=false;
   private generation=0;
   private lastScan=-Infinity;
+  private lastGlobal=-Infinity;
+  private globalCandidate:{at:number;estimate:Pose;fix:Pose}|null=null;
+  jumps=0;
   private waitingScan:ScanSample|null=null;
   private candidate:{at:number;offset:Pose;count:number}|null=null;
 
@@ -42,6 +42,8 @@ export class LocalizationEstimator {
     this.lastFix=pose?now:null;
     this.imuUsed=false;
     this.candidate=null;
+    this.globalCandidate=null;
+    this.lastGlobal=now;
     this.lastScan=-Infinity;
     this.waitingScan=null;
   }
@@ -55,6 +57,8 @@ export class LocalizationEstimator {
   discardCorrection() {
     this.generation++;
     this.candidate=null;
+    this.globalCandidate=null;
+    this.waitingScan=null;
   }
 
   predict(wheel:WheelSample|null,imu:ImuSample|null,now:number) {
@@ -125,8 +129,11 @@ export class LocalizationEstimator {
       heading:wrap(start.pose.heading+fraction*wrap(end.pose.heading-start.pose.heading))
     };
     const prior=this.candidate;
-    const recovery=now-(this.lastFix??0)>4000||!!prior&&Math.hypot(prior.offset.x,prior.offset.y)>.25;
-    if(recovery&&scan.observedAt-this.lastScan<1000)return;
+    // A plausible local match in a similar room must never suppress global checks.
+    const recovering=this.globalCandidate!==null||now-(this.lastFix??0)>1000;
+    const recovery=scan.observedAt-this.lastGlobal>=(recovering?500:2500);
+    if(this.globalCandidate&&!recovery)return;
+    if(recovery)this.lastGlobal=scan.observedAt;
     this.lastScan=scan.observedAt;
     if(!this.worker){
       const worker=this.worker=new Worker(new URL('./localization-worker.ts',import.meta.url));
@@ -143,12 +150,12 @@ export class LocalizationEstimator {
     this.pending=true;
     return new Promise<void>(resolve=>{
       const onExit=()=>{worker.off('message',onMatch);resolve();};
-      const onMatch=(hit:{pose:Pose;score:number}|null)=>{
+      const onMatch=({hit,global}:{hit:{pose:Pose;score:number}|null;global:boolean})=>{
         worker.off('exit',onExit);
         this.pending=false;
         const latest=this.history.at(-1)?.at;
         if(this.generation===generation&&latest!==undefined&&latest-scan.observedAt<=1500)
-          this.applyCorrection(estimate,hit,scan.observedAt,latest,prior);
+          this.applyCorrection(estimate,hit,scan.observedAt,latest,prior,global);
         resolve();
       };
       worker.once('exit',onExit);
@@ -159,23 +166,43 @@ export class LocalizationEstimator {
   }
 
   private applyCorrection(estimate:Pose,hit:{pose:Pose;score:number}|null,observedAt:number,now:number,
-    prior:LocalizationEstimator['candidate']) {
+    prior:LocalizationEstimator['candidate'],global:boolean) {
     if(!this.pose)return;
-    if(!hit||hit.score<.72){this.candidate=null;return;}
+    if(!hit||hit.score<(global?.68:.72)){
+      this.candidate=null;
+      if(this.globalCandidate&&observedAt-this.globalCandidate.at>3500)this.globalCandidate=null;
+      return;
+    }
     const offset={x:hit.pose.x-estimate.x,y:hit.pose.y-estimate.y,heading:wrap(hit.pose.heading-estimate.heading)};
-    const large=Math.hypot(offset.x,offset.y)>.05||Math.abs(offset.heading)>.06;
-    const agrees=prior&&observedAt-prior.at<=1500&&distance(prior.offset,offset)<.04&&
-      Math.abs(wrap(prior.offset.heading-offset.heading))<.045;
-    this.candidate={at:observedAt,offset,count:agrees?prior.count+1:1};
-    if(this.candidate.count<(large?(Math.hypot(offset.x,offset.y)>.25?5:3):2))return;
-    const seconds=Math.min(1,(observedAt-prior!.at)/1000);
-    const length=Math.hypot(offset.x,offset.y);
-    const gain=Math.min(.35,length>0?.10*seconds/length:.35);
-    const turn=limit(.30*offset.heading,.15*seconds);
+    const large=distance(hit.pose,estimate)>.12||Math.abs(offset.heading)>.15;
+    if(global&&large){
+      const preceding=this.globalCandidate;
+      this.globalCandidate={at:observedAt,estimate,fix:hit.pose};
+      this.candidate=null;
+      if(!preceding||observedAt-preceding.at>3500)return;
+      // Compare independent scans in the same frame, including motion since the first scan.
+      const angle=wrap(preceding.fix.heading-preceding.estimate.heading);
+      const dx=estimate.x-preceding.estimate.x,dy=estimate.y-preceding.estimate.y;
+      const predicted={x:preceding.fix.x+dx*Math.cos(angle)-dy*Math.sin(angle),
+        y:preceding.fix.y+dx*Math.sin(angle)+dy*Math.cos(angle),heading:wrap(estimate.heading+angle)};
+      if(distance(predicted,hit.pose)>.15||Math.abs(wrap(predicted.heading-hit.pose.heading))>.13)return;
+      this.jumps++;
+    }else{
+      if(!global&&this.globalCandidate&&observedAt-this.globalCandidate.at<=3500)return;
+      this.globalCandidate=null;
+      const agrees=prior&&observedAt-prior.at<=1500&&distance(prior.offset,offset)<.04&&
+        Math.abs(wrap(prior.offset.heading-offset.heading))<.045;
+      this.candidate={at:observedAt,offset,count:agrees?prior.count+1:1};
+      if(this.candidate.count<(large?3:2))return;
+      if(large)this.jumps++;
+    }
+    this.globalCandidate=null;
+    this.candidate=null;
+    const turn=offset.heading;
     const transform=(pose:Pose):Pose=>{
       const x=pose.x-estimate.x,y=pose.y-estimate.y;
-      return {x:estimate.x+gain*offset.x+x*Math.cos(turn)-y*Math.sin(turn),
-        y:estimate.y+gain*offset.y+x*Math.sin(turn)+y*Math.cos(turn),heading:wrap(pose.heading+turn)};
+      return {x:hit.pose.x+x*Math.cos(turn)-y*Math.sin(turn),
+        y:hit.pose.y+x*Math.sin(turn)+y*Math.cos(turn),heading:wrap(pose.heading+turn)};
     };
     this.pose=transform(this.pose);
     this.history=this.history.map(frame=>({at:frame.at,pose:transform(frame.pose)}));

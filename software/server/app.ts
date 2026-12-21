@@ -55,6 +55,7 @@ export async function createApp(options:Options) {
   const robot=new Robot(new Store(activeDataDirectory(options.directory)),options.simulated);
   const localization=new LocalizationEstimator();
   let publishedPose=robot.pose;
+  let publishedJumps=0;
   let localizationMap:ReturnType<typeof robot.store.revision>|null=null;
   const suppressLidarFixes=process.env.XPLORER_TEST_NO_LIDAR_FIX==='1';
   let lastRangeScan:ScanSample|null=null;
@@ -150,6 +151,11 @@ export async function createApp(options:Options) {
      if(robot.pose!==publishedPose||robot.revision!==localization.revision)
        localization.anchor(robot.pose,robot.revision,encoders,now);
      robot.pose=localization.predict(encoders,sample,now);
+     if(localization.jumps!==publishedJumps){
+       publishedJumps=localization.jumps;
+       navigationDuty=[0,0];
+       robot.resetLocationEvidence();
+     }
      const inMotion=moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0);
      if(robot.pose&&robot.revision&&hasLidarRanges(rawScan)&&!activeDrive?.corner&&!activeDrive?.dockExit&&robot.mode!=='setup'&&!suppressLidarFixes){
        if(localizationMap?.id!==robot.revision)localizationMap=robot.store.revision(robot.revision);
@@ -278,11 +284,11 @@ export async function createApp(options:Options) {
               throw Error('Ladefahrt gestoppt: Sensor- oder Antriebsausfall.');
             const pose=robot.revision===map.id?robot.pose:null;
             if(!pose)throw Error('Navigation gestoppt: Positionskontinuität verloren.');
-            if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)return {scan,wheels,pose};
+            if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)return {scan,wheels,pose,jumps:publishedJumps};
             navigationDuty=[0,0];
             if(performance.now()>=deadline)throw Error('Navigation gestoppt: keine stabilen Rad- und LiDAR-Daten im Stand');
             if(driveReady&&wheels?.curveReady&&scan&&!run.stopRequired&&!wasDriving&&!drivePending&&
-              run.refresh.ready(wheels,scan,Math.max(since,run.stoppedAt)))return {scan,wheels,pose};
+              run.refresh.ready(wheels,scan,Math.max(since,run.stoppedAt)))return {scan,wheels,pose,jumps:publishedJumps};
             await delay(15,undefined,{signal});
           }
         },
