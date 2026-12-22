@@ -8,6 +8,24 @@ int main() {
   assert(parseDuty("V 108 -180", l, r, 'V'));
   assert(!parseDuty("D 108 -180", l, r, 'V'));
   assert(!parseDuty("V 181 0", l, r, 'V'));
+  for (int dir : {-1, 1}) {
+    WheelDrive sync;
+    int a = 85 * dir, b = a;
+    sync.synchronize(a,b,0xfffffff0u,0xfffffff0u);
+    assert(a == b);
+    sync.synchronize(a,b,0xfffffff0u - 100 * dir,0xfffffff0u + 120 * dir);
+    assert(std::abs(a) < 85 && b == 90 * dir && std::abs(a-b) <= 40);
+    a = b = 85 * dir;
+    sync.synchronize(a,b,0xfffffff0u - 360 * dir,0xfffffff0u + 350 * dir);
+    assert(a == b);
+    b = 60 * dir;
+    sync.synchronize(a,b,1,1);
+    assert(a == 85 * dir && b == 60 * dir);
+    a = b = 180 * dir;
+    sync.synchronize(a,b,1,1);
+    sync.synchronize(a,b,1 - 200 * dir,1 + 100 * dir);
+    assert(a == 180 * dir && b == 156 * dir);
+  }
   WheelDrive d;
   d.update(120, 120, 0, 0, 0);
   assert(d.left.duty == 85 && d.right.duty == 90);

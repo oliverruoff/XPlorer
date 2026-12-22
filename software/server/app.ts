@@ -1565,7 +1565,9 @@ export async function createApp(options:Options) {
     if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
     const dockDrive=!!(run?.corner||run?.dockExit);
     if(dockDrive&&!wheels?.velocityMode)left=right=0;
-    if(!gesture&&!legacyDrive&&(run?.dockExit||!robot.navigating&&manualLease))
+    // Firmware wheel synchronization requires equal velocity requests. Never
+    // run the slower host heading loop in parallel with that controller.
+    if(process.env.XPLORER_ESP_LINE_HOLD!=='1'&&!gesture&&!legacyDrive&&(run?.dockExit||!robot.navigating&&manualLease))
       [left,right]=lineHold.update(left,right,wheels,Date.now());
     else lineHold.update(0,0,null,0);
     const curve=!!run&&!run.corner&&left>0&&right>0&&left!==right;
