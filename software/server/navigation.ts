@@ -308,6 +308,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   const enabled=(name:string)=>hardware||typeof process!=='undefined'&&process.env['XPLORER_SIM_'+name]==='1';
   const flow=enabled('FLOW');
   const curves=enabled('CURVES');
+  const localYaw=hardware&&process.env.XPLORER_ESP_LINE_HOLD==='1';
   const rollingFix=enabled('ROLLING')?new RollingFix():null;
   const ramp=enabled('RAMP');
   let rollingFixes=0;
@@ -684,7 +685,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const now=performance.now();
       // Keep rolling through small tracking errors on a clear leg. Check the
       // actual heading, not the desired one, and leave the final approach precise.
-      if(flow&&motion==='forward'&&!arrived&&!bend&&!bending&&!protectedPath&&!retry&&!assist&&
+      if(!localYaw&&flow&&motion==='forward'&&!arrived&&!bend&&!bending&&!protectedPath&&!retry&&!assist&&
         !rescanTurn&&blockedSince===null&&remaining>.55&&Math.abs(error)<=.20&&
         Math.abs(Math.sin(wrap(bearing-pose.heading))*distance(aim,reference))<=.06) {
         const ahead={
@@ -726,7 +727,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const approach=final&&!align&&remaining<1&&remaining>.55&&Math.abs(error)>.06&&
         Math.abs(Math.sin(bearing-pose.heading)*distance(aim,reference))>.03&&
         (distance(pose,progressPose)>.01||now-lastRolling<=140);
-      const followBend=(bending||approach)&&flow&&curves&&motion==='forward'&&forwardDuty>0&&now-lastProgress<350&&
+      const followBend=(bending||approach||localYaw)&&flow&&curves&&motion==='forward'&&forwardDuty>0&&now-lastProgress<350&&
         !bend&&!arrived&&!protectedPath&&!rugs.length&&!retry&&!assist&&blockedSince===null&&
         remaining>.55&&Math.abs(error)>.045&&Math.abs(error)<.40&&
         !scanObstruction(scan,error)&&!scanObstruction(scan,null,driveSpeeds.fast.maxDuty)

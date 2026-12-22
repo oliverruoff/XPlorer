@@ -3,6 +3,7 @@
 #include <Wire.h>
 #include <soc/gpio_struct.h>
 #include "drive.h"
+#include "yaw_control.h"
 
 namespace {
 // Physical left/right order, consistent with the dashboard encoder labels.
@@ -14,7 +15,13 @@ constexpr int leftA = 39, leftB = 35, rightA = 17, rightB = 33;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
 DRAM_ATTR const int8_t direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 constexpr int driveProtocol = 3;
+#ifdef XPLORER_ENCODER_ONLY
+constexpr bool useYawControl = false;
+#else
+constexpr bool useYawControl = true;
+#endif
 WheelDrive drive;
+YawControl yaw;
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
 volatile uint32_t leftTicks = 0, rightTicks = 0;
 volatile uint32_t leftTravel = 0, rightTravel = 0;
@@ -25,6 +32,16 @@ char line[32];
 size_t length = 0;
 bool discard = false;
 uint32_t lastTelemetry = 0;
+uint32_t lastControl = 0;
+uint8_t imu[14] = {};
+bool imuConfigured = false, imuOk = false;
+bool motorsActive = false;
+#ifdef XPLORER_PWM_DIAGNOSTIC
+bool diagnosticPwm = false;
+constexpr uint32_t telemetryPeriodMs = 40;
+#else
+constexpr uint32_t telemetryPeriodMs = 100;
+#endif
 
 uint8_t IRAM_ATTR encoderState(int a, int b) {
   const uint32_t upper = GPIO.in1.val;
@@ -63,6 +80,18 @@ bool readRegisters(int address, int reg, uint8_t* data, uint8_t size) {
 }
 int16_t signedWord(const uint8_t* data) { return int16_t((uint16_t(data[0]) << 8) | data[1]); }
 
+bool configureImu() {
+  Wire.beginTransmission(imuAddress);
+  Wire.write(0x6b);
+  Wire.write(0);
+  if (Wire.endTransmission() != 0) return false;
+  Wire.beginTransmission(imuAddress);
+  Wire.write(0x1a);
+  Wire.write(3);  // 44 Hz gyro low-pass filter.
+  Wire.write(0);  // ±250 degrees/s.
+  return Wire.endTransmission() == 0;
+}
+
 void telemetry(uint32_t now) {
   unsigned long left, right, la, lb, ra, rb, leftMoved, rightMoved;
   portENTER_CRITICAL(&encoderLock);
@@ -75,10 +104,11 @@ void telemetry(uint32_t now) {
   leftMoved = leftTravel;
   rightMoved = rightTravel;
   portEXIT_CRITICAL(&encoderLock);
-  uint8_t imu[14], bus[2], shunt[2];
-  const bool imuOk = readRegisters(imuAddress, 0x3b, imu, sizeof imu);
+  uint8_t bus[2], shunt[2];
   const bool powerOk = readRegisters(powerAddress, 2, bus, 2) && readRegisters(powerAddress, 1, shunt, 2);
-  Serial.printf("T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d %d %d %.2f\n",
+  char packet[224];
+  const int size = snprintf(packet, sizeof packet,
+    "T %lu %lu %d %d %d %d %d %d %.4f %.4f %d %lu %lu %lu %lu %lu %lu %lu %d %d %d %.2f\n",
     left, right, imuOk, powerOk,
     imuOk ? signedWord(imu) : 0, imuOk ? signedWord(imu + 2) : 0,
     imuOk ? signedWord(imu + 4) : 0, imuOk ? signedWord(imu + 12) : 0,
@@ -87,6 +117,9 @@ void telemetry(uint32_t now) {
     static_cast<unsigned long>(now), la, lb, ra, rb, leftMoved, rightMoved,
     int(ledcRead(0)) - int(ledcRead(1)), int(ledcRead(3)) - int(ledcRead(2)),
     imuOk ? signedWord(imu + 6) : 0, temperatureRead());
+  if (size > 0 && size < int(sizeof packet) && Serial.availableForWrite() >= size) {
+    Serial.write(reinterpret_cast<const uint8_t*>(packet), size);
+  }
 }
 
 void consume(char c) {
@@ -101,6 +134,13 @@ void consume(char c) {
   }
   line[length] = 0;
   int left, right;
+#ifdef XPLORER_PWM_DIAGNOSTIC
+  diagnosticPwm = !discard && parseDuty(line, left, right, 'P') &&
+                  left >= 0 && right >= 0 && left <= 130 && right <= 130;
+  if (diagnosticPwm) {
+    lease.update(left, right, millis());
+  } else
+#endif
   if (!discard && parseDuty(line, left, right, 'V')) {
     lease.update(left, right, millis());
   }
@@ -131,11 +171,9 @@ void setup() {
   attachInterrupt(rightA, rightInterrupt, CHANGE);
   attachInterrupt(rightB, rightInterrupt, CHANGE);
   Wire.begin(21, 22);
-  Wire.setTimeOut(10);
-  Wire.beginTransmission(imuAddress);
-  Wire.write(0x6b);
-  Wire.write(0);
-  Wire.endTransmission();
+  Wire.setTimeOut(3);
+  imuConfigured = configureImu();
+  Serial.setTxBufferSize(512);
   Serial.begin(115200);
 }
 
@@ -143,14 +181,46 @@ void loop() {
   for (int budget = 32; budget && Serial.available(); budget--) consume(char(Serial.read()));
   const uint32_t now = millis();
   lease.tick(now);
-  portENTER_CRITICAL(&encoderLock);
-  const uint32_t a = leftTicks, b = rightTicks;
-  portEXIT_CRITICAL(&encoderLock);
-  drive.update(lease.left, lease.right, a, b, now);
-  motor(0, drive.left.duty);
-  // The right motor is mounted opposite to the left motor.
-  motor(2, -drive.right.duty);
-  if (now - lastTelemetry >= 100 && Serial.availableForWrite() >= 96) {
+  const uint32_t dt = now - lastControl;
+  if (!lease.left && !lease.right && (motorsActive || drive.fault)) {
+    drive.update(0, 0, 0, 0, now);
+    motor(0, 0);
+    motor(2, 0);
+    motorsActive = false;
+    yaw.tracking = false;
+    yaw.headingError = 0;
+    yaw.rateBias = 0;
+  }
+  if (dt >= 20) {
+    lastControl = now;
+    imuOk = imuConfigured && readRegisters(imuAddress, 0x3b, imu, sizeof imu);
+    lease.tick(millis());
+    int leftDuty, rightDuty;
+#ifdef XPLORER_PWM_DIAGNOSTIC
+    if (diagnosticPwm) {
+      drive.update(0, 0, 0, 0, now);
+      leftDuty = lease.left;
+      rightDuty = lease.right;
+    } else
+#endif
+    {
+      portENTER_CRITICAL(&encoderLock);
+      const uint32_t a = leftTicks, b = rightTicks, aTravel = leftTravel, bTravel = rightTravel;
+      portEXIT_CRITICAL(&encoderLock);
+      int trim;
+      const float wheelDifference = drive.right.speed * .084f - drive.left.speed * .0864f;
+      const bool yawReady = yaw.update(lease.left, lease.right, bTravel, aTravel,
+                                       imuOk, signedWord(imu + 12), dt, wheelDifference, trim);
+      drive.update(lease.left, lease.right, a, b, now, useYawControl && yawReady, trim, true);
+      leftDuty = drive.leftDuty;
+      rightDuty = drive.rightDuty;
+    }
+    motor(0, leftDuty);
+    // The right motor is mounted opposite to the left motor.
+    motor(2, -rightDuty);
+    motorsActive = leftDuty || rightDuty;
+  }
+  if (now - lastTelemetry >= telemetryPeriodMs && now - lastControl < 10) {
     lastTelemetry = now;
     telemetry(now);
   }

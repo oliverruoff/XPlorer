@@ -17,14 +17,23 @@ export function pivotWheelDuty(angular:number,magnitude:number=driveSpeeds.fast.
   return [-duty,duty];
 }
 
-export function manualWheelDuty(linear:number,angular:number,profile:DriveSpeed):[number,number] {
+export function manualWheelDuty(linear:number,angular:number,profile:DriveSpeed,legacy=false):[number,number] {
   const {maxDuty}=driveSpeeds[profile];
   if(!linear) return pivotWheelDuty(angular);
   const direction=Math.sign(linear);
   if(!angular) return [direction*maxDuty,direction*maxDuty];
 
   const turn=Math.min(1,Math.abs(angular)/.55);
-  const leftInside=angular*linear>0;
+  // Steering chooses the inside wheel regardless of travel direction.
+  // In reverse, the rear leads into the turn and the nose swings outward.
+  const leftInside=angular>0;
+  if(!legacy){
+    // Velocity setpoints already account for the differences between motors.
+    // Keep the outside wheel at the selected speed and mirror the inside wheel.
+    const outside=direction*maxDuty;
+    const inside=direction*Math.round(maxDuty*(1-.28*turn));
+    return leftInside?[inside,outside]:[outside,inside];
+  }
   const inside=1-.12*turn;
   const outside=1+.24*turn;
   const [left,right]=wheelDuty[profile];

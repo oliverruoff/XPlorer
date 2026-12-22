@@ -1492,7 +1492,8 @@ export async function createApp(options:Options) {
           if(teaching?.controller&&teaching.controller!==id)throw Error('Ein anderer Controller nimmt gerade auf.');
           if(teaching)teaching.controller=id;
           const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
-          const [left,right]=manualWheelDuty(linear,angular,profile);
+          const [left,right]=manualWheelDuty(linear,angular,profile,
+            legacyDrive||!options.simulated&&!wheels?.velocityMode);
           if(!manualLease&&(left||right))robot.dockActivity();
           manualLease={id,left,right,until:now+200};
           if(lidarPowered)lidarLastUse=now;
@@ -1565,9 +1566,10 @@ export async function createApp(options:Options) {
     if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
     const dockDrive=!!(run?.corner||run?.dockExit);
     if(dockDrive&&!wheels?.velocityMode)left=right=0;
-    // Firmware wheel synchronization requires equal velocity requests. Never
-    // run the slower host heading loop in parallel with that controller.
-    if(process.env.XPLORER_ESP_LINE_HOLD!=='1'&&!gesture&&!legacyDrive&&(run?.dockExit||!robot.navigating&&manualLease))
+    // Keep the dock exit's low-speed correction. With the new firmware,
+    // an ordinary manual straight command keeps its heading on the ESP32.
+    if(!gesture&&!legacyDrive&&(run?.dockExit||
+      process.env.XPLORER_ESP_LINE_HOLD!=='1'&&!robot.navigating&&manualLease))
       [left,right]=lineHold.update(left,right,wheels,Date.now());
     else lineHold.update(0,0,null,0);
     const curve=!!run&&!run.corner&&left>0&&right>0&&left!==right;

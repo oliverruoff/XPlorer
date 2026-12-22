@@ -10,12 +10,16 @@ import {driveRoute,scanObstruction} from '../software/server/navigation.ts';
 
 const token='local-testing-token';
 
-test('manual steering counter-rotates both wheels and keeps loaded duties during curves',()=>{
+test('manual velocity curves mirror each other in both travel directions and preserve legacy PWM',()=>{
   assert.deepEqual(manualWheelDuty(0,.55,'slow'),[-132,132]);
   assert.deepEqual(manualWheelDuty(0,-.55,'slow'),[132,-132]);
   assert.deepEqual(manualWheelDuty(.12,0,'slow'),[108,108]);
-  assert.deepEqual(manualWheelDuty(.12,.55,'slow'),[116,112]);
-  assert.deepEqual(manualWheelDuty(-.1,.55,'slow'),[-164,-79]);
+  assert.deepEqual(manualWheelDuty(.12,.55,'slow'),[78,108]);
+  assert.deepEqual(manualWheelDuty(.12,-.55,'slow'),[108,78]);
+  assert.deepEqual(manualWheelDuty(-.1,.55,'slow'),[-78,-108]);
+  assert.deepEqual(manualWheelDuty(-.1,-.55,'slow'),[-108,-78]);
+  assert.deepEqual(manualWheelDuty(.12,.55,'slow',true),[116,112]);
+  assert.deepEqual(manualWheelDuty(-.1,.55,'slow',true),[-116,-112]);
   assert.deepEqual(manualWheelDuty(0,0,'slow'),[0,0]);
 });
 
