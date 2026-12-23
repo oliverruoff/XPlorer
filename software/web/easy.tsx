@@ -352,7 +352,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          {!needsWake&&!waking&&previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
           <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
             {previewError==='Kein erreichbarer Weg zum Ziel'&&
-              <button disabled={!enabled||!goal} onClick={()=>void startNavigation(true)}>Losfahren, sobald der Weg frei ist</button>}
+              <button disabled={!enabled||!goal} onClick={()=>void startNavigation(true)}>{hardware?'Fahrt versuchen':'Losfahren, sobald der Weg frei ist'}</button>}
             <button disabled={!enabled||(!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
              {needsWake?'Aufwecken und losfahren':'Losfahren'}
            </button></div>

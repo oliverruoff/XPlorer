@@ -1,8 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {rooms,homePlan,simulate,scenarios} from '../software/sim/world.ts';
-import {driveRoute} from '../software/server/navigation.ts';
+import {chooseLidarEscape,driveRoute} from '../software/server/navigation.ts';
 import {Recovery} from '../software/server/recovery.ts';
+
+test('LiDAR escape chooses a visible opening independently of occupied map cells',()=>{
+  const {map}=homePlan(0,1);
+  const start={x:0,y:0,heading:0};
+  const blockedMap={...map,annotations:[],grid:{...map.grid,cells:map.grid.cells.map(()=>100)}};
+  const observedAt=Date.now();
+  const ranges=Array.from({length:360},(_,bin)=>Math.abs(bin-220)<=24?2:.8);
+  const scan={yaw:0,ranges,observedAt};
+  const escape=chooseLidarEscape(blockedMap,start,scan);
+  assert.ok(escape);
+  assert.ok(Math.abs(escape.turn-40*Math.PI/180)<1e-8);
+  assert.equal(escape.travel,.5);
+  assert.equal(chooseLidarEscape(blockedMap,start,{...scan,ranges:ranges.map((_,bin)=>bin===220?2:null)}),undefined);
+  const keepOut={kind:'keep-out' as const,name:'Treppe',vertices:[
+    {x:-.3,y:-.3},{x:.3,y:-.3},{x:.3,y:.3},{x:-.3,y:.3}
+  ]};
+  assert.equal(chooseLidarEscape({...blockedMap,annotations:[keepOut]},start,scan),undefined);
+});
+
+test('a stopped LiDAR escape replans from its confirmed off-track position',async()=>{
+  const start={x:0,y:0,heading:0},goal={...start,x:1};
+  const offTrack={...start,x:.25,y:.04};
+  const map={id:'sim',floor:'lab',annotations:[],grid:{
+    width:80,height:80,resolution:.05,origin:{x:-2,y:-2},cells:Array(6400).fill(0)
+  }};
+  let time=0,pose=start,duty:[number,number]=[0,0],routes=0;
+  const replanned=new Error('normal route ready');
+  await assert.rejects(driveRoute(map,start,[],new AbortController().signal,{
+    lidarEscape:true,failure:{goal,error:new Error('Kein erreichbarer Weg zum Ziel')},
+    clock:{now:()=>time,advance:async ms=>{time+=ms;if(duty[0]>0)pose=offTrack;}},
+    drive:(left,right)=>{duty=[left,right];},
+    pose:()=>{},
+    read:async()=>({pose,scan:{yaw:0,ranges:Array(360).fill(2),observedAt:time},wheels:{
+      left:0,right:0,observedAt:time,motorDuty:duty,velocityMode:true,
+      pose:{x:pose.x,y:pose.y,yaw:pose.heading,track:.18,calibrated:true,segment:'test'}
+    }}),
+    route:points=>{
+      if(++routes!==2)return;
+      assert.deepEqual(duty,[0,0]);
+      assert.deepEqual(points[0],offTrack);
+      assert.deepEqual(points.at(-1),goal);
+      throw replanned;
+    }
+  }),replanned);
+});
 
 test('Erdgeschoss_v1: all 56 directed room pairs have a plan',()=>{
   assert.equal(rooms.length,8);

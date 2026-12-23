@@ -249,6 +249,7 @@ export async function createApp(options:Options) {
         straightOnly:robot.job?.action==='drive-distance'||dockStraight,
          dockStraight,corner,dockExit,contactSeen,dockFootprint,dockLocalTurn,suppressDockFixes:suppressLidarFixes,
          noProgressSeconds,preciseArrival,
+         lidarEscape:robot.job?.action==='navigate-point'||robot.job?.action==='navigate-to',
         failure,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{

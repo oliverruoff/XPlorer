@@ -168,6 +168,13 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 
 class NoTravelProgress extends Error {}
 class RecoveryBlocked extends Error {}
+class EscapeTrackDeviation extends Error {
+  readonly displacement:number;
+  constructor(displacement:number){
+    super('LiDAR-Ausweichfahrt gestoppt: Roboter hat die geprüfte Spur verlassen.');
+    this.displacement=displacement;
+  }
+}
 const recoverableNavigationError=(error:unknown):error is Error=>error instanceof Error&&(
   error instanceof NoTravelProgress||error instanceof RecoveryBlocked||
   /^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message));
@@ -184,6 +191,7 @@ type NavigationIO={
   suppressDockFixes?:boolean;
   clock?:{now:()=>number;advance:(ms:number)=>Promise<void>};
   help?:Help;
+  lidarEscape?:boolean;
   noProgressSeconds?:number;
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
@@ -208,13 +216,55 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     if(sample.wheels.pose?.segment!==originalSegment)throw new Error('Wheel odometry reset');
     return sample;
   },pose:(p:Pose)=>{pose=p;io.pose(p);}};
+  let displaced=0;
   try {
     if(io.failure){io.drive(0,0);throw io.failure.error;}
     return await runRoute(map,start,path,signal,track,alignAtGoal,localizationGrid);
   }
   catch(error){
     // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
-    if(io.straightOnly||!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
+    if(io.straightOnly||!goal||signal.aborted||!(error instanceof Error))throw error;
+    if(io.lidarEscape&&recoverableNavigationError(error)){
+      const live=liveMap(map,io.observe,io.movingBuffer);
+      const visited:Pose[]=[];
+      let failure=error;
+      for(let attempt=0;attempt<3;attempt++){
+        const stopped=await stationaryEscapeSample(track,signal);
+        pose=stopped.pose;
+        visited.push(pose);
+        const escape=chooseLidarEscape(map,pose,stopped.scan,visited);
+        if(!escape)throw new Error(`${failure.message} · Kein ausreichend sichtbarer, freier LiDAR-Ausweg.`);
+        const turned=exitPose(pose,{turn:escape.turn});
+        io.route?.([pose,turned,exitPose(turned,{distance:-escape.travel})]);
+        if(escape.turn)await driveEscapeStep(map,track,signal,stopped,{turn:escape.turn});
+        const aligned=await escapeSample(track,signal);
+        // The stopping sweep allows a small overshoot. Recheck the entire
+        // straight leg from the actual stopped pose before commanding motion.
+        if(distance(aligned.pose,turned)>.035||Math.abs(wrap(aligned.pose.heading-turned.heading))>.085)
+          throw Error('LiDAR-Ausweichfahrt gestoppt: Drehziel nicht sicher erreicht.');
+        try{
+          displaced+=await driveEscapeStep(map,track,signal,aligned,{distance:-escape.travel});
+        }catch(error){
+          if(!(error instanceof EscapeTrackDeviation))throw error;
+          displaced+=error.displacement;
+          failure=error;
+        }
+        const settled=await stationaryEscapeSample(track,signal);
+        track.pose(settled.pose);
+        live.update(settled.scan,pose);
+        const next=await replanCorridor(live.map,pose,goal,.22,signal);
+        if(!next)continue;
+        io.route?.([pose,...next]);
+        try{
+          return displaced+await runRoute(map,pose,next,signal,track,alignAtGoal,localizationGrid,live);
+        }catch(error){
+          if(signal.aborted||!recoverableNavigationError(error))throw error;
+          failure=error;
+        }
+      }
+      throw new Error(`LiDAR-Ausweichfahrt nach drei Versuchen beendet: ${failure.message}`);
+    }
+    if(!io.help)throw error;
     const budget=AbortSignal.timeout(io.preciseArrival?600_000:180_000);
     const recoverySignal=AbortSignal.any([signal,budget]);
     const decision=await io.help({error:error.message,pose,goal,revision:map.id},recoverySignal);
@@ -314,6 +364,122 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     }
     throw error;
   }
+}
+
+type EscapeStep={turn:number}|{distance:number};
+
+function escapeClear(map:Revision,start:Pose,scan:ScanSample,step:EscapeStep) {
+  const turning='turn' in step;
+  const direction=turning||step.distance<0?1:-1;
+  const sweep=turning?exitSweep(start,withStoppingRoom(step)):
+    dockEntrySweep(start,exitPose(start,{distance:step.distance-direction*.06}));
+  if(sweep.some(p=>protectedPoint(map,p)))return false;
+  const c=Math.cos(start.heading),s=Math.sin(start.heading);
+  return !scanObstruction(scan,turning?step.turn:null,undefined,direction,(x,y)=>
+    sweep.some(p=>inExitFootprint(p,start.x+x*c-y*s,start.y+x*s+y*c,.012)));
+}
+
+export function chooseLidarEscape(map:Revision,start:Pose,scan:ScanSample,visited:Pose[]=[]){
+  if(scan.yaw===null)return;
+  const yaw=scan.yaw;
+  const candidates=Array.from({length:36},(_,index)=>{
+    const angle=wrap(index*Math.PI/18);
+    const bin=Math.round((angle-yaw)*180/Math.PI)+180;
+    // Require returns across the opening, not one long ray between obstacles.
+    const opening=Math.min(...[-24,-16,-8,0,8,16,24].map(offset=>Math.max(
+      ...[-2,-1,0,1,2].map(delta=>scan.ranges[(bin+offset+delta+720)%360]??0))));
+    const reverse=index===18;
+    return {opening,turn:reverse?0:angle,travel:(reverse?-1:1)*Math.min(.5,opening*.25)};
+  }).sort((a,b)=>b.opening-a.opening||Math.abs(a.turn)-Math.abs(b.turn));
+  for(const candidate of candidates){
+    if(Math.abs(candidate.travel)<.12)break;
+    const {turn,travel}=candidate;
+    const aligned=exitPose(start,{turn});
+    const target=exitPose(aligned,{distance:-travel});
+    if(visited.some(previous=>distance(previous,target)<.11))continue;
+    if(turn&&!escapeClear(map,start,scan,{turn}))continue;
+    // Transform points from the same stationary scan into the proposed lane.
+    // Coverage is checked again from the actual aligned position before driving.
+    const sweep=dockEntrySweep(aligned,exitPose(aligned,{distance:-travel-Math.sign(travel)*.06}));
+    if(sweep.some(p=>protectedPoint(map,p)))continue;
+    const c=Math.cos(start.heading),s=Math.sin(start.heading);
+    if(scanObstruction(scan,turn||null,undefined,travel>0?1:-1,(x,y)=>
+      sweep.some(p=>inExitFootprint(p,start.x+x*c-y*s,start.y+x*s+y*c,.012))))continue;
+    return candidate;
+  }
+}
+
+async function escapeSample(io:NavigationIO,signal:AbortSignal){
+  signal.throwIfAborted();
+  const sample=await io.read();
+  signal.throwIfAborted();
+  if(!sample.pose||!sample.wheels.pose?.calibrated||!sample.wheels.velocityMode)
+    throw Error('LiDAR-Ausweichfahrt gestoppt: Position oder Radodometrie nicht verfügbar.');
+  return {...sample,pose:sample.pose,wheel:sample.wheels.pose};
+}
+
+async function stationaryEscapeSample(io:NavigationIO,signal:AbortSignal){
+  io.drive(0,0);
+  let parked:Awaited<ReturnType<typeof escapeSample>>|undefined;
+  for(let attempt=0;attempt<30;attempt++){
+    const sample=await escapeSample(io,signal);
+    if(sample.wheels.motorDuty?.every(duty=>duty===0)){
+      if(!parked||sample.jumps!==parked.jumps||distance(sample.pose,parked.pose)>.025||
+        Math.abs(wrap(sample.pose.heading-parked.pose.heading))>.045||distance(sample.wheel,parked.wheel)>.004||
+        Math.abs(wrap(sample.wheel.yaw-parked.wheel.yaw))>.025)parked=sample;
+      else if(sample.scan.observedAt>parked.scan.observedAt&&sample.wheels.observedAt>parked.wheels.observedAt)return sample;
+    }else parked=undefined;
+    if(io.clock)await io.clock.advance(50);else await sleep(50,undefined,{signal});
+  }
+  throw Error('LiDAR-Ausweichfahrt gestoppt: Stillstand nicht bestätigt.');
+}
+
+async function driveEscapeStep(map:Revision,io:NavigationIO,signal:AbortSignal,
+  start:Awaited<ReturnType<typeof escapeSample>>,step:EscapeStep){
+  const turning='turn' in step,amount=turning?step.turn:step.distance;
+  const sign=Math.sign(amount),length=Math.abs(amount);
+  const now=io.clock?.now??(()=>performance.now());
+  const deadline=now()+14_000;
+  const c=Math.cos(start.pose.heading),s=Math.sin(start.pose.heading);
+  const rotation=start.pose.heading-start.wheel.yaw;
+  let best=0,lastProgress=now(),stoppedAt:number|undefined;
+  let stopping=false;
+  try{
+    while(now()<deadline){
+      const sample=await escapeSample(io,signal);
+      const yaw=wrap(sample.wheel.yaw-start.wheel.yaw);
+      const dx=sample.wheel.x-start.wheel.x,dy=sample.wheel.y-start.wheel.y;
+      const x=dx*Math.cos(rotation)-dy*Math.sin(rotation),y=dx*Math.sin(rotation)+dy*Math.cos(rotation);
+      const progress=turning?sign*yaw:-sign*(x*c+y*s);
+      const expected=exitPose(start.pose,{turn:yaw});
+      expected.x+=x;
+      expected.y+=y;
+      if(io.motionNear?.(sample.pose))throw Error('LiDAR-Ausweichfahrt gestoppt: Bewegung im Nahbereich.');
+      if(sample.jumps!==start.jumps||progress<-.025||
+        distance(sample.pose,expected)>.045||Math.abs(wrap(sample.pose.heading-expected.heading))>.10||
+        progress>length+(turning?.085:.045)||
+        (turning?Math.hypot(x,y)>.025:Math.abs(-x*s+y*c)>.022||Math.abs(yaw)>.055))
+        throw new EscapeTrackDeviation(turning?0:Math.max(0,progress));
+      const remaining=length-progress;
+      if(stopping||remaining<=(turning?.055:.009)){
+        stopping=true;
+        io.drive(0,0);
+        if(sample.wheels.motorDuty?.every(duty=>duty===0)){
+          stoppedAt??=sample.wheels.observedAt;
+          if(sample.wheels.observedAt>stoppedAt)return turning?0:progress;
+        }
+      }else{
+        if(!escapeClear(map,sample.pose,sample.scan,turning?{turn:sign*remaining}:{distance:sign*remaining}))
+          throw Error('LiDAR-Ausweichfahrt gestoppt: Fahrbereich nicht mehr frei oder sichtbar.');
+        if(progress>best+(turning?.015:.004)){best=progress;lastProgress=now();}
+        if(now()-lastProgress>2000)throw Error('LiDAR-Ausweichfahrt gestoppt: kein Fahrfortschritt.');
+        const duty=turning?(remaining<.30?42:70):(remaining<.055?45:62);
+        io.drive(-sign*duty,turning?sign*duty:-sign*duty);
+      }
+      if(io.clock)await io.clock.advance(50);else await sleep(50,undefined,{signal});
+    }
+    throw Error('LiDAR-Ausweichfahrt gestoppt: Zeitlimit erreicht.');
+  }finally{io.drive(0,0);}
 }
 
 async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,reverseLength=.40) {

@@ -84,6 +84,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     catch(reason) {setPreviewError(String(reason instanceof Error?reason.message:reason));}
   }
 
+  const canTryEscape=state?.simulated===false&&previewError==='Kein erreichbarer Weg zum Ziel';
   const content=()=> <>
     {active.length>1&&<select aria-label="Kartenetage" value={floor?.name??''} onChange={event=>setSelected(event.target.value)}>
       {active.map(row=><option key={row.name}>{row.name}</option>)}
@@ -138,14 +139,15 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     </dialog>
     <dialog ref={confirmation} className="navigation-confirmation" aria-label="Fahrt bestätigen" onClose={()=>setGoal(null)}>
       <h2>Hierhin navigieren?</h2>
-      <p role="status">{previewError||(!preview?'Route wird berechnet …':'Die rote Linie zeigt die geplante Route.')}</p>
+      <p role="status">{canTryEscape?'Keine Route gefunden. Der Roboter kann versuchen, sich mit LiDAR freizufahren.':
+        previewError||(!preview?'Route wird berechnet …':'Die rote Linie zeigt die geplante Route.')}</p>
       <div className="overview-map-actions">
         <button autoFocus onClick={()=>confirmation.current?.close()}>Abbrechen</button>
-        <button disabled={!preview||!goal||goal.revision!==revision||!connected||!pose||!canNavigate||Boolean(activeNavigation)||pending} onClick={()=>{
+        <button disabled={(!preview&&!canTryEscape)||!goal||goal.revision!==revision||!connected||!pose||!canNavigate||Boolean(activeNavigation)||pending} onClick={()=>{
           if(!goal) return;
           confirmation.current?.close();
           void send('command/navigate-point',goal);
-        }}>Losfahren</button>
+        }}>{canTryEscape?'Freifahren versuchen':'Losfahren'}</button>
       </div>
     </dialog>
  </section>;

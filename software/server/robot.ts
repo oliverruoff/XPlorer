@@ -1468,7 +1468,7 @@ export class Robot extends EventEmitter {
       }
        if(args.waitForRoute===true&&(tool==='navigate-to'||tool==='navigate-point')){
          if(args.revision!==current.id)throw Error('Die angezeigte Karte ist nicht mehr aktiv.');
-         await this.waitForNavigationRoute(tool==='navigate-to'?{revision:current.id,name:label}:
+         if(!hardware)await this.waitForNavigationRoute(tool==='navigate-to'?{revision:current.id,name:label}:
            {revision:current.id,x:Number(args.x),y:Number(args.y)},signal);
        }
        const origin=this.pose!;
@@ -1515,7 +1515,8 @@ export class Robot extends EventEmitter {
        try{path=plan();}
        catch(error){
          if(exit||!hardware||!exact||!(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
-         return {displacement:await hardware(navigationMap,[],signal,tool!=='navigate-point',{goal:exact,error})};
+         if(!segmentFree(current,exact,exact))throw error;
+         return {displacement:departure+await hardware(navigationMap,[],signal,tool!=='navigate-point',{goal:exact,error})};
        }
        if(hardware&&exit){
          if(this.job){
