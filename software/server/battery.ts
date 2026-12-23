@@ -119,6 +119,7 @@ export class DockContact {
   private baseline:PowerSample|null=null;
   private settledSince=0;
   private pendingSince:number|null=null;
+  private approachUntil:number|null=null;
 
   confirm(sample?:PowerSample,confirmedSince=sample?.observedAt??0) {
     this.indirect=false;
@@ -130,7 +131,7 @@ export class DockContact {
     return true;
   }
 
-  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,allowIndirect=true) {
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,allowIndirect=true,atKnownDock=false) {
     if(!allowIndirect&&this.indirect) {
       this.connected=false;
       this.indirect=false;
@@ -140,6 +141,7 @@ export class DockContact {
     if(!sample||sample.voltage<=0||!Number.isFinite(sample.current)) {
       this.baseline=null;
       this.pendingSince=null;
+      this.approachUntil=null;
       return false;
     }
     const {observedAt:now,current}=sample;
@@ -147,12 +149,23 @@ export class DockContact {
     if(now-this.last>2000) {
       this.baseline=null;
       this.pendingSince=null;
+      this.approachUntil=null;
     }
     this.last=now;
     if(moving) {
-      if(!this.connected) this.baseline=null;
+      if(!this.connected) {
+        this.approachUntil??=now+45_000;
+        if(now>this.approachUntil||now-this.settledSince<settings.confirmSeconds*1000)this.baseline=null;
+      }
       this.pendingSince=null;
       return false;
+    }
+    // Compare with the stationary load before driving, never with the
+    // motor-induced dip. Require a tight dock pose for that comparison.
+    if(this.approachUntil!==null&&(!atKnownDock||now>this.approachUntil)) {
+      this.baseline=null;
+      this.pendingSince=null;
+      this.approachUntil=null;
     }
     const baseline=this.baseline;
     const confirmMs=settings.confirmSeconds*1000;
@@ -165,6 +178,7 @@ export class DockContact {
       if(now-this.pendingSince<confirmMs) return false;
       if(!this.connected) {
         const confirmed=this.confirm(sample,this.pendingSince);
+        this.approachUntil=null;
         this.indirect=current> -settings.netChargeAmps;
         return confirmed;
       }
@@ -173,6 +187,7 @@ export class DockContact {
       this.baseline=null;
     }
     this.pendingSince=null;
+    this.approachUntil=null;
     if(this.baseline===null||Math.abs(current-this.baseline.current)>Math.min(.10,settings.currentDropAmps/2)||
       Math.abs(sample.voltage-this.baseline.voltage)>Math.min(.05,settings.voltageRise/2)) {
       this.baseline=sample;

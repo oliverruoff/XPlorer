@@ -23,8 +23,8 @@ export function exitSweep(start:Pose,step:DockExitStep) {
 }
 
 export function dockEntrySweep(start:Pose,target:Pose) {
-  const count=Math.max(1,Math.ceil(Math.hypot(target.x-start.x,target.y-start.y)/.008));
   const headingDelta=wrapDockAngle(target.heading-start.heading);
+  const count=Math.max(1,Math.ceil(Math.hypot(target.x-start.x,target.y-start.y)/.008),Math.ceil(Math.abs(headingDelta)/.035));
   return Array.from({length:count+1},(_,i)=>{
     const fraction=i/count;
     return {x:start.x+(target.x-start.x)*fraction,y:start.y+(target.y-start.y)*fraction,

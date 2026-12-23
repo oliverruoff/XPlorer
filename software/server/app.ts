@@ -26,9 +26,11 @@ import {Robot} from './robot.ts';
 import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {GestureMotion,type Gesture} from './gesture.ts';
-import {maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
+import {atDockRecordingStart,DockStartMissed,DockTraceReplay,dockOdometryPose,maxDockRecordingMs,maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
+import {dockEntrySweep,protectedPoint} from './dock-exit.ts';
+import {segmentFree} from './planning.ts';
 import {PickupReaction} from './pickup.ts';
-import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type MapTexture,type Revision,type ToolName} from './schema.ts';
+import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type DockRecording,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
 import {LineHold} from './line-hold.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
@@ -42,7 +44,7 @@ const pair=z.object({floor:name,id:z.uuid()});
 const maxMapTextures=1200;
 const drive=z.object({
   linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),
-  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional()
+  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional(),dockCreep:z.boolean().optional()
 });
 const closeEnough=(a:string,b:string)=>{
   const left=Buffer.from(a),right=Buffer.from(b);
@@ -106,15 +108,23 @@ export async function createApp(options:Options) {
   let hubTask:Promise<void>|undefined;
   let hubAbort=new AbortController();
   let nextHubRetry=0;
-  let manualLease:{id:string;left:number;right:number;until:number}|null=null;
+  let manualLease:{id:string;left:number;right:number;until:number;dock?:boolean}|null=null;
   const recovery=new Recovery();
   let navigationDuty:[number,number]=[0,0];
   const lineHold=new LineHold();
   let activeDrive:{stopRequired:boolean;stoppedAt:number;refresh:NavigationRefresh;error?:unknown;corner:boolean;dockExit:boolean}|null=null;
   let wheelOnlyUndock=false;
   let teachingDock=false;
-  let gestureRun:{motion:GestureMotion|MovementReplay;capture:MovementCapture;
-    finish:(error?:unknown,result?:unknown)=>void;deadline:number;signal?:AbortSignal;scanRequired:boolean}|null=null;
+  type DockPoseAnchor={revision:string;start:DockRecording['start'];origin:NonNullable<WheelSample['pose']>};
+  let parkedDockPose:DockPoseAnchor|null=null;
+  let replayDockPose:DockPoseAnchor|null=null;
+  let dockPoseWasLocked=false;
+  let dockRecording:(DockPoseAnchor&{
+    owner:string;
+    capture:MovementCapture;trace:DockRecording['trace'];expires:number;first?:number;lastSample:number;error?:string;
+  })|null=null;
+  let gestureRun:{motion:GestureMotion|MovementReplay|DockTraceReplay;capture:MovementCapture;
+    finish:(error?:unknown,result?:unknown)=>void;deadline:number;signal?:AbortSignal;scanRequired:boolean;dock?:boolean}|null=null;
   let teaching:{capture:MovementCapture;until:number;first?:number;controller?:string}|null=null;
   let lastMovement:ReturnType<MovementCapture['finish']>=null;
   let movementVersion=0;
@@ -151,21 +161,34 @@ export async function createApp(options:Options) {
        lastRangeScan=null;
      if(hasLidarRanges(rawScan)&&rawScan.observedAt<=now&&(!lastRangeScan||rawScan.observedAt>lastRangeScan.observedAt))
        lastRangeScan=rawScan;
-     if(robot.pose!==publishedPose||robot.revision!==localization.revision)
-       localization.anchor(robot.pose,robot.revision,encoders,now);
-     robot.pose=localization.predict(encoders,sample,now);
+      const activeDockPose=dockRecording&&!dockRecording.error?dockRecording:replayDockPose;
+      if(parkedDockPose&&(robot.mode!=='remote'||parkedDockPose.revision!==robot.revision||
+        encoders?.pose&&encoders.pose.segment!==parkedDockPose.origin.segment))parkedDockPose=null;
+      if(parkedDockPose&&encoders?.pose&&!odometryFault(encoders,now)&&
+        Math.hypot(encoders.pose.x-parkedDockPose.origin.x,encoders.pose.y-parkedDockPose.origin.y)>.55)
+        parkedDockPose=null;
+      const dockPose=activeDockPose?.revision===robot.revision?activeDockPose:parkedDockPose;
+      if(dockPose&&!dockPoseWasLocked)localization.discardCorrection();
+      if(!dockPose&&(dockPoseWasLocked||robot.pose!==publishedPose||robot.revision!==localization.revision))
+        localization.anchor(robot.pose,robot.revision,encoders,now);
+      dockPoseWasLocked=!!dockPose;
+      if(dockPose){
+        if(encoders&&encoders.pose?.segment===dockPose.origin.segment&&!odometryFault(encoders,now))
+          robot.pose=dockOdometryPose(dockPose.start,dockPose.origin,encoders);
+      }else robot.pose=localization.predict(encoders,sample,now);
      if(localization.jumps!==publishedJumps){
        publishedJumps=localization.jumps;
        navigationDuty=[0,0];
        robot.resetLocationEvidence();
      }
      const inMotion=moving||wasDriving||!!encoders?.motorDuty?.some(duty=>duty!==0);
-     if(robot.pose&&robot.revision&&hasLidarRanges(rawScan)&&!activeDrive?.corner&&!activeDrive?.dockExit&&robot.mode!=='setup'&&!suppressLidarFixes){
+      if(!dockPose&&robot.pose&&robot.revision&&hasLidarRanges(rawScan)&&!activeDrive?.corner&&!activeDrive?.dockExit&&robot.mode!=='setup'&&!suppressLidarFixes){
        if(localizationMap?.id!==robot.revision)localizationMap=robot.store.revision(robot.revision);
        localization.correct(localizationMap,rawScan,now);
      }
-     publishedPose=robot.pose=localization.pose;
-     robot.updateScan(rawScan,inMotion,true,localization.mode(now)==='fused');
+      if(!dockPose)robot.pose=localization.pose;
+      publishedPose=robot.pose;
+      robot.updateScan(rawScan,inMotion,true,!dockPose&&localization.mode(now)==='fused',!!dockPose);
     if(robot.pose&&robot.revision&&encoders?.pose&&!odometryFault(encoders)){
       const {x,y,yaw,segment}=encoders.pose;
       textureAnchor={revision:robot.revision,segment,alignment:mapAlignment(robot.pose,{x,y,heading:yaw})};
@@ -176,7 +199,10 @@ export async function createApp(options:Options) {
        !wasDriving&&!drivePending&&encoders!==null&&Date.now()-encoders.observedAt<600&&
        encoders.motorDuty?.every(duty=>duty===0)===true;
       const mood=pickup.update(sample,parked);
-      if(mood){
+       if(mood){
+         parkedDockPose=null;
+         replayDockPose=null;
+         if(dockRecording)dockRecording.error='Aufnahme abgebrochen: Roboter wurde angehoben.';
         localization.anchor(null,robot.revision,encoders,now);
         robot.pose=null;
         textureAnchor=null;
@@ -184,7 +210,7 @@ export async function createApp(options:Options) {
      if(mood&&!media.busy&&voicePhase==='idle'&&!pendingVoice&&!pendingText) {
        void media.sound(mood).catch(error=>console.warn('Pickup sound:',error));
      }
-  },()=>robot.navigating||teachingDock||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
+  },()=>robot.navigating||teachingDock||!!dockRecording||!!manualLease||!!gestureRun||preparingMovement>0,()=>energy.mode):()=>{};
   const navigationScan=()=>{
     const now=Date.now();
     if(controlledLidar&&(!lidarPowered||!lastRangeScan||lastRangeScan.observedAt<=lidarStartedAt))return null;
@@ -200,7 +226,7 @@ export async function createApp(options:Options) {
   const floorRange=Number(process.env.XPLORER_FLOOR_RANGE_M);
   const learnFloor=options.camera&&process.env.XPLORER_FLOOR_LEARNING==='1'&&floorRange>=.2&&floorRange<=.6;
   let floorBusy=false,floorGeneration=0,nextPhoto=0;
-  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure,dockStraight,corner,dockExit,contactSeen,dockFootprint,dockLocalTurn)=>{
+  if(options.rosSocket&&!options.simulated) robot.hardwareNavigation=async(map,path,signal,alignAtGoal,failure,dockStraight,corner,dockExit,contactSeen,dockFootprint,dockLocalTurn,preciseArrival)=>{
     if(!lidarReady())throw Error('LiDAR ist ausgeschaltet oder liefert noch keine Scans.');
     if(controlledHub&&!hubReady)throw Error('USB-Hub und LiDAR sind noch nicht bereit.');
     if(teaching||gestureRun||wasDriving||(manualLease&&manualLease.until>performance.now())) throw new Error('Another controller is driving');
@@ -217,7 +243,7 @@ export async function createApp(options:Options) {
       const displacement=await driveRoute(map,start,path,signal,{
         straightOnly:robot.job?.action==='drive-distance'||dockStraight,
          dockStraight,corner,dockExit,contactSeen,dockFootprint,dockLocalTurn,suppressDockFixes:suppressLidarFixes,
-        noProgressSeconds,
+         noProgressSeconds,preciseArrival,
         failure,
         avoid:areas.length?(m,p,path)=>avoidPatches(m,p,path,areas):undefined,
         floorPhoto:learnFloor?async (at,stop)=>{
@@ -565,7 +591,7 @@ export async function createApp(options:Options) {
     hubAbort.abort();hubAbort=new AbortController();
     updateHub();
   };
-  const lidarIdle=()=>controlledLidar&&lidarEnabled&&energy.mode==='active'&&!lidarRequests&&
+  const lidarIdle=()=>controlledLidar&&lidarEnabled&&energy.mode==='active'&&!lidarRequests&&!dockRecording&&
     (lidarParked||energy.settings.enabled&&energy.settings.autoLidar&&energy.settings.lidarSeconds>0&&
       performance.now()-lidarLastUse>=energy.settings.lidarSeconds*1000);
   const syncLidar=()=>{
@@ -600,7 +626,7 @@ export async function createApp(options:Options) {
     }
   });
   const stopHardware=startHardware();
-  const busy=()=>Boolean(teaching||teachingDock||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
+  const busy=()=>Boolean(teaching||teachingDock||dockRecording||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
     restorePending||
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
@@ -636,7 +662,7 @@ export async function createApp(options:Options) {
     }
   }
   if(options.rosSocket&&!options.simulated)robot.prepareDock=async (signal,requirePose=true)=>{
-    if(teaching||gestureRun||manualLease||mappingBusy||mappingSession||rosRestarting())
+    if(teaching||dockRecording||gestureRun||manualLease||mappingBusy||mappingSession||rosRestarting())
       throw Error('Bitte zuerst die aktuelle Fahrt, Bewegung oder Aufnahme beenden.');
     if(!lidarEnabled)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
     energy.set('active');useLidar();
@@ -650,7 +676,7 @@ export async function createApp(options:Options) {
   };
   robot.prepareLidar=async(tool,signal)=>{
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
-    if((teaching||gestureRun)&&(navigation||tool==='relocalize'))throw Error('Eine Bewegung läuft oder wird aufgenommen.');
+    if((teaching||gestureRun||dockRecording)&&(navigation||tool==='relocalize'))throw Error('Eine Bewegung läuft oder wird aufgenommen.');
     if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal);
   };
   if(options.rosSocket&&!options.simulated)robot.hardwareUndock=async signal=>{
@@ -723,9 +749,9 @@ export async function createApp(options:Options) {
       wheelOnlyUndock=false;
     }
   };
-  const gestureFault=()=>{
+  const gestureFault=(dock=false)=>{
     if(!options.rosSocket||options.simulated||closing||robot.mode!=='remote'||robot.setupFloor||
-        mappingBusy||mappingSession||rosRestarting()||robot.navigating||teachingDock||manualLease)
+        mappingBusy||mappingSession||rosRestarting()||(!dock&&robot.navigating)||teachingDock||manualLease||(!dock&&dockRecording))
       return 'Fahrfreigabe für Bewegungsgeste fehlt.';
     if(!motorAwake()||!driveReady)return 'Antrieb nicht bereit.';
     const now=Date.now();
@@ -791,6 +817,37 @@ export async function createApp(options:Options) {
     robot.emit('change');
   }
   if(!options.simulated&&options.rosSocket){
+    robot.replayDockRecording=async(map,recording,signal,contact)=>{
+      signal.throwIfAborted();
+      const start=robot.pose;
+      const origin=wheels?.pose;
+      const fault=gestureFault(true);
+      if(fault||!start||!origin||!movementScan()||drivePending||wasDriving||gestureRun||
+        !wheels?.motorDuty?.every(duty=>duty===0))
+        throw Error(fault??'Antrieb, LiDAR oder Position für die Wiedergabe noch nicht bereit.');
+      if(!atDockRecordingStart(start,recording.start))throw new DockStartMissed();
+      replayDockPose={revision:map.id,start,origin};
+      const result=await new Promise<{distanceCm:number}>((resolve,reject)=>{
+        const motion=new DockTraceReplay(recording.trace.map(sample=>sample.pose),{
+          start,wheels:wheels!,contact,
+          check:(previous,pose)=>{
+            if(dockEntrySweep(previous,pose).some(point=>protectedPoint(map,point)))
+              throw Error('Andocken gestoppt: Sperrzone an der aufgezeichneten Fahrspur.');
+          }
+        });
+        gestureRun={motion,capture:new MovementCapture(),dock:true,deadline:performance.now()+120_000,signal,scanRequired:true,
+          finish(error,result){
+            gestureRun=null;
+            if(error)reject(error);
+            else resolve(result as {distanceCm:number});
+          }};
+      }).finally(()=>{
+        replayDockPose=null;
+        if(robot.pose&&wheels?.pose?.segment===origin.segment&&!odometryFault(wheels))
+          parkedDockPose={revision:map.id,start:robot.pose,origin:wheels.pose};
+      });
+      return result.distanceCm/100;
+    };
     robot.teachMovement=async({action,name,replace})=>{
       if(action==='status')return {status:teaching?'recording':'idle',canRemember:!!lastMovement};
       if(action==='cancel'){
@@ -1253,9 +1310,60 @@ export async function createApp(options:Options) {
     }
   });
   app.get('/api/companion',()=>companionSettings.parse(robot.store.setting('companion',defaultCompanion)));
+  app.post('/api/docking/record',async req=>{
+    const input=z.discriminatedUnion('action',[
+      z.object({action:z.literal('start'),revision:z.uuid()}),
+      z.object({action:z.literal('cancel'),id:z.uuid()}),
+      z.object({action:z.literal('save'),id:z.uuid(),name,replace:z.boolean(),atDock:z.literal(true)})
+    ]).parse(req.body);
+    if(input.action==='start'){
+      if(options.simulated||!robot.replayDockRecording||dockRecording||teaching||teachingDock||gestureRun||
+        manualLease||drivePending||wasDriving||robot.navigating||robot.mode!=='remote'||mappingBusy||mappingSession)
+        throw Error('Fahrtaste loslassen und die laufende Fahrt oder Aufnahme beenden.');
+      if(!robot.store.floors().some(floor=>floor.active===input.revision))
+        throw Error('Die angezeigte Karte ist nicht aktiv.');
+      teachingDock=true;
+      try{
+        if(!lidarEnabled)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
+        parkedDockPose=null;
+        await wakeLidarAndWait(true);
+        await waitForHub(()=>!!movementScan()&&!odometryFault(wheels)&&localization.mode(Date.now())==='fused'&&
+          wheels?.motorDuty?.every(duty=>duty===0)===true,5000,AbortSignal.timeout(5500));
+        const start=robot.pose,origin=wheels?.pose;
+        if(!start||!origin||robot.revision!==input.revision||robot.mode!=='remote'||robot.navigating||
+          !robot.store.floors().some(floor=>floor.active===input.revision))
+          throw Error('Der Roboter ist nicht auf der angezeigten aktiven Karte lokalisiert.');
+        const map=robot.store.revision(input.revision);
+        if(!segmentFree(map,start,start))
+          throw Error('Wähle einen Startpunkt mit genug Platz für die normale Navigation.');
+        const owner=randomUUID();
+        dockRecording={revision:map.id,owner,start,origin,capture:new MovementCapture(),trace:[{ms:0,pose:start}],
+          expires:performance.now()+120_000,lastSample:0};
+        return {id:owner,start};
+      }finally{teachingDock=false;}
+    }
+    const recording=dockRecording;
+    if(!recording||recording.owner!==input.id)throw Error('Keine aktive Andockaufnahme gefunden.');
+    if(input.action==='cancel'){
+      dockRecording=null;
+      return {status:'cancelled'};
+    }
+    if(recording.error)throw Error(recording.error);
+    if(manualLease||drivePending||wasDriving||odometryFault(wheels)||!wheels?.motorDuty?.every(duty=>duty===0))
+      throw Error('Fahrtaste loslassen und kurz warten, bis der Roboter steht.');
+    const captured=recording.capture.finish(maxDockRecordingMs);
+    if(!captured)throw Error('Keine gültige Fahrt aufgenommen (maximal 60 Sekunden ab der ersten Bewegung).');
+    const tip=dockOdometryPose(recording.start,recording.origin,wheels);
+    const trace=[...recording.trace,{ms:Math.max(captured.durationMs,recording.trace.at(-1)!.ms),pose:tip}];
+    const result=robot.saveRecordedDock(recording.revision,input.name,input.replace,{start:recording.start,steps:captured.steps,trace});
+    parkedDockPose={revision:result.revision,start:tip,origin:wheels.pose!};
+    robot.pose=tip;
+    dockRecording=null;
+    return result;
+  });
   app.post('/api/docking/learn',async req=>{
     const input=z.object({name,revision:z.uuid(),replace:z.boolean().default(false),poseOnly:z.boolean().default(false)}).strict().parse(req.body);
-    if(teachingDock||teaching||gestureRun||manualLease||drivePending||wasDriving||robot.navigating)
+    if(teachingDock||teaching||dockRecording||gestureRun||manualLease||drivePending||wasDriving||robot.navigating)
       throw Error('Bitte zuerst die Fahrt oder Aufnahme beenden.');
     teachingDock=true;
     try {
@@ -1564,13 +1672,18 @@ export async function createApp(options:Options) {
     sockets.set(id,send);
     socket.on('message',(message:Buffer)=>{
       try {
-        const {linear,angular,setupFloor,speed}=drive.parse(JSON.parse(String(message)));
+         const {linear,angular,setupFloor,speed,dockCreep}=drive.parse(JSON.parse(String(message)));
         if(!options.simulated) {
           if(!linear&&!angular) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
-          energy.set('active');
+           energy.set('active');
+           const dock=dockCreep===true&&!setupFloor;
+           if(dock){
+             if(!lidarEnabled)throw Error('Kriechgang braucht eingeschalteten LiDAR.');
+             useLidar();
+           }
           if(!motorAwake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
           if(setupFloor)useLidar();
           if(robot.navigating||teachingDock||gestureRun) throw new Error('Stop the current movement before driving manually');
@@ -1581,10 +1694,14 @@ export async function createApp(options:Options) {
           if(teaching?.controller&&teaching.controller!==id)throw Error('Ein anderer Controller nimmt gerade auf.');
           if(teaching)teaching.controller=id;
           const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
-          const [left,right]=manualWheelDuty(linear,angular,profile,
-            legacyDrive||!options.simulated&&!wheels?.velocityMode);
+           const [normalLeft,normalRight]=manualWheelDuty(linear,angular,profile,
+             legacyDrive||!options.simulated&&!wheels?.velocityMode);
+           if(dock&&!movementScan())return;
+           if(dock&&!wheels?.velocityMode)throw Error('Kriechgang braucht geregelte Räder.');
+           const scale=dock?(linear?68:56)/Math.max(Math.abs(normalLeft),Math.abs(normalRight)):1;
+           const left=Math.round(normalLeft*scale),right=Math.round(normalRight*scale);
           if(!manualLease&&(left||right))robot.dockActivity();
-          manualLease={id,left,right,until:now+200};
+           manualLease={id,left,right,until:now+200,dock};
           if(lidarPowered)lidarLastUse=now;
           return;
         }
@@ -1618,6 +1735,25 @@ export async function createApp(options:Options) {
   });
   robot.on('navigation-pause',()=>{navigationDuty=[0,0];});
   const timer=setInterval(()=>{
+    const docking=dockRecording;
+    if(docking){
+      const now=performance.now();
+      if(now>=docking.expires||robot.mode!=='remote'||robot.revision!==docking.revision)dockRecording=null;
+      else if(docking.first!==undefined&&!docking.error){
+        if(odometryFault(wheels)||wheels?.pose?.segment!==docking.origin.segment)
+          docking.error='Radodometrie während der Aufnahme unterbrochen.';
+        else if(now-docking.first>maxDockRecordingMs&&(wasDriving||manualLease))
+          docking.error='Aufgezeichnete Fahrt ist länger als 60 Sekunden.';
+        else if(wheels!.observedAt!==docking.lastSample&&now-docking.first<=maxDockRecordingMs){
+          const pose=dockOdometryPose(docking.start,docking.origin,wheels!);
+          const previous=docking.trace.at(-1)!;
+          const ms=Math.round(now-docking.first);
+          for(const point of dockEntrySweep(previous.pose,pose).slice(1))
+            docking.trace.push({ms,pose:point});
+          docking.lastSample=wheels!.observedAt;
+        }
+      }
+    }
     robot.tick();
     if(teaching&&performance.now()>=teaching.until)endTeaching();
     if(!options.rosSocket||options.simulated||drivePending) return;
@@ -1641,7 +1777,8 @@ export async function createApp(options:Options) {
       left=right=0;
       try{
         gesture.signal?.throwIfAborted();
-        const fault=gestureFault();
+        if(gesture.dock&&robot.job?.status!=='running')throw Error('Aufgezeichnete Andockfahrt gestoppt.');
+        const fault=gestureFault(gesture.dock);
         if(fault)throw Error(fault);
         const now=performance.now();
         if(now>=gesture.deadline)throw Error('Zeitgrenze für Bewegungsgeste erreicht.');
@@ -1654,11 +1791,11 @@ export async function createApp(options:Options) {
     }
     const run=robot.navigating?activeDrive:null;
     if(run&&(run.stopRequired||legacyDrive||!wheels?.curveReady))left=right=0;
-    const dockDrive=!!(run?.corner||run?.dockExit);
+    const dockDrive=!!(run?.corner||run?.dockExit||gesture?.dock||manualLease?.dock);
     if(dockDrive&&!wheels?.velocityMode)left=right=0;
     // Keep the dock exit's low-speed correction. With the new firmware,
     // an ordinary manual straight command keeps its heading on the ESP32.
-    if(!gesture&&!legacyDrive&&(run?.dockExit||
+    if(!gesture&&!manualLease?.dock&&!legacyDrive&&(run?.dockExit||
       process.env.XPLORER_ESP_LINE_HOLD!=='1'&&!robot.navigating&&manualLease))
       [left,right]=lineHold.update(left,right,wheels,Date.now());
     else lineHold.update(0,0,null,0);
@@ -1679,12 +1816,17 @@ export async function createApp(options:Options) {
       legacyDrive ||= limited;
       if(accepted){
         gesture?.capture.observe(left,right,sentAt);
+        if(docking&&docking===dockRecording&&!gesture&&!robot.navigating&&!docking.error){
+          if(left||right)docking.first??=sentAt;
+          docking.capture.observe(left,right,sentAt);
+        }
         if(recording&&recording===teaching&&!run){
           if(left||right)recording.first??=sentAt;
           recording.capture.observe(left,right,sentAt);
           if(recording.first!==undefined&&sentAt-recording.first>maxMovementMs)endTeaching();
         }
       }else if(recording&&recording===teaching)endTeaching();
+      if(!accepted&&docking&&docking===dockRecording)docking.error='Motorbefehl während der Aufnahme nicht bestätigt.';
       if(gesture&&!accepted){
         wasDriving=true;
         if(gesture===gestureRun)gesture.finish(Error('Motorbefehl nicht bestätigt.'));

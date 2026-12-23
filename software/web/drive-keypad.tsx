@@ -13,11 +13,12 @@ const keyboard:Record<string,Direction|undefined>={
   w:'up',a:'left',s:'down',d:'right'
 };
 
-export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping,simulated,keyboardWhenHidden=false}:{
+export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping,simulated,extraSlow,keyboardWhenHidden=false}:{
   keyboardWhenHidden?:boolean;
   enabled:boolean;status:string;speed?:DriveSpeed;changeSpeed?:(speed:DriveSpeed)=>void;
   start:(linear:number,angular:number)=>void;stop:()=>void;
   mapping?:boolean;simulated?:boolean;
+  extraSlow?:{active:boolean;select:()=>void};
 }) {
   const statusId=useId();
   const panel=useRef<HTMLDivElement>(null);
@@ -105,11 +106,12 @@ export function DriveKeypad({enabled,status,speed,changeSpeed,start,stop,mapping
           <span aria-hidden="true"/>
         </button>;
       })}
-      {speed&&changeSpeed&&<div className="drive-speed-selector" role="group" aria-label={mapping?'Fahrgeschwindigkeit':'Drive speed'}>
-        {(mapping?(['normal','slow'] as const):driveSpeedOptions).map(option=><button key={option} type="button" aria-pressed={speed===option}
-          onClick={()=>{if(option!==speed){release();changeSpeed(option);}}}>
+      {speed&&changeSpeed&&<div className={'drive-speed-selector'+(extraSlow?' drive-speed-extra-slow':'')} role="group" aria-label={mapping?'Fahrgeschwindigkeit':'Drive speed'}>
+        {(mapping?(['normal','slow'] as const):driveSpeedOptions).map(option=><button key={option} type="button" aria-pressed={!extraSlow?.active&&speed===option}
+          onClick={()=>{if(option!==speed||extraSlow?.active){release();changeSpeed(option);}}}>
           {mapping&&option==='slow'?'Langsam':option[0].toUpperCase()+option.slice(1)}
         </button>)}
+        {extraSlow&&<button type="button" aria-pressed={extraSlow.active} onClick={()=>{release();extraSlow.select();}}>Extra langsam</button>}
       </div>}
     </div>
     <p id={statusId} className="drive-key-status">{enabled?(mapping?'WASD / Pfeiltasten':'WASD / arrows'):status}</p>

@@ -12,7 +12,7 @@ import type {Robot} from '../server/robot.ts';
 import {LiveKey,useOverlay} from './live-overlay.tsx';
 import {MapCanvas,mapColors,type MapPoint} from './map-canvas.tsx';
 import {DockApproachEditor} from './dock-approach-editor.tsx';
-import {DockLearning,existingDock,type LearnedDock} from './dock-learning.tsx';
+import {existingDock,type LearnedDock} from './dock-learning.tsx';
 import {CarpetKey,useCarpets} from './learned-carpets.tsx';
 import {DriveKeypad} from './drive-keypad.tsx';
 import type {DriveSpeed} from '../drive-speed.ts';
@@ -44,12 +44,13 @@ function editDrawing(kind:Annotation['kind'],index:number|null,entry?:Annotation
     angle:entry?.kind==='pose'?entry.pose.heading:0,dockAngle:entry?.kind==='dock'&&entry.finalApproach?entry.approach.heading:undefined};
 }
 
-export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed,canDrive,driveRemote}:{
+export function MapWorkspace({api,state,connected,theme,visible,onState,driveAuthorized,startDriving,stopDriving,speed,changeSpeed,canDrive,driveRemote,driveDockCreep,dockLearningName,clearDockLearningRequest}:{
   api:<T=unknown>(path:string,body?:unknown)=>Promise<T>;state:State;connected:boolean;
   theme:string|null;visible:boolean;onState:(state:State)=>void;driveAuthorized:boolean;
   startDriving:(linear:number,angular:number)=>void;stopDriving:()=>void;
   speed:DriveSpeed;changeSpeed:(speed:DriveSpeed)=>void;
-  canDrive:boolean;driveRemote:(linear:number,angular:number)=>void;
+  canDrive:boolean;driveRemote:(linear:number,angular:number)=>void;driveDockCreep:(linear:number,angular:number)=>void;
+  dockLearningName:string|null;clearDockLearningRequest:()=>void;
 }) {
   const robotName=useRobotName();
   const [library,setLibrary]=useState<LibraryEntry[]>([]);
@@ -70,6 +71,8 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const [editor,setEditor]=useState<Editor|null>(null);
   const [drawing,setDrawing]=useState<Drawing|null>(null);
   const [dockName,setDockName]=useState<string|null>(null);
+  const [dockCapture,setDockCapture]=useState<string|null>(null);
+  const [dockCreep,setDockCreep]=useState(false);
   const [brush,setBrush]=useState<-1|0|100>(0);
   const [brushSize,setBrushSize]=useState(1);
   const [cellPixels,setCellPixels]=useState(4);
@@ -94,6 +97,7 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   const mappingReady=state.simulated||Boolean(state.mappingReady&&driveAuthorized&&!state.rosRestarting);
   const active=library.find(entry=>entry.map.floor===selected?.floor)?.active;
   const map=editor?.base??selected;
+  const canTeachDock=!state.simulated&&!!map&&(map.id===state.revision||map.id===active&&map.floor===state.floor);
   const dockTip=drawing?.kind==='dock'?drawing.points[0]:undefined;
   const {areas,display}=useCarpets(map,api,connected);
   const step=editor?.step??0;
@@ -162,6 +166,24 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
   useEffect(()=>{
     if(visible&&!loaded) void run(load);
   },[visible,loaded]);
+  useEffect(()=>{
+    if(!visible||!loaded||busy||dockLearningName===null)return;
+    clearDockLearningRequest();
+    if(dockCapture)return;
+    const revision=state.revision??library.find(entry=>entry.map.floor===state.floor)?.active;
+    if(!revision){
+      setError('Zum Einlernen muss der Roboter auf der aktiven Karte lokalisiert sein.');
+      return;
+    }
+    if(editor||captureOpen){
+      setError('Bitte zuerst die Kartenbearbeitung oder Kartenaufnahme beenden.');
+      return;
+    }
+    void run(async()=>{
+      const current=selected?.id===revision?selected:await api<Revision>('revision/'+revision);
+      select(current);setTesting(false);setDockName(dockLearningName);
+    });
+  },[visible,loaded,busy,dockLearningName,state.revision,state.floor,library]);
   useEffect(()=>{
     if(!visible||!map||!revisions)return;
     let live=true;
@@ -548,37 +570,54 @@ export function MapWorkspace({api,state,connected,theme,visible,onState,driveAut
              <h3>Gespeicherte Positionen</h3>
              {!entries.some(entry=>entry.kind==='pose'||entry.kind==='dock')&&<p>Noch keine Positionen oder Ladestationen gespeichert.</p>}
              <ul className="map-features">{entries.map((entry,index)=>(entry.kind==='pose'||entry.kind==='dock')&&
-              <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?entry.corner?
+              <li key={index}><strong>{entry.name}</strong><small>{entry.kind==='dock'?entry.recording?'⚡ Anfahrt aufgenommen':entry.corner?
                 `⚡ Ecke eingelernt · ${Math.round(entry.corner.entryDistance*100)} cm Anfahrt · ${Math.round(entry.approach.heading*180/Math.PI)}°`:
                 '⚡ Ladestation':`${Math.round(entry.pose.heading*180/Math.PI)}°`}</small>
-                {entry.kind==='dock'&&!state.simulated&&map.id===state.revision&&
-                  <button disabled={busy||!connected} onClick={()=>setDockName(entry.name)}>Ecke einlernen</button>}
+                 {entry.kind==='dock'&&canTeachDock&&
+                   <button disabled={busy||!connected||dockCapture!==null} onClick={()=>setDockName(entry.name)}>Anfahrt aufnehmen</button>}
                 <button disabled={busy} aria-label={`Position „${entry.name}“ bearbeiten`}
                   onClick={()=>beginEdit(map,false,editDrawing(entry.kind,index,entry))}>Bearbeiten</button>
                 <DeletePosition name={entry.name} disabled={busy||!connected}
                   onDelete={()=>save({base:map,grid:map.grid,entries:entries.filter((_,i)=>i!==index),step:4,creating:false})}/>
               </li>)}</ul>
              <button disabled={busy} onClick={()=>beginEdit(map,false,editDrawing('pose',null))}>+ Position hinzufügen</button>
-             {!state.simulated&&map.id===state.revision&&(dockName===null?
-               <button disabled={busy||!connected} onClick={()=>setDockName('Ladestation')}>⚡ Ladestation in einer Ecke einlernen</button>:
+              {canTeachDock&&(dockName===null?
+                <button disabled={busy||!connected} onClick={()=>setDockName('Ladestation')}>⚡ Ladestation einlernen</button>:
                <form className="map-dock-learning" onSubmit={event=>{
                  event.preventDefault();
-                 if(!dockName.trim()||!connected||busy||!state.telemetry.charging)return;
-                 void run(async()=>{
-                   const result=await api<LearnedDock>('docking/learn',{name:dockName.trim(),revision:map.id,replace:existingDock(map,dockName)});
-                   const updated=await api<Revision>('revision/'+result.revision);
+                  if(!dockName.trim()||!connected||busy)return;
+                  void run(async()=>{
+                    if(!dockCapture){
+                      const result=await api<{id:string}>('docking/record',{action:'start',revision:map.id});
+                      setDockCapture(result.id);
+                      setStatus('');
+                      return;
+                    }
+                    const result=await api<LearnedDock>('docking/record',{action:'save',id:dockCapture,name:dockName.trim(),replace:existingDock(map,dockName),atDock:true});
+                    setDockCapture(null);
+                    const updated=await api<Revision>('revision/'+result.revision);
                    select(updated);setDockName(null);
                    onState(await api<State>('state'));
                    await load();
-                   setStatus(`„${result.station.name}“ eingelernt. Anfahrt: ${Math.round(result.station.corner!.entryDistance*100)} cm.`);
+                    setStatus(`„${result.station.name}“ mit aufgezeichneter Anfahrt gespeichert.`);
                  });
                }}>
                  <label>Name der Ladestation<input autoFocus required disabled={busy} maxLength={80} value={dockName} onChange={event=>setDockName(event.target.value)}/></label>
-                 <DockLearning pending={busy} charging={state.telemetry.charging===true} replace={existingDock(map,dockName)}/>
-                 <div className="map-actions">
-                   <button type="button" disabled={busy} onClick={()=>setDockName(null)}>Abbrechen</button>
-                   <button className="map-primary" disabled={busy||!connected||!state.telemetry.charging||!dockName.trim()}>
-                     {existingDock(map,dockName)?'Station aktualisieren':'Einlernen und speichern'}</button>
+                  <p role="status">{busy&&!dockCapture?'LiDAR wird aufgeweckt. Bitte stehen bleiben, bis der Startpunkt bestätigt ist.':dockCapture
+                    ?'Fahre langsam bis zum Ladekontakt und lass die Fahrtaste los. Bestätige dann, dass der Roboter an der Station steht. Die Fahrt darf bis zu 60 Sekunden dauern.'
+                    :'Fahre zum gewünschten Startpunkt. Richte den Roboter so aus, wie er später anfahren soll, und halte an. Beim Aufnahmestart werden Position und Richtung übernommen.'}</p>
+                  {existingDock(map,dockName)&&<small>Die bisherige Station wird beim Speichern ersetzt.</small>}
+                  <DriveKeypad mapping enabled={visible&&canDrive&&!busy} status="Warte auf die Fahrsteuerung …"
+                    speed={speed} changeSpeed={next=>{setDockCreep(false);changeSpeed(next);}}
+                    extraSlow={{active:dockCreep,select:()=>setDockCreep(true)}}
+                    start={dockCreep?driveDockCreep:driveRemote} stop={stopDriving}/>
+                  <div className="map-actions">
+                    <button type="button" disabled={busy} onClick={()=>void run(async()=>{
+                      try{if(dockCapture)await api('docking/record',{action:'cancel',id:dockCapture});}
+                      finally{setDockCapture(null);setDockName(null);}
+                    })}>Abbrechen</button>
+                    <button className="map-primary" disabled={busy||!connected||!dockName.trim()}>
+                      {dockCapture?'Ich bin am Ladekontakt – Anfahrt speichern':'Startpunkt übernehmen und aufnehmen'}</button>
                  </div>
                </form>)}
            </div>}

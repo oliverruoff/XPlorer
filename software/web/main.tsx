@@ -100,6 +100,7 @@ function App() {
   const [voicePending,setVoicePending]=useState(false);
   const [testingCloud,setTestingCloud]=useState(false);
   const [view,setView]=useState(()=>dashboardView(window.location.pathname));
+  const [dockLearningName,setDockLearningName]=useState<string|null>(null);
   const [mobileChat,setMobileChat]=useState(false);
   const overviewIsCompact=useSyncExternalStore(watchCompactOverview,()=>compactOverview.matches);
   const [logs,setLogs]=useState<VoicePage>({turns:[],next:null});
@@ -241,9 +242,9 @@ function App() {
     }),250);
     return ()=>{active=false;clearTimeout(timer);};
   },[speakerDraft]);
-  const send=useCallback((linear:number,angular:number,setupFloor?:string)=>{
+  const send=useCallback((linear:number,angular:number,setupFloor?:string,dockCreep?:boolean)=>{
     if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({
-      linear,angular,setupFloor,speed:setupFloor?currentMappingSpeed.current:currentDriveSpeed.current
+      linear,angular,setupFloor,dockCreep,speed:setupFloor?currentMappingSpeed.current:currentDriveSpeed.current
     }));
   },[]);
   const repeatFloor=useRef<string|undefined>(undefined);
@@ -253,17 +254,18 @@ function App() {
     repeat.current=null;
     send(0,0,repeatFloor.current);
   },[send]);
-  const hold=useCallback((linear:number,angular:number,setupFloor?:string)=>{
+  const hold=useCallback((linear:number,angular:number,setupFloor?:string,dockCreep?:boolean)=>{
     if(repeatFloor.current!==setupFloor) release();
     else if(repeat.current) clearInterval(repeat.current);
     repeatFloor.current=setupFloor;
-    send(linear,angular,setupFloor);
-    repeat.current=setInterval(()=>send(linear,angular,setupFloor),75);
+    send(linear,angular,setupFloor,dockCreep);
+    repeat.current=setInterval(()=>send(linear,angular,setupFloor,dockCreep),75);
   },[release,send]);
   const setupFloor=state?.setupFloor;
   const driveMapping=useCallback((linear:number,angular:number)=>{
     if(setupFloor) hold(linear,angular,setupFloor);
   },[hold,setupFloor]);
+  const driveDockCreep=useCallback((linear:number,angular:number)=>hold(linear,angular,undefined,true),[hold]);
 
   useEffect(()=>{void api<State>('state').then(value=>{setState(value);setSystemPower(value.systemPower===true);setLoggedIn(true);},()=>setLoggedIn(false));},[]);
   useEffect(()=>{
@@ -505,7 +507,9 @@ function App() {
     </header>
     {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
-        wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready}
+         wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready} openDockLearning={name=>{
+           setDockLearningName(name||'Ladestation');navigate('Map');
+         }}
       controls={<DriveKeypad {...keypadProps} enabled={canDrive} keyboardWhenHidden/>} canDrive={canDrive}/></main>:
     <main className={view==='Overview'?'overview-main':undefined}>
       {notice.text&&<div role={notice.error?'alert':'status'} className={view==='Overview'?`toast${notice.error?' toast-error':''}`:'inline-notice'}>
@@ -559,8 +563,9 @@ function App() {
           </form>
         </section>
       </div></div>}
-      <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
-         driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release} canDrive={canDrive} driveRemote={hold}
+       <div hidden={view!=='Map'}>{state&&<MapWorkspace api={api} state={state} connected={connected} theme={resolvedTheme} visible={view==='Map'} onState={setState}
+         dockLearningName={dockLearningName} clearDockLearningRequest={()=>setDockLearningName(null)}
+          driveAuthorized={driveAuthorized} startDriving={driveMapping} stopDriving={release} canDrive={canDrive} driveRemote={hold} driveDockCreep={driveDockCreep}
          speed={mappingSpeed} changeSpeed={speed=>{currentMappingSpeed.current=speed;setMappingSpeed(speed);}}/>}</div>
       {view==='Sensors'&&state?.simulated&&<nav aria-label="Driving mode">
           <button aria-pressed={state?.mode==='remote'} onClick={()=>void mode('remote')}>Remote</button>

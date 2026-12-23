@@ -482,8 +482,44 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 .dock-learning { margin:12px 0; padding:12px 14px; border-radius:12px; background:var(--well); color:var(--ink); }
 .dock-learning p { margin:4px 0; line-height:1.45; font-size:.92rem; }
 .dock-learning small { display:block; margin-top:8px; }
-.map-dock-learning { display:block; max-width:32rem; margin-top:12px; }
+.map-dock-learning { display:grid; gap:12px; max-width:32rem; margin-top:12px; }
 .map-dock-learning label { display:grid; gap:5px; }
+.map-dock-learning p { margin:0; }
+.map-dock-learning .camera-keypad {
+  container-type: normal;
+  grid-template-rows: auto auto;
+  justify-items: center;
+  gap: 8px;
+  width: min(100%, 22rem);
+  box-sizing: border-box;
+  padding: 14px;
+}
+.map-dock-learning .drive-key-grid {
+  width: min(100%, 14rem);
+  grid-template-rows: repeat(2, 3.5rem) auto;
+  gap: 10px 8px;
+  padding: 0;
+}
+.map-dock-learning .drive-key-grid .drive-key {
+  --key-travel: 4px;
+  padding: 5px;
+  border-radius: 9px;
+}
+.map-dock-learning .drive-key-grid .drive-key span::before { width: 20px; }
+.map-dock-learning .drive-speed-selector {
+  grid-area: 3 / 1 / 4 / -1;
+  grid-template: auto / repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 5px;
+}
+.map-dock-learning .drive-speed-selector button { min-height: 44px; font-size: .85rem; }
+.map-dock-learning .drive-speed-extra-slow button:last-child { grid-column: 1 / -1; }
+.map-dock-learning .drive-key-status {
+  position: static;
+  width: auto;
+  height: auto;
+  font-size: .8rem;
+}
 .easy-save-dialog > form > div { flex-wrap:wrap; }
 .map-empty { min-height:180px; display:grid; align-content:center; background:var(--well); border-radius:13px; padding:24px; color:var(--muted); }
 .map-empty h2 { color:var(--ink); }

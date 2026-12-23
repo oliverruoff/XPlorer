@@ -46,6 +46,19 @@ test('a known position away from the dock clears indirect charging without disca
   assert.equal(dock.connected,true);
 });
 
+test('a manual arrival compares against the stationary load before driving only at a known dock',()=>{
+  for(const atDock of [false,true]){
+    const dock=new DockContact();
+    let observedAt=0;
+    const sample=(current:number,voltage:number,moving=false,atKnownDock=false)=>
+      dock.update({current,voltage,observedAt:observedAt+=400},moving,defaultCharging,true,atKnownDock);
+    for(let i=0;i<8;i++)sample(.44,11.89);
+    for(let i=0;i<12;i++)sample(2,11.4,true);
+    for(let i=0;i<8;i++)sample(-.02,12.15,false,atDock);
+    assert.equal(dock.connected,atDock);
+  }
+});
+
 test('3S battery display leaves a conservative reserve near empty',()=>{
   assert.equal(batteryCharge(10.3),0);
   assert.equal(batteryCharge(10.5),0);

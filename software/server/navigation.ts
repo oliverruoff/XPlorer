@@ -163,6 +163,7 @@ type NavigationIO={
   dockStraight?:boolean;
   dockFootprint?:boolean;
   dockLocalTurn?:boolean;
+  preciseArrival?:boolean;
   contactSeen?:()=>boolean;
   corner?:DockLeg;
   dockExit?:boolean;
@@ -399,7 +400,8 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   let travelCheckpoint=start,lastTravel=lastProgress;
   const noProgressSeconds=io.noProgressSeconds??defaultCompanion.noProgressSeconds;
   let deadline=lastProgress+240_000;
-  const positionTolerance=Math.min(.05,map.grid.resolution);
+  const positionTolerance=Math.min(io.preciseArrival?.018:.05,map.grid.resolution);
+  const headingTolerance=io.preciseArrival?.075:.12;
   let blockedSince:number|null=null;
   let clearScans=0,lastRecoveryScan=0,lastTurnAt=-Infinity;
   let rescanTurn:{heading:number;until:number}|null=null;
@@ -736,14 +738,14 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const clearNext=!final&&remaining<.10&&segmentFree(map,pose,targets[index+1]);
       // Hysteresis: a small localization correction during the final pivot
       // must not send us back toward a point only centimetres away.
-      aligning=align&&remaining<=Math.min(positionTolerance,aligning?.039:.024);
+       aligning=align&&remaining<=Math.min(positionTolerance,aligning?.039:.024);
       const arrived=align?aligning:final?remaining<=positionTolerance:clearNext||remaining<.022;
       const reference=!align&&remaining<.19?pose:axle;
       const bearing=Math.atan2(aim.y-reference.y,aim.x-reference.x);
       // Avoid pivoting into a wall to correct a few millimetres of lateral
       // error while the axle is still moving directly into the arrival disk.
       const finishStraight=final&&remaining<(align?.105:.40)&&Math.abs(wrap(bearing-pose.heading))<1.1&&
-        Math.abs(Math.sin(bearing-pose.heading)*distance(aim,reference))<(align?.023:Math.min(.035,positionTolerance*.75))&&
+         Math.abs(Math.sin(bearing-pose.heading)*distance(aim,reference))<(align&&!io.preciseArrival?.023:Math.min(.035,positionTolerance*.75))&&
         (align||segmentFree(map,pose,{x:pose.x+remaining*Math.cos(pose.heading),y:pose.y+remaining*Math.sin(pose.heading)}));
        // If the robot is already aligned with a clear leg, don't let small
        // changes in the clearance score turn it away from that leg.
@@ -755,7 +757,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
        const heading=arrived?target.heading:finishStraight||straightAhead?pose.heading:local.steering(bearing,remaining);
       const delta=wrap(heading-pose.heading);
       let error:number=bend?.error??(align&&remaining<.1?local.alignment(delta):delta);
-      const aligned=align&&(arrived||settling)&&Math.abs(wrap(target.heading-pose.heading))<=.12&&distance(target,pose)<=positionTolerance;
+       const aligned=align&&(arrived||settling)&&Math.abs(wrap(target.heading-pose.heading))<=headingTolerance&&distance(target,pose)<=positionTolerance;
       if(aligned||arrived&&!align) {
         drive(0,0,final?'Ziel':'Wegpunkt');
         assist=null;

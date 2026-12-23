@@ -68,7 +68,12 @@ export type Pose = z.infer<typeof pose>;
 // Calibration is produced only from live hardware. Never accept wall geometry
 // or cell exemptions in an annotation submitted by a dashboard client.
 type DrawnAnnotation=z.infer<typeof annotation>;
-export type DockStation=Extract<DrawnAnnotation,{kind:'dock'}>&{corner?:DockReference};
+export type DockRecording={
+  start:Pose;
+  steps:import('./movement.ts').MotorStep[];
+  trace:{ms:number;pose:Pose}[];
+};
+export type DockStation=Extract<DrawnAnnotation,{kind:'dock'}>&{corner?:DockReference;recording?:DockRecording};
 export type Annotation=Exclude<DrawnAnnotation,{kind:'dock'}>|DockStation;
 export type Segment = z.infer<typeof segment>;
 export type Mode = 'remote'|'autonomous'|'setup';

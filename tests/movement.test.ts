@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {MovementCapture,MovementReplay} from '../software/server/movement.ts';
+import {DockTraceReplay,dockOdometryPose,MovementCapture,MovementReplay} from '../software/server/movement.ts';
 import {Robot} from '../software/server/robot.ts';
 import {Store} from '../software/server/store.ts';
 import type {WheelSample} from '../software/server/hardware.ts';
@@ -26,6 +26,39 @@ test('capture keeps timed changes and pauses; replay stops on an obstacle',()=>{
   assert.deepEqual(replay.update(wheels,imu,scan,205).duty,[0,0]);
   scan.ranges[0]=.15;
   assert.throws(()=>replay.update(wheels,imu,scan,330),/Hindernis/);
+});
+
+test('dock replay advances by measured movement, and stops on contact or spatial deviation',()=>{
+  const wheels:WheelSample={left:0,right:0,observedAt:100,motorDuty:[0,0],
+    pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'test'}};
+  const imu={ax:0,ay:0,az:9.8,yawRate:0,observedAt:100};
+  const scan={yaw:0,ranges:Array<number|null>(360).fill(2),observedAt:100};
+  const trace=Array.from({length:11},(_,i)=>({x:i*.02,y:0,heading:0}));
+  let contact=false;
+  const replay=new DockTraceReplay(trace,{start:trace[0],wheels,contact:()=>contact,check:()=>{}});
+  assert.deepEqual(replay.update(wheels,imu,scan,100).duty,[68,68]);
+  for(let i=1;i<=16;i++){
+    const sample={...wheels,pose:{...wheels.pose!,x:i*.01}};
+    assert.ok(replay.update(sample,imu,scan,100+i*1000).duty?.[0]);
+  }
+  const close={...wheels,pose:{...wheels.pose!,x:.175}};
+  contact=true;
+  assert.deepEqual(replay.update(close,imu,scan,17_100).duty,[0,0]);
+  contact=false;
+  assert.deepEqual(replay.update(close,imu,scan,17_150).duty,[0,0]);
+  assert.equal(replay.update(close,imu,scan,17_300).result?.distanceCm,18);
+  const deviating=new DockTraceReplay(trace,{start:trace[0],wheels,contact:()=>false,check:()=>{}});
+  assert.throws(()=>deviating.update({...wheels,pose:{...wheels.pose!,y:.08}},imu,scan,100),/Fahrspur verlassen/);
+});
+
+test('dock odometry stays in the frame anchored at the start of the recording',()=>{
+  const origin={x:7,y:3,yaw:0,track:.18,calibrated:true,segment:'test'};
+  const start={x:1,y:2,heading:Math.PI/2};
+  const wheels:WheelSample={left:0,right:0,observedAt:100,pose:{...origin,x:7.5}};
+  const pose=dockOdometryPose(start,origin,wheels);
+  assert.ok(Math.hypot(pose.x-1,pose.y-2.5)<1e-9);
+  assert.equal(pose.heading,start.heading);
+  assert.throws(()=>dockOdometryPose(start,origin,{...wheels,pose:{...origin,segment:'reset'}}),/zurückgesetzt/);
 });
 
 test('default gestures can be replaced, renamed and deleted; last room survives localization loss and restart',()=>{

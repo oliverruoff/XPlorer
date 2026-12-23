@@ -96,6 +96,47 @@ for(const blocked of [false,true]){
   });
 }
 
+test('recorded docking plans only to the start and corrects a missed arrival before replay', {timeout:10_000},async t=>{
+  const robot=fixture(t,false);
+  const {store}=robot;
+  const {floor,grid}=store.revision(robot.revision!);
+  const start={x:0,y:0,heading:0},tip={x:1,y:0,heading:0};
+  grid.cells[30*grid.width+40]=100;
+  const trace=[{ms:0,pose:start},{ms:900,pose:tip}];
+  const map=store.saveDraft(floor,grid,[{
+    kind:'dock',name:'Aufnahme',approach:tip,finalApproach:true,
+    recording:{start,trace,steps:[{left:70,right:70,ms:900}]}
+  }]);
+  store.activate(floor,map.id);
+  robot.select(floor);
+  robot.pose={x:-.5,y:0,heading:0};
+  assert.equal(segmentFree(map,start,tip),false);
+  const preview=robot.previewNavigation({revision:map.id,name:'Aufnahme'});
+  assert.deepEqual(preview.points.at(-2),start);
+  assert.deepEqual(preview.points.at(-1),tip);
+  let arrivals=0,replays=0;
+  const timer=setInterval(()=>robot.updatePower({voltage:12,current:replays?-.3:.2,observedAt:Date.now()}),100);
+  t.after(()=>clearInterval(timer));
+  robot.hardwareNavigation=async(_map,path,_signal,align,_failure,_straight,_corner,_exit,_contact,_footprint,_turn,precise)=>{
+    assert.equal(align,true);
+    assert.equal(precise,true);
+    assert.deepEqual(path.at(-1),start);
+    robot.pose=++arrivals===1?{...start,x:.04,heading:.13}:start;
+    return .1;
+  };
+  robot.replayDockRecording=async()=>{
+    assert.equal(arrivals,2);
+    assert.deepEqual(robot.pose,start);
+    replays++;
+    return .3;
+  };
+  robot.command('dock',{name:'Aufnahme',revision:map.id});
+  const job=robot.job!;
+  while(job.status==='running')await delay(50);
+  assert.equal(job.status,'completed',job.detail);
+  assert.equal(replays,1);
+});
+
 test('a station can be saved on a white centerline without authorizing a drive through insufficient clearance',async t=>{
   const robot=fixture(t,true);
   const map=robot.store.revision(robot.revision!);

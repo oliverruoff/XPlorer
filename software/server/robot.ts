@@ -3,10 +3,11 @@ import {carpetPlan} from './carpet.ts';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {defaultCharging,defaultCompanion,defaultDocking,schemas,type Annotation,type ChargingSettings,type DockingSettings,type DockStation,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
+import {defaultCharging,defaultCompanion,defaultDocking,schemas,type Annotation,type ChargingSettings,type DockingSettings,type DockRecording,type DockStation,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {dockStart} from '../docking.ts';
 import {checkDockLane,consensusPose,dockPose,learnCorner,measureDock,medianScan,relativeToDock,type DockLeg} from './dock-reference.ts';
-import {dockEntrySweep,dockExitClear,dockLaneMap,exitPose,exitSweep,planDockExit,withStoppingRoom} from './dock-exit.ts';
+import {dockEntrySweep,dockExitClear,dockLaneMap,exitPose,exitSweep,planDockExit,protectedPoint,withStoppingRoom} from './dock-exit.ts';
+import {atDockRecordingStart,DockStartMissed} from './movement.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
 import {changes} from './changes.ts';
@@ -73,7 +74,10 @@ export class Robot extends EventEmitter {
     // Load changes can mimic charging; keep that heuristic near known docks.
     const allowIndirect=!pose||!stations?.length||stations.some(station=>
       Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.30);
-    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,allowIndirect)) this.emit('dock-contact');
+    const atKnownDock=!!pose&&!!stations?.some(station=>
+      Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.075&&
+      Math.abs(wrap(station.approach.heading-pose.heading))<=.20);
+    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,allowIndirect,atKnownDock)) this.emit('dock-contact');
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
@@ -168,7 +172,8 @@ export class Robot extends EventEmitter {
   private previousMatch:{id:string;pose:Pose}|null=null;
   private localizationFloor:string|null=null;
   readonly poiDeletions=new Map<string,{revision:string;floor:string;name:string}>();
-  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error},dockStraight?:boolean,corner?:DockLeg,dockExit?:boolean,contactSeen?:()=>boolean,dockFootprint?:boolean,dockLocalTurn?:boolean)=>Promise<number>)|null=null;
+  hardwareNavigation:((map:Revision,path:Pose[],signal:AbortSignal,alignAtGoal:boolean,failure?:{goal:Pose;error:Error},dockStraight?:boolean,corner?:DockLeg,dockExit?:boolean,contactSeen?:()=>boolean,dockFootprint?:boolean,dockLocalTurn?:boolean,preciseArrival?:boolean)=>Promise<number>)|null=null;
+  replayDockRecording?: (map:Revision,recording:DockRecording,signal:AbortSignal,contactSeen:()=>boolean)=>Promise<number>;
   hardwareUndock?: (signal:AbortSignal)=>Promise<{distance:number;angle:number}>;
   get navigating() {
     return (this.job?.status==='running'||this.job?.status==='paused')&&['navigate-to','navigate-point','drive-distance','dock','undock'].includes(this.job.action);
@@ -197,11 +202,15 @@ export class Robot extends EventEmitter {
     return this.scan&&Date.now()-this.scan.observedAt<1500?this.scan:null;
   }
 
-  updateScan(scan:ScanSample|null,moving:boolean,continuous=false,confirmedPose=true) {
+  updateScan(scan:ScanSample|null,moving:boolean,continuous=false,confirmedPose=true,odometryOnly=false) {
     this.scan=scan;
     this.confirmedScanPose=confirmedPose;
     const now=Date.now();
     if(moving) this.lastMotion=now;
+    if(odometryOnly){
+      this.previousMatch=null;
+      return;
+    }
     if(!this.simulated&&this.navigating&&!this.dockPreparing) {
       this.lastMotion=now;
       this.previousMatch=null;
@@ -490,6 +499,11 @@ export class Robot extends EventEmitter {
 
   private dockPath(map:Revision,origin:Pose,station:DockStation) {
     const {approach:tip,corner}=station;
+    if(station.recording){
+      const {start}=station.recording;
+      const aligned=atDockRecordingStart(origin,start);
+      return {entry:start,target:tip,path:aligned?[]:this.navigationPath(map,origin,start,null)};
+    }
     const heading=tip.heading;
     if(corner){
       checkDockLane(this.store.revision(map.id),corner);
@@ -499,15 +513,30 @@ export class Robot extends EventEmitter {
         Math.abs(relative.y)<.055&&Math.abs(relative.heading)<.15;
       return {entry,target:tip,path:aligned?[]:this.navigationPath(map,origin,entry,null)};
     }
-    map=this.taughtStraightLane(map,station.name);
+    const lane=this.taughtStraightLane(map,station.name);
     const entry={...dockStart(tip),heading},target={...tip,heading};
     const exact=this.store.setting(`dock-lane:${map.id}:${station.name}`,null)!==null;
-    const clear=(from:Pose)=>exact?dockExitClear(map,dockEntrySweep(from,target)):dockSegmentFree(map,from,target);
+    const clear=(from:Pose)=>exact?dockExitClear(lane,dockEntrySweep(from,target)):dockSegmentFree(lane,from,target);
     if(!clear(entry))throw Error('Die letzten 30 cm zur Ladestation sind nicht frei.');
     const relative=relativeToDock(tip,origin);
     const aligned=relative.x>=(exact?-.55:-.44)&&relative.x<(exact?-.012:-.05)&&
       Math.abs(relative.y)<.035&&Math.abs(relative.heading)<.09&&clear(origin);
-    return aligned?{entry:origin,target,path:[]}:{entry,target,path:this.navigationPath(map,origin,entry,null)};
+    if(aligned)return {entry:origin,target,path:[]};
+    try {
+      return {entry,target,path:this.navigationPath(map,origin,entry,null)};
+    } catch(error) {
+      // A verified straight lane can begin inside the normal planner's wall
+      // buffer. Join it farther along, while still routing and aligning normally.
+      if(!exact||!this.hardwareNavigation)throw error;
+      for(const distance of [.24,.22,.20,.18,.16,.14,.12]){
+        const closer=dockPose(tip,-distance);
+        if(!this.safeSegment(map,closer,closer)||!clear(closer))continue;
+        try {
+          return {entry:closer,target,path:this.navigationPath(map,origin,closer,null)};
+        } catch { /* Try the next checked point on the approach axis. */ }
+      }
+      throw error;
+    }
   }
 
   private taughtStraightLane(map:Revision,label:string){
@@ -650,7 +679,7 @@ export class Robot extends EventEmitter {
       let chosen:(ReturnType<Robot['dockPath']>&{station:(typeof stations)[number];turn?:Pose})|undefined;
       for(const {station} of nearest){
         try{
-          if(!testDistance&&this.hardwareNavigation&&!this.simulated){
+          if(!station.recording&&!testDistance&&this.hardwareNavigation&&!this.simulated){
             const delta=wrap(station.approach.heading-origin.heading);
             const turn=exitPose(origin,{turn:delta});
             const relative=relativeToDock(station.approach,turn);
@@ -661,11 +690,51 @@ export class Robot extends EventEmitter {
           }
           chosen={...this.dockPath(activeMap,origin,station),station};
           break;
-        }catch(error){if(station.corner&&nearest.length===1)throw error;}
+        }catch(error){if((station.corner||station.recording)&&nearest.length===1)throw error;}
       }
       if(!chosen)return {status:'blocked',detail:'Keine Ladestation mit freier, erreichbarer Anfahrt.'};
       const {entry,target,path,station}=chosen;
       const {corner}=station;
+      if(station.recording){
+        const recording=station.recording;
+        if(!this.replayDockRecording)throw Error('Wiedergabe der Andockfahrt ist nicht verfügbar.');
+        const trace=recording.trace.map(sample=>sample.pose);
+        let distance=0;
+        const attempts=3;
+        for(let attempt=1;attempt<=attempts;attempt++){
+          await this.waitForNavigation(signal);
+          signal.throwIfAborted();
+          const pose=this.pose;
+          if(!pose||this.revision!==map.id)throw Error('Position am Startpunkt nicht verfügbar.');
+          const live=attempt===1?activeMap:this.navigationMap(map);
+          const approachPath=attempt===1?path:atDockRecordingStart(pose,entry)?[]:this.navigationPath(live,pose,entry,null);
+          this.job!.route={revision:map.id,points:[pose,...approachPath,...trace]};
+          status(attempt===1?`Zum Startpunkt: ${station.name}`:`Startpunkt und Ausrichtung korrigieren · Versuch ${attempt} von ${attempts}`);
+          if(approachPath.length)
+            distance+=await this.hardwareNavigation!(live,approachPath,signal,true,undefined,false,undefined,false,undefined,false,false,true);
+          if(!this.pose||!atDockRecordingStart(this.pose,entry))continue;
+          const baseline=await this.dockPower(signal);
+          if(!baseline)throw Error('Strommessung vor dem Andocken fehlt.');
+          status('Aufgezeichnete Andockfahrt läuft …');
+          let approach:number;
+          try{
+            approach=await this.replayDockRecording(map,recording,signal,()=>{
+              const sample=this.power;
+              return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
+                hasChargingEvidence(sample,baseline,this.chargingSettings);
+            });
+          }catch(error){
+            if(error instanceof DockStartMissed)continue;
+            throw error;
+          }
+          const contact=await this.dockPower(signal,baseline);
+          if(!contact)throw Error('Die aufgezeichnete Fahrt endete ohne bestätigten Ladekontakt.');
+          if(this.dockContact.confirm(contact))this.emit('dock-contact');
+          this.parkDockLidar?.();
+          return {detail:'Ladekontakt bestätigt.',displacement:distance+approach};
+        }
+        throw Error('Startpunkt und Ausrichtung der Aufnahme nach drei Versuchen nicht genau genug erreicht.');
+      }
       const exact=this.store.setting(`dock-lane:${map.id}:${station.name}`,null)!==null;
       const drive=(points:Pose[],straight=false,leg?:DockLeg,contactSeen?:()=>boolean)=>this.hardwareNavigation&&!this.simulated
         ?this.hardwareNavigation(straight?this.taughtStraightLane(recoveryPose?map:this.navigationMap(map),station.name):this.navigationMap(map),
@@ -724,7 +793,8 @@ export class Robot extends EventEmitter {
         const baseline=this.simulated?null:await this.dockPower(signal);
         await this.waitForNavigation(signal);
         signal.throwIfAborted();
-        status(corner?'Langsam entlang der Wand zum Ladekontakt …':`Letzte 30 cm vorwärts · Versuch ${attempt} von ${attempts}`);
+        const remaining=Math.round(100*Math.hypot(target.x-approachPose.x,target.y-approachPose.y));
+        status(corner?'Langsam entlang der Wand zum Ladekontakt …':`Letzte ${remaining} cm vorwärts · Versuch ${attempt} von ${attempts}`);
         const contactSeen=baseline?()=>{
           const sample=this.power;
           return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
@@ -839,6 +909,21 @@ export class Robot extends EventEmitter {
     } finally {
       if(this.work===controller)this.work=null;
     }
+  }
+
+  saveRecordedDock(revision:string,label:string,replace:boolean,recording:DockRecording){
+    const map=this.activeMap(this.floor);
+    if(this.mode!=='remote'||this.work||this.lease||map.id!==revision)
+      throw Error('Zum Speichern muss die Karte der Aufnahme noch aktiv sein.');
+    const existing=map.annotations.filter(a=>a.name.toLowerCase()===label.toLowerCase());
+    if(replace?existing.length!==1||existing[0].kind!=='dock':existing.length>0)
+      throw Error('Name der Ladestation ist bereits vergeben oder nicht eindeutig.');
+    if(!replace&&map.annotations.length>=500)throw Error('Die Karte enthält bereits 500 Einträge.');
+    const sweep=recording.trace.flatMap(({pose},index)=>index?dockEntrySweep(recording.trace[index-1].pose,pose).slice(1):[pose]);
+    if(sweep.some(pose=>protectedPoint(map,pose)))throw Error('Die aufgezeichnete Fahrspur berührt eine Sperrzone.');
+    const station:DockStation={kind:'dock',name:label,approach:recording.trace.at(-1)!.pose,finalApproach:true,recording};
+    const annotations=replace?map.annotations.map(a=>a===existing[0]?station:a):[...map.annotations,station];
+    return {revision:this.updatePlaces(map,annotations),station};
   }
 
   select(floor:string) {
@@ -1070,7 +1155,7 @@ export class Robot extends EventEmitter {
       const place=matches[0];
       if(matches.length===1&&place.kind==='dock'){
         const {path,target}=this.dockPath(map,this.pose,place);
-        return {revision,points:[this.pose,...carpetPlan(map,this.pose,path),target]};
+        return {revision,points:[this.pose,...carpetPlan(map,this.pose,path),...(place.recording?.trace.map(sample=>sample.pose)??[target])]};
       }
       if(matches.length!==1||place.kind!=='pose')throw Error('Gespeicherte Position nicht eindeutig gefunden');
       goal=place.pose;
@@ -1115,9 +1200,10 @@ export class Robot extends EventEmitter {
     // across a rename. Moving the tip or changing the arrow invalidates it.
     const entries=annotations.map(a=>{
       if(a.kind!=='dock')return a;
-      const {corner:ignored,...drawn}=a;
-      const original=base.annotations.find((e):e is DockStation=>e.kind==='dock'&&!!e.corner&&
+      const {corner:ignored,recording:ignoredRecording,...drawn}=a;
+      const original=base.annotations.find((e):e is DockStation=>e.kind==='dock'&&
         e.approach.x===a.approach.x&&e.approach.y===a.approach.y&&e.approach.heading===a.approach.heading);
+      if(original?.recording&&a.finalApproach)return {...drawn,recording:original.recording};
       if(!original?.corner||!a.finalApproach)return drawn;
       const corner=original.corner;
       return {...drawn,corner:{...corner,edgeCells:corner.edgeCells.filter(i=>grid.cells[i]===100)}};
