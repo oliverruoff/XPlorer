@@ -323,8 +323,9 @@ class Bridge(Node):
         self.drive_command = (0, 0, 0.)
         if not left and not right:
             return True
-        if (not self.dock_ready() or left * right <= 0 or
-                max(abs(left), abs(right)) > 90 or abs(left-right) > 40):
+        straight = left * right > 0 and max(abs(left), abs(right)) <= 90 and abs(left-right) <= 40
+        pivot = left == -right and 0 < abs(left) <= 70
+        if not self.dock_ready() or not (straight or pivot):
             return False
         self.drive_command = (left, right, time.monotonic() + .12, 'dock')
         return True

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {planDockExit,exitPose} from '../software/server/dock-exit.ts';
+import {dockEntrySweep,dockExitClear,planDockExit,exitPose,wrapDockAngle} from '../software/server/dock-exit.ts';
 import {driveRoute} from '../software/server/navigation.ts';
-import {segmentFree} from '../software/server/planning.ts';
+import {dockSegmentFree,segmentFree} from '../software/server/planning.ts';
 import type {Revision} from '../software/server/schema.ts';
 
 const start={x:0,y:-.122,heading:.05};
@@ -36,7 +36,8 @@ for(const blocked of [false,true]){
     if(blocked)ranges[0]=.12;
     const drive=driveRoute(map,start,path,new AbortController().signal,{
       clock,dockExit:true,pose(){},drive(left,right){duty=[left,right];if(left||right)moves++;},
-      read:async()=>({pose,scan:{ranges,yaw:0,observedAt:now},wheels:{left:0,right:0,motorDuty:duty,observedAt:now}})
+      read:async()=>({pose,scan:{ranges,yaw:0,observedAt:now},wheels:{left:0,right:0,motorDuty:duty,observedAt:now,
+        pose:{x:pose.x,y:pose.y,yaw:pose.heading,segment:'test',calibrated:true,track:.18}}})
     });
     if(blocked){
       await assert.rejects(drive,/Hindernis/);
@@ -48,3 +49,34 @@ for(const blocked of [false,true]){
     assert.deepEqual(duty,[0,0]);
   });
 }
+
+test('dock exit pivots about the axle and stops at 180 degrees',async()=>{
+  const map=fixture();
+  const start={x:0,y:-.45,heading:.05};
+  const target=exitPose(start,{turn:Math.PI});
+  let pose=start,now=1000,duty:[number,number]=[0,0];
+  const clock={now:()=>now,advance:async(ms:number)=>{
+    pose=exitPose(pose,{turn:(duty[1]-duty[0])*.005*ms/1000});
+    now+=ms;
+  }};
+  await driveRoute(map,start,[target],new AbortController().signal,{
+    clock,dockExit:true,pose(){},drive(left,right){duty=[left,right];},
+    read:async()=>({pose,scan:{ranges:Array<number>(360).fill(2),yaw:0,observedAt:now},
+      wheels:{left:0,right:0,motorDuty:duty,observedAt:now,velocityMode:true}})
+  });
+  assert.ok(Math.abs(wrapDockAngle(pose.heading-target.heading))<=.025);
+  assert.ok(Math.hypot(pose.x-target.x,pose.y-target.y)<.003);
+  assert.deepEqual(duty,[0,0]);
+});
+
+test('straight dock entry uses the chassis corners and still rejects cells in its sweep',()=>{
+  const map=fixture();
+  map.grid.cells.fill(0);
+  const target={x:0,y:0,heading:0},back=exitPose(target,{distance:.4});
+  const sweep=dockEntrySweep(back,target);
+  map.grid.cells[45*80+43]=100;
+  assert.equal(dockSegmentFree(map,back,target),false);
+  assert.equal(dockExitClear(map,sweep),true);
+  map.grid.cells[43*80+36]=100;
+  assert.equal(dockExitClear(map,sweep),false);
+});

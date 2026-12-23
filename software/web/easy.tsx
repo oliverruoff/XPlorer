@@ -137,7 +137,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const positions=map?.annotations.filter(a=>a.kind==='pose'||a.kind==='dock')??[];
   const job=state?.job;
   const busy=job&&(job.status==='running'||job.status==='paused');
-  const navigation=job&&['navigate-to','navigate-point','drive-distance','dock'].includes(job.action)?job:null;
+  const navigation=job&&['navigate-to','navigate-point','drive-distance','dock','undock'].includes(job.action)?job:null;
   const trip=busy?navigation:null;
   const pose=connected?state?.pose:null;
   const lastKnownPose=map&&state?.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
@@ -147,6 +147,8 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const teaching=state?.teachingMovement===true;
   const hardware=state?.simulated===false;
   const charging=state?.telemetry.charging===true;
+  const canUndock=connected&&state?.mode==='remote'&&!busy&&!pending&&!waking&&!state.lease&&!teaching&&
+    (state.telemetry.battery??0)>=17;
   const learning=hardware&&isDock&&learn;
   const replaceDock=!!map&&learning&&existingDock(map,name);
   const canSubmit=!!name.trim()&&revision===saveRevision&&(learning?available&&charging:
@@ -271,10 +273,19 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
          control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
        <RecoveryChat api={api} connected={connected}/>
-      {!trip&&<button className="easy-save" disabled={!canSave&&!(available&&hardware&&charging)} onClick={()=>{
+       {!trip&&<button className="easy-save" disabled={!canSave&&!(available&&hardware&&charging)} onClick={()=>{
          setName('');setSaveError('');setIsDock(!pose&&hardware&&charging);setLearn(hardware&&charging);setDockHeading(null);
          setSavePose(pose??null);setSaveRevision(revision??null);saveDialog.current?.showModal();
-      }}>＋ Aktuelle Position speichern</button>}
+       }}>＋ Aktuelle Position speichern</button>}
+       {hardware&&charging&&<button type="button" className="easy-save easy-undock" disabled={!canUndock}
+         title="40 cm gerade zurückfahren und um 180° drehen"
+         onClick={()=>void send('docking/undock',{areaClear:true})}>
+         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+           <path d="M13 5h6v14h-6M15 12H4m4-4-4 4 4 4"/>
+         </svg>
+         Ausdocken
+       </button>}
        <dialog className="easy-dialog easy-save-dialog" ref={saveDialog} aria-label="Position speichern" onCancel={event=>{if(pending)event.preventDefault();}}>
         <form onSubmit={event=>{event.preventDefault();void savePosition()}}>
            <label>Wie soll die Position heißen?

@@ -22,12 +22,25 @@ export function exitSweep(start:Pose,step:DockExitStep) {
   return Array.from({length:count+1},(_,i)=>exitPose(start,step,i/count));
 }
 
+export function dockEntrySweep(start:Pose,target:Pose) {
+  const count=Math.max(1,Math.ceil(Math.hypot(target.x-start.x,target.y-start.y)/.008));
+  const headingDelta=wrapDockAngle(target.heading-start.heading);
+  return Array.from({length:count+1},(_,i)=>{
+    const fraction=i/count;
+    return {x:start.x+(target.x-start.x)*fraction,y:start.y+(target.y-start.y)*fraction,
+      heading:wrapDockAngle(start.heading+headingDelta*fraction)};
+  });
+}
+
 export function inExitFootprint(pose:Pose,x:number,y:number,cellHalf=0) {
-  const c=Math.cos(pose.heading),s=Math.sin(pose.heading),dx=x-pose.x,dy=y-pose.y;
+  const dx=x-pose.x,dy=y-pose.y;
+  const radius=(chassisRadius+dockExitMargin)/Math.cos(Math.PI/16)+cellHalf*Math.SQRT2;
+  if(dx*dx+dy*dy>radius*radius)return false;
+  const c=Math.cos(pose.heading),s=Math.sin(pose.heading);
   return inChassis(dx*c+dy*s,-dx*s+dy*c,dockExitMargin,cellHalf,pose.heading);
 }
 
-function protectedPoint(map:Revision,pose:Pose) {
+export function protectedPoint(map:Revision,pose:Pose) {
   return map.annotations.some(zone=>zone.kind==='keep-out'&&(inside(pose,zone.vertices)||zone.vertices.some((a,i)=>{
     const b=zone.vertices[(i+1)%zone.vertices.length],dx=b.x-a.x,dy=b.y-a.y;
     const length=dx*dx+dy*dy;

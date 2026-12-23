@@ -12,7 +12,7 @@ export type DockReference={
   grid:{width:number;height:number;resolution:number;origin:Point};
   edgeCells:number[];
 };
-export type DockLeg={reference:DockReference;reverse:boolean;distance?:number};
+export type DockLeg={reference:DockReference;reverse:boolean;distance?:number;contactSeen?:()=>boolean};
 const wrap=(a:number)=>Math.atan2(Math.sin(a),Math.cos(a));
 const median=(values:number[])=>values.sort((a,b)=>a-b)[values.length>>1];
 

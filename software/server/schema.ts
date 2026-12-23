@@ -60,7 +60,7 @@ export const schemas = {
   'teach-movement':z.object({action:z.enum(['start','save','cancel','status']),name:name.optional(),replace:z.boolean().optional()}),
   'edit-movement':z.object({action:z.enum(['rename','delete']),name,newName:name.optional()}),
   'create-zone':z.object({zone:annotation.refine(a => a.kind==='room'||a.kind==='keep-out')}),
-  'dock':z.object({name:name.optional(),revision:z.uuid().optional()}),
+  'dock':z.object({name:name.optional(),revision:z.uuid().optional(),recoveryPose:pose.optional(),recoveryBackoff:z.boolean().optional()}),
   'set-wake-word':z.object({word:name})
 };
 export type ToolName = keyof typeof schemas;

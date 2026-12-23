@@ -139,7 +139,7 @@ export async function driveDockLeg(map:Revision,start:Pose,leg:DockLeg,signal:Ab
         throw Error('Ladefahrt gestoppt: zu weit von der eingelernten Spur entfernt.');
       const remaining=direction*(target-pose.x);
       // Allow for one 100 ms encoder interval and the ROS stop command.
-      if(remaining<=(reverse?.007:.004))return distance;
+      if(remaining<=(reverse?.007:.004)||!reverse&&remaining<.06&&leg.contactSeen?.())return distance;
       if(distance-progress>.002){progress=distance;lastProgress=clock.now();}
       if(clock.now()-lastProgress>650)throw Error('Kein Radfortschritt beim Andocken.');
       const speed=remaining<.045?30:remaining<.13?45:65;

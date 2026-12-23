@@ -31,9 +31,12 @@ export function TripCard({job,pose,simulated,connected,pending,control}:{
   const active=job.status==='running'||paused;
   const waiting=active&&job.detail?.startsWith('Pi-Hilfe: ');
   const docking=job.action==='dock';
-  const title=done?(docking?'Ladekontakt bestätigt':'Ziel erreicht'):job.status==='localization required'?'Lokalisierung nötig':
+  const undocking=job.action==='undock';
+  const showProgress=!docking&&!undocking;
+  const title=done?(docking?'Ladekontakt bestätigt':undocking?'Ausgedockt':'Ziel erreicht'):job.status==='localization required'?'Lokalisierung nötig':
     job.status==='blocked'?'Navigation blockiert':job.status==='cancelled'?'Navigation abgebrochen':
-    !connected?'Offline':paused?'Pausiert':waiting?'Warte auf Pi-Hilfe':docking?'Ladestation wird angefahren':'Unterwegs';
+    !connected?'Offline':paused?'Pausiert':waiting?'Warte auf Pi-Hilfe':docking?'Ladestation wird angefahren':
+    undocking?'Dockingstation wird verlassen':'Unterwegs';
   const [visible,setVisible]=useState(!done);
   const [track]=useState(()=>tripTracker(simulated));
   const [stats,setStats]=useState<ReturnType<typeof track>>(null);
@@ -55,10 +58,10 @@ export function TripCard({job,pose,simulated,connected,pending,control}:{
   return <aside className="trip-card" data-state={job.status} aria-label="Navigationsstatus">
     {done?<div className="trip-icon" aria-hidden="true">✓</div>:<RouteIcon points={points??[]} pose={pose}/>}
     <div className="trip-info">
-      <div className="trip-title"><strong role="status">{title}</strong>{!docking&&(active||done)&&<b>{percent} %</b>}</div>
-      {!docking&&(active||done)&&<div className="trip-bar" role="progressbar" aria-label="Fahrfortschritt" aria-valuenow={percent}><div style={{width:percent+'%'}}/></div>}
+      <div className="trip-title"><strong role="status">{title}</strong>{showProgress&&(active||done)&&<b>{percent} %</b>}</div>
+      {showProgress&&(active||done)&&<div className="trip-bar" role="progressbar" aria-label="Fahrfortschritt" aria-valuenow={percent}><div style={{width:percent+'%'}}/></div>}
       {job.detail&&<div role="status">{job.detail}</div>}
-      {active&&!waiting&&!docking&&<div className="trip-time">{!connected?'Verbindung unterbrochen':!stats?'Route wird ermittelt …':paused?
+      {active&&!waiting&&showProgress&&<div className="trip-time">{!connected?'Verbindung unterbrochen':!stats?'Route wird ermittelt …':paused?
         `Noch ca. ${duration} Fahrt`:<><span>Noch ca. {duration}</span><span>Ankunft ≈ {clock.format(Date.now()+seconds*1000)}</span></>}</div>}
     </div>
     {active&&<div className="trip-actions">

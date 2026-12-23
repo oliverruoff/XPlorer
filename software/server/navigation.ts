@@ -3,7 +3,7 @@ import type {Help} from './recovery.ts';
 import type {ScanSample,WheelSample} from './hardware.ts';
 import {defaultCompanion,type Grid,type Pose,type Revision} from './schema.ts';
 import {localSpace} from './steering.ts';
-import {dockExitClear,exitSweep,inExitFootprint,withStoppingRoom,wrapDockAngle} from './dock-exit.ts';
+import {dockEntrySweep,dockExitClear,exitPose,exitSweep,inExitFootprint,protectedPoint,withStoppingRoom,wrapDockAngle} from './dock-exit.ts';
 import {corridor,replanCorridor} from './corridor.ts';
 import {carpetPlan} from './carpet.ts';
 import {dockSegmentFree,inside,route,segmentFree,navigationGrid} from './planning.ts';
@@ -161,6 +161,9 @@ class NoTravelProgress extends Error {}
 type NavigationIO={
   straightOnly?:boolean;
   dockStraight?:boolean;
+  dockFootprint?:boolean;
+  dockLocalTurn?:boolean;
+  contactSeen?:()=>boolean;
   corner?:DockLeg;
   dockExit?:boolean;
   suppressDockFixes?:boolean;
@@ -249,6 +252,48 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   try{
     if(path.length!==1)throw Error('Ausfahrt erfordert genau eine gerade Strecke.');
     const target=path[0];
+    const turnAngle=wrap(target.heading-from.heading);
+    if(Math.abs(turnAngle)>2.8){
+      const step={turn:turnAngle};
+      const direction=Math.sign(turnAngle),goal=Math.abs(turnAngle);
+      const end=exitPose(from,step);
+      if(distance(end,target)>.001)throw Error('Ausfahrt: Drehziel liegt nicht auf der Radachse.');
+      const sweep=exitSweep(from,withStoppingRoom(step));
+      if(io.dockLocalTurn?sweep.some(p=>protectedPoint(map,p)):!dockExitClear(map,sweep))
+        throw Error('Wendeplatz auf der Karte blockiert.');
+      const deadline=clock.now()+14_000;
+      let stillAt:number|null=null;
+      let turned=0,previous=from.heading;
+      while(clock.now()<deadline){
+        await io.waitForResume?.();
+        signal.throwIfAborted();
+        const {scan,wheels,pose}=await io.read();
+        signal.throwIfAborted();
+        if(!pose||!wheels.velocityMode||io.motionNear?.(pose))throw Error('Wendeplatz nicht sicher verfügbar.');
+        turned+=direction*wrap(pose.heading-previous);
+        previous=pose.heading;
+        if(distance(exitPose(from,{turn:direction*turned}),pose)>.018||turned<-.04||turned>goal+.085)
+          throw Error('Roboter hat die geprüfte Wende verlassen.');
+        const c=Math.cos(pose.heading),s=Math.sin(pose.heading);
+        const obstacle=scanObstruction(scan,.35,undefined,1,(x,y)=>
+          sweep.some(p=>inExitFootprint(p,pose.x+x*c-y*s,pose.y+x*s+y*c)));
+        if(obstacle)throw Error(obstacle);
+        const remaining=goal-turned;
+        if(remaining<=.025){
+          io.drive(0,0);
+          if(wheels.motorDuty?.every(duty=>duty===0)){
+            stillAt??=wheels.observedAt;
+            if(wheels.observedAt>stillAt)return 0;
+          }
+        }else{
+          stillAt=null;
+          const speed=remaining<.30?42:70;
+          io.drive(-direction*speed,direction*speed);
+        }
+        await wait();
+      }
+      throw Error('Zeitgrenze für die 180°-Wende erreicht.');
+    }
     {
       const c=Math.cos(from.heading),s=Math.sin(from.heading);
       const distanceBack=(from.x-target.x)*c+(from.y-target.y)*s;
@@ -256,21 +301,30 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         Math.abs((target.x-from.x)*s-(target.y-from.y)*c)>.0001)throw Error('Ausfahrt muss 40 cm gerade rückwärts verlaufen.');
       let deadline=clock.now()+11000;
       let best=0,stalledAt=clock.now();
+      let odometryStart:WheelSample['pose'];
       io.drive(0,0);
       let stillAt:number|null=null;
       for(;;){
         const paused=(await io.waitForResume?.())??0;
         deadline+=paused;stalledAt+=paused;
         signal.throwIfAborted();
-        const {scan,wheels,pose}=await io.read();
-        signal.throwIfAborted();
-        if(!pose||clock.now()>=deadline)throw Error('Ausfahrt gestoppt: Position oder Fahrfortschritt fehlt.');
+         const {scan,wheels}=await io.read();
+         signal.throwIfAborted();
+         const wheel=wheels.pose;
+         if(!wheel||clock.now()>=deadline)throw Error('Ausfahrt gestoppt: Position oder Fahrfortschritt fehlt.');
+         odometryStart??=wheel;
+         if(wheel.segment!==odometryStart.segment)throw Error('Radodometrie während der Ausfahrt zurückgesetzt.');
+         const rotation=from.heading-odometryStart.yaw;
+         const dx=wheel.x-odometryStart.x,dy=wheel.y-odometryStart.y;
+         const heading=wrap(from.heading+wheel.yaw-odometryStart.yaw);
+         const pose={x:from.x+dx*Math.cos(rotation)-dy*Math.sin(rotation)+lidarBehindAxle*(c-Math.cos(heading)),
+           y:from.y+dx*Math.sin(rotation)+dy*Math.cos(rotation)+lidarBehindAxle*(s-Math.sin(heading)),heading};
         if(io.motionNear?.(pose))throw Error('Ausfahrt gestoppt: Bewegung nahe der Ladestation.');
         const headingError=wrapDockAngle(target.heading-pose.heading);
         const travelled=(from.x-pose.x)*c+(from.y-pose.y)*s;
         const remaining=distanceBack-travelled;
         if(travelled>best+.003){best=travelled;stalledAt=clock.now();}
-        if(clock.now()-stalledAt>750)throw Error('Ausfahrt gestoppt: Kein Fahrfortschritt.');
+         if(clock.now()-stalledAt>(best<.012?2250:850))throw Error('Ausfahrt gestoppt: Kein Fahrfortschritt.');
         if(Math.abs((pose.x-from.x)*s-(pose.y-from.y)*c)>.008||Math.abs(headingError)>.045||travelled<-.01||remaining<-.015)
           throw Error('Ausfahrt gestoppt: Roboter ist von der geprüften Spur abgewichen.');
         if(remaining<=.006){
@@ -291,7 +345,7 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         const obstacle=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1,(x,y)=>
           sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)));
         if(obstacle)throw Error(obstacle);
-        const speed=remaining<.055?55:85;
+         const speed=travelled<.025?90:remaining<.055?45:62;
         io.drive(-speed,-speed);
         io.pose(pose);
         await wait();
@@ -367,7 +421,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   const stops:Record<string,number>={};
   let driving=false;
   const drive=(left:number,right:number,reason='Manöver')=>{
-    if(!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
+    if(!io.dockFootprint&&!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
     if(driving&&!left&&!right)stops[reason]=(stops[reason]??0)+1;
     driving=!!(left||right);
     if(left||right){photoStop?.abort();photoStop=null;}
@@ -424,9 +478,11 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
          return displacement+await runRoute(fresh,estimate,nextPath,signal,io,alignAtGoal,localizationGrid,updated);
        }
       if(performance.now()>deadline) throw new Error('Maximum navigation time exceeded');
-       const next=estimate??wheelPose(wheels.pose!);
-      live.update(scan,next);
-      local=localSpace(map,next);
+        const next=io.dockFootprint?wheelPose(wheels.pose!):estimate??wheelPose(wheels.pose!);
+       if(!io.dockFootprint){
+         live.update(scan,next);
+         local=localSpace(map,next);
+       }
       displacement+=distance(pose,next);
        pose=next;
        io.pose(pose);
@@ -468,16 +524,25 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(remaining<-.05)throw Error('Streckenfahrt gestoppt: Ziel überschritten.');
         if(io.dockStraight&&(Math.abs((pose.x-target.x)*s-(pose.y-target.y)*c)>.035||Math.abs(wrap(pose.heading-axis))>.13))
           throw Error('Andocken gestoppt: Roboter ist neben dem Anfahrpfeil.');
-        if(remaining<=Math.min(io.dockStraight?.008:.02,Math.abs(requested)*.1))return travelled;
-        if(!(io.dockStraight?dockSegmentFree(map,pose,target):segmentFree(map,pose,target)))
+        if(remaining<=Math.min(io.dockStraight?.008:.02,Math.abs(requested)*.1)||
+          io.dockStraight&&direction>0&&remaining<.06&&io.contactSeen?.())return travelled;
+        const sweep=io.dockFootprint?dockEntrySweep(pose,target):null;
+        if(!(sweep?dockExitClear(base,sweep):io.dockStraight?dockSegmentFree(map,pose,target):segmentFree(map,pose,target)))
           throw Error('Gerade Strecke durch Live-Karte blockiert.');
-        const duty=driveSpeeds.slow.maxDuty;
-        const obstacle=scanObstruction(scan,null,duty,direction);
+        // A stopped wheel may need more torque to start against the funnel.
+        // Drop back to contact speed as soon as the encoders show movement.
+        const duty=sweep?(travelled<.004&&remaining>.025?78:remaining<.06?55:65):driveSpeeds.slow.maxDuty;
+        const cp=Math.cos(pose.heading),sp=Math.sin(pose.heading);
+        const obstacle=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,direction,sweep?(x,y)=>
+          sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)):undefined);
         if(obstacle)throw Error(obstacle);
         if(direction*((pose.x-progressPose.x)*c+(pose.y-progressPose.y)*s)>.01){
           progressPose=pose;lastProgress=at;
         }else if(at-lastProgress>1750)throw Error('Streckenfahrt gestoppt: kein Fahrfortschritt.');
-        drive(direction*duty,direction*duty);
+        const lateral=-(pose.x-target.x)*s+(pose.y-target.y)*c;
+        const trim=sweep?Math.round(Math.max(-10,Math.min(10,
+          120*wrap(axis-pose.heading)-direction*420*lateral))):0;
+        drive(direction*duty-trim,direction*duty+trim);
         await delay(50,undefined,{signal});
         continue;
       }
