@@ -112,10 +112,23 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   useEffect(()=>{
     if(!goal||!targetDialog.current?.open||needsWake||waking||!ready||!localized)return;
     let active=true;
-    api<{points:Pose[]}>('map/navigation-preview',goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y}).then(result=>{
-      if(active)setPreview(result.points);
-    }).catch(reason=>{if(active)setPreviewError(reason.message)});
-    return ()=>{active=false;};
+    let retry:ReturnType<typeof setTimeout>|undefined;
+    const body=goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y};
+    const check=async()=>{
+      if(!active||!targetDialog.current?.open)return;
+      try{
+        const result=await api<{points:Pose[]}>('map/navigation-preview',body);
+        if(active){setPreview(result.points);setPreviewError('');}
+      }catch(reason){
+        if(!active)return;
+        const message=(reason as Error).message;
+        setPreview(null);
+        setPreviewError(message);
+        if(message==='Kein erreichbarer Weg zum Ziel')retry=setTimeout(()=>void check(),3000);
+      }
+    };
+    void check();
+    return ()=>{active=false;clearTimeout(retry);};
   },[goal,revision,api,needsWake,waking,ready,localized]);
   useEffect(()=>()=>wakeRequest.current?.abort(),[]);
   useEffect(()=>{
@@ -200,10 +213,22 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     setError('');setPending(true);
     try{await api(path,body)}catch(reason){setError((reason as Error).message||'Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
-  async function startNavigation(){
-    if(!goal||!revision||!enabled||wakeRequest.current||(!needsWake&&!preview))return;
+  async function startNavigation(waitForRoute=false){
+    if(!goal||!revision||!enabled||wakeRequest.current||(!waitForRoute&&!needsWake&&!preview))return;
     const body=goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y};
     const path=goal.saved?'command/navigate-to':'command/navigate-point';
+    if(waitForRoute){
+      setPending(true);
+      try{
+        await api(path,{...body,waitForRoute:true});
+        targetDialog.current?.close();
+      }catch(reason){
+        setPreviewError((reason as Error).message);
+      }finally{
+        setPending(false);
+      }
+      return;
+    }
     if(needsWake){
       const request=new AbortController();
       wakeRequest.current=request;
@@ -325,8 +350,10 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
            !previewError&&<p role="status">{ready&&pose?'Route wird berechnet …':'Warte auf Fahrfreigabe und Lokalisierung …'}</p>}
          {previewError&&<p role="alert">{previewError}</p>}
          {!needsWake&&!waking&&previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
-         <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
-           <button disabled={!enabled||(!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
+          <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
+            {previewError==='Kein erreichbarer Weg zum Ziel'&&
+              <button disabled={!enabled||!goal} onClick={()=>void startNavigation(true)}>Losfahren, sobald der Weg frei ist</button>}
+            <button disabled={!enabled||(!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
              {needsWake?'Aufwecken und losfahren':'Losfahren'}
            </button></div>
       </dialog>

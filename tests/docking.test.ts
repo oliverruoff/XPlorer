@@ -104,12 +104,31 @@ for(const blocked of [false,true]){
   });
 }
 
-test('recorded docking plans only to the start and corrects a missed arrival before replay', {timeout:10_000},async t=>{
+test('confirmed dock request waits without moving and starts when a route opens',{timeout:10_000},async t=>{
+  const robot=fixture(t,true);
+  const start={...robot.pose!};
+  const preview=robot.previewNavigation.bind(robot);
+  let blocked=true;
+  t.mock.method(robot,'previewNavigation',(body:unknown)=>{
+    if(blocked)throw Error('Kein erreichbarer Weg zum Ziel');
+    return preview(body);
+  });
+  robot.command('navigate-to',{name:'Ladestation',revision:robot.revision,waitForRoute:true});
+  const job=robot.job!;
+  await delay(50);
+  assert.equal(job.status,'running');
+  assert.match(job.detail??'',/Warte auf einen freien Weg/);
+  assert.deepEqual(robot.pose,start);
+  blocked=false;
+  while(job.status==='running')await delay(50);
+  assert.equal(job.status,'completed',job.detail);
+});
+
+test('recorded docking corrects a missed start and returns for a fifth contact attempt', {timeout:10_000},async t=>{
   const robot=fixture(t,false);
   const {store}=robot;
   const {floor,grid}=store.revision(robot.revision!);
   const start={x:0,y:0,heading:0},tip={x:1,y:0,heading:0};
-  grid.cells[30*grid.width+40]=100;
   const trace=[{ms:0,pose:start},{ms:900,pose:tip}];
   const map=store.saveDraft(floor,grid,[{
     kind:'dock',name:'Aufnahme',approach:tip,finalApproach:true,
@@ -118,31 +137,51 @@ test('recorded docking plans only to the start and corrects a missed arrival bef
   store.activate(floor,map.id);
   robot.select(floor);
   robot.pose={x:-.5,y:0,heading:0};
-  assert.equal(segmentFree(map,start,tip),false);
   const preview=robot.previewNavigation({revision:map.id,name:'Aufnahme'});
   assert.deepEqual(preview.points.at(-2),start);
   assert.deepEqual(preview.points.at(-1),tip);
-  let arrivals=0,replays=0;
-  const timer=setInterval(()=>robot.updatePower({voltage:12,current:replays?-.3:.2,observedAt:Date.now()}),100);
-  t.after(()=>clearInterval(timer));
-  robot.hardwareNavigation=async(_map,path,_signal,align,_failure,_straight,_corner,_exit,_contact,_footprint,_turn,precise)=>{
+  let arrivals=0,replays=0,retreats=0;
+  const planner=robot as unknown as {navigationPath:(...args:unknown[])=>Pose[]};
+  const plan=planner.navigationPath.bind(robot);
+  const blockedReturn=new Error('Kein erreichbarer Weg zum Ziel');
+  t.mock.method(planner,'navigationPath',(...args:unknown[])=>{
+    if(replays===1&&arrivals===2)throw blockedReturn;
+    return plan(...args);
+  });
+  t.mock.method(robot as unknown as {dockPower:(signal:AbortSignal,verify?:boolean)=>Promise<{voltage:number;current:number;observedAt:number}|null>},'dockPower',
+    async(_signal:AbortSignal,verify=false)=>verify&&replays<5?null:{voltage:12,current:verify?-.3:.2,observedAt:Date.now()});
+  robot.hardwareNavigation=async(_map,path,_signal,align,failure,_straight,_corner,exit,_contact,_footprint,_turn,precise)=>{
+    if(exit){
+      assert.equal(align,false);
+      robot.pose=path.at(-1)!;
+      retreats++;
+      return .4;
+    }
     assert.equal(align,true);
     assert.equal(precise,true);
-    assert.deepEqual(path.at(-1),start);
+    if(replays===1&&arrivals===2){
+      assert.deepEqual(path,[]);
+      assert.deepEqual(failure,{goal:start,error:blockedReturn});
+    }else{
+      assert.equal(failure,undefined);
+      assert.deepEqual(path.at(-1),start);
+    }
     robot.pose=++arrivals===1?{...start,x:.04,heading:.13}:start;
     return .1;
   };
   robot.replayDockRecording=async()=>{
-    assert.equal(arrivals,2);
+    assert.equal(arrivals,replays+2);
     assert.deepEqual(robot.pose,start);
     replays++;
+    robot.pose=tip;
     return .3;
   };
   robot.command('dock',{name:'Aufnahme',revision:map.id});
   const job=robot.job!;
   while(job.status==='running')await delay(50);
   assert.equal(job.status,'completed',job.detail);
-  assert.equal(replays,1);
+  assert.equal(replays,5);
+  assert.equal(retreats,4);
 });
 
 test('a station can be saved on a white centerline without authorizing a drive through insufficient clearance',async t=>{

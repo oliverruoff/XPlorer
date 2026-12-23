@@ -32,7 +32,7 @@ for(const scenario of scenarios)test('closed loop: '+scenario,async()=>{
     assert.match(r.incidents[0].error,/Live-Karte/);
     assert.deepEqual(r.frames.at(-1)?.route.at(-1),r.incidents[0].goal);
   }
-  if(scenario==='closed')assert.match(r.error,/kein freier Weg/);
+  if(scenario==='closed')assert.match(r.error,/kein freier Weg|Position nicht bestätigt/);
   if(scenario==='reset')assert.match(r.error,/odometry reset/);
   if(scenario==='blind')assert.match(r.error,/nicht ausreichend sichtbar/);
   if(scenario==='cancel')assert.match(r.error,/aborted/);

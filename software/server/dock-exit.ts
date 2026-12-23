@@ -100,6 +100,25 @@ export function dockLaneMap(map:Revision,start:Pose,scan:import('./hardware.ts')
   return {...map,grid:{...map.grid,cells}};
 }
 
+// On a failed contact approach the charging face can already overlap a
+// raster cell of the stationary footprint. A straight retreat leaves that
+// face behind; don't treat it as newly traversed space.
+export function dockRetryLane(map:Revision,start:Pose) {
+  const {origin,width,height,resolution,cells}=map.grid;
+  const col=Math.floor((start.x-origin.x)/resolution),row=Math.floor((start.y-origin.y)/resolution);
+  const radius=Math.ceil((chassisRadius+dockExitMargin)/resolution)+1;
+  const next=cells.slice();
+  for(let y=Math.max(0,row-radius);y<=Math.min(height-1,row+radius);y++){
+    for(let x=Math.max(0,col-radius);x<=Math.min(width-1,col+radius);x++){
+      const id=y*width+x;
+      const px=origin.x+(x+.5)*resolution,py=origin.y+(y+.5)*resolution;
+      const forward=(px-start.x)*Math.cos(start.heading)+(py-start.y)*Math.sin(start.heading);
+      if(cells[id]===100&&forward>resolution&&inExitFootprint(start,px,py,resolution/2))next[id]=0;
+    }
+  }
+  return {...map,grid:{...map.grid,cells:next}};
+}
+
 export function planDockExit(map:Revision,start:Pose) {
   const retreat={distance:.40},back=exitPose(start,retreat);
   return dockExitClear(map,exitSweep(start,withStoppingRoom(retreat)))&&segmentFree(map,back,back)?[back]:null;

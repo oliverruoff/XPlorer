@@ -101,7 +101,7 @@ export async function simulate(scenario:Scenario|'home',seed=42,choice:Decision=
   }
   const clock={now:()=>t,async advance(ms:number){
     for(let i=0;i<ms;i+=10){
-      t+=10;if(t>90000)throw new Error('Simulation timeout');
+       t+=10;if(t>300000)throw new Error('Simulation timeout');
       if(scenario==='cancel'&&t>=1500)controller.abort();
       if(!delayed||t>nextWrite){motorLeft=left;motorRight=right;if(delayed)nextWrite+=35;}
       let gain=scenario==='stall'&&t>1000?0:.0016;

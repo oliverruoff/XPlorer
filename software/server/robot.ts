@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {defaultCharging,defaultCompanion,defaultDocking,schemas,type Annotation,type ChargingSettings,type DockingSettings,type DockRecording,type DockStation,type Grid,type MapTexture,type Mode,type Pose,type Revision,type Segment,type ToolName} from './schema.ts';
 import {dockStart} from '../docking.ts';
 import {checkDockLane,consensusPose,dockPose,learnCorner,measureDock,medianScan,relativeToDock,type DockLeg} from './dock-reference.ts';
-import {dockEntrySweep,dockExitClear,dockLaneMap,exitPose,exitSweep,planDockExit,protectedPoint,withStoppingRoom} from './dock-exit.ts';
+import {dockEntrySweep,dockExitClear,dockLaneMap,dockRetryLane,exitPose,exitSweep,planDockExit,protectedPoint,withStoppingRoom} from './dock-exit.ts';
 import {atDockRecordingStart,DockStartMissed} from './movement.ts';
 import {DockVisibilityStop} from './navigation.ts';
 import {scanMatcher} from './scan-map.ts';
@@ -52,7 +52,7 @@ export class Robot extends EventEmitter {
   private dockIdleSince=performance.now();
   private nextDockAttempt=0;
   private dockingCancelled=false;
-  private dockPreparing:AbortSignal|null=null;
+  private stationaryNavigation:AbortSignal|null=null;
   private powerMoving=false;
   private lastLoadSwitchSample=0;
   prepareDock?: (signal:AbortSignal,requirePose?:boolean)=>Promise<void>;
@@ -214,7 +214,7 @@ export class Robot extends EventEmitter {
       this.previousMatch=null;
       return;
     }
-    if(!this.simulated&&this.navigating&&!this.dockPreparing) {
+    if(!this.simulated&&this.navigating&&!this.stationaryNavigation) {
       this.lastMotion=now;
       this.previousMatch=null;
       return;
@@ -582,9 +582,9 @@ export class Robot extends EventEmitter {
       a.kind==='dock'&&a.finalApproach===true&&a.name===confirmedStation):undefined;
     if(confirmedStation&&!station)throw Error('Bestätigte Ladestation nicht auf der aktiven Karte gefunden.');
     return this.startJob('undock',async signal=>{
-      this.dockPreparing=signal;
+      this.stationaryNavigation=signal;
       try{await this.prepareDock?.(signal,!station);}
-      finally{if(this.dockPreparing===signal)this.dockPreparing=null;}
+      finally{if(this.stationaryNavigation===signal)this.stationaryNavigation=null;}
       signal.throwIfAborted();
       const telemetry=this.state().telemetry;
       if(this.revision!==map.id||!station&&!telemetry.charging)
@@ -639,7 +639,7 @@ export class Robot extends EventEmitter {
     });
   }
 
-  private startDock(map:Revision,label:string,testDistance?:number,recoveryPose?:Pose,recoveryBackoff=false) {
+  private startDock(map:Revision,label:string,testDistance?:number,recoveryPose?:Pose,recoveryBackoff=false,waitForRoute=false) {
     if(this.mode==='setup'||!this.simulated&&!this.hardwareNavigation)throw Error('Andocken ist derzeit nicht verfügbar.');
     const stations=map.annotations.filter((a):a is DockStation=>
       a.kind==='dock'&&a.finalApproach===true&&(!label||a.name.toLowerCase()===label.toLowerCase()));
@@ -651,9 +651,9 @@ export class Robot extends EventEmitter {
       };
       if(!stations.length)return {status:'blocked',detail:'Keine Ladestation mit Anfahrpfeil auf dieser Karte.'};
       status('Antrieb und LiDAR für die Ladefahrt vorbereiten …');
-      this.dockPreparing=signal;
+      this.stationaryNavigation=signal;
       try{await this.prepareDock?.(signal,!recoveryPose);}
-      finally{if(this.dockPreparing===signal)this.dockPreparing=null;}
+      finally{if(this.stationaryNavigation===signal)this.stationaryNavigation=null;}
       signal.throwIfAborted();
       if((!this.pose&&!recoveryPose)||this.revision!==map.id||this.store.floors().find(row=>row.name===map.floor)?.active!==map.id)
         return {status:'localization required',detail:'Roboter nicht auf der Karte der Ladestation lokalisiert.'};
@@ -667,7 +667,8 @@ export class Robot extends EventEmitter {
           throw Error('Bergungsposition liegt nicht auf der bestätigten Anfahrt.');
         this.pose=recoveryPose;
       }
-      const origin=this.pose!;
+       if(waitForRoute)await this.waitForNavigationRoute({revision:map.id,name:label},signal);
+       const origin=this.pose!;
       const activeMap=recoveryPose?map:this.navigationMap(map);
       if(!testDistance&&this.state().telemetry.charging){
         if(stations.some(s=>Math.hypot(s.approach.x-origin.x,s.approach.y-origin.y)<.06&&
@@ -703,26 +704,38 @@ export class Robot extends EventEmitter {
         const recording=station.recording;
         if(!this.replayDockRecording)throw Error('Wiedergabe der Andockfahrt ist nicht verfügbar.');
         const trace=recording.trace.map(sample=>sample.pose);
-        let distance=0;
-        const attempts=3;
-        for(let attempt=1;attempt<=attempts;attempt++){
-          await this.waitForNavigation(signal);
-          signal.throwIfAborted();
+         let distance=0;
+         const attempts=20;
+         const contactLimit=5;
+         let contactAttempts=0;
+         const deadline=AbortSignal.timeout(600_000);
+         const approachSignal=AbortSignal.any([signal,deadline]);
+         for(let attempt=1;attempt<=attempts;attempt++){
+           if(deadline.aborted)throw Error('Andocken: Zeitlimit von 10 Minuten erreicht.');
+           await this.waitForNavigation(approachSignal);
+           approachSignal.throwIfAborted();
           const pose=this.pose;
           if(!pose||this.revision!==map.id)throw Error('Position am Startpunkt nicht verfügbar.');
           const live=attempt===1?activeMap:this.navigationMap(map);
-          const approachPath=attempt===1?path:atDockRecordingStart(pose,entry)?[]:this.navigationPath(live,pose,entry,null);
+           let approachPath:Pose[]=[];
+           let failure:{goal:Pose;error:Error}|undefined;
+           try{
+             approachPath=attempt===1?path:atDockRecordingStart(pose,entry)?[]:this.navigationPath(live,pose,entry,null);
+           }catch(error){
+             if(!(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
+             failure={goal:entry,error};
+           }
           this.job!.route={revision:map.id,points:[pose,...approachPath,...trace]};
           status(attempt===1?`Zum Startpunkt: ${station.name}`:`Startpunkt und Ausrichtung korrigieren · Versuch ${attempt} von ${attempts}`);
-          if(approachPath.length)
-            distance+=await this.hardwareNavigation!(live,approachPath,signal,true,undefined,false,undefined,false,undefined,false,false,true);
+           if(approachPath.length||failure)
+              distance+=await this.hardwareNavigation!(live,approachPath,approachSignal,true,failure,false,undefined,false,undefined,false,false,true);
           if(!this.pose||!atDockRecordingStart(this.pose,entry))continue;
-          const baseline=await this.dockPower(signal);
+           const baseline=await this.dockPower(approachSignal);
           if(!baseline)throw Error('Strommessung vor dem Andocken fehlt.');
-          status('Aufgezeichnete Andockfahrt läuft …');
+           status(`Aufgezeichnete Andockfahrt · Versuch ${contactAttempts+1} von ${contactLimit}`);
           let approach:number;
           try{
-            approach=await this.replayDockRecording(map,recording,signal,()=>{
+             approach=await this.replayDockRecording(map,recording,approachSignal,()=>{
               const sample=this.power;
               return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
                 possibleDockContact(sample,baseline,this.chargingSettings);
@@ -731,12 +744,32 @@ export class Robot extends EventEmitter {
             if(error instanceof DockStartMissed)continue;
             throw error;
           }
-          const contact=await this.dockPower(signal,true);
-          if(!contact)throw Error('Die aufgezeichnete Fahrt endete ohne bestätigten Ladekontakt.');
-          this.parkDockLidar?.();
-          return {detail:'Ladekontakt bestätigt.',displacement:distance+approach};
-        }
-        throw Error('Startpunkt und Ausrichtung der Aufnahme nach drei Versuchen nicht genau genug erreicht.');
+           distance+=approach;
+           contactAttempts++;
+           status(`Ladekontakt prüfen · Versuch ${contactAttempts} von ${contactLimit}`);
+           const contact=await this.dockPower(approachSignal,true);
+           if(contact){
+             this.parkDockLidar?.();
+             return {detail:'Ladekontakt bestätigt.',displacement:distance};
+           }
+           console.info(`Andocken: kein bestätigter Ladekontakt nach Versuch ${contactAttempts}/${contactLimit}`);
+           if(contactAttempts===contactLimit)throw Error(`Nach ${contactLimit} Andockfahrten kein bestätigter Ladekontakt.`);
+           status('Kein Ladekontakt: LiDAR aufwecken und zum Startpunkt zurücksetzen …');
+           await this.prepareDock?.(approachSignal);
+           approachSignal.throwIfAborted();
+           const end=this.pose;
+           if(!end||this.revision!==map.id)throw Error('Andocken: Position für den Rückweg fehlt.');
+           const observed=dockLaneMap(this.navigationMap(map),end,this.liveScan);
+           const lane=Math.hypot(end.x-target.x,end.y-target.y)<.06&&Math.abs(wrap(end.heading-target.heading))<.12
+             ?dockRetryLane(observed,end):observed;
+           const retreat=planDockExit(lane,end);
+           if(retreat){
+             this.job!.route={revision:map.id,points:[end,...retreat]};
+             this.emit('change');
+             distance+=await this.hardwareNavigation!(lane,retreat,approachSignal,false,undefined,false,undefined,true);
+           }
+         }
+         throw Error(`Andockfahrt nach ${attempts} Anlaufversuchen beendet (${contactAttempts} vollständige Andockfahrten ohne bestätigten Ladekontakt).`);
       }
       const exact=this.store.setting(`dock-lane:${map.id}:${station.name}`,null)!==null;
       const drive=(points:Pose[],straight=false,leg?:DockLeg,contactSeen?:()=>boolean)=>this.hardwareNavigation&&!this.simulated
@@ -1155,6 +1188,36 @@ export class Robot extends EventEmitter {
     }
   }
 
+  private async waitForNavigationRoute(destination:{revision:string}&({name:string}|{x:number;y:number}),signal:AbortSignal) {
+    const deadline=AbortSignal.timeout(600_000);
+    const waiting=AbortSignal.any([signal,deadline]);
+    this.job!.detail='Warte auf einen freien Weg · automatischer Start';
+    this.stationaryNavigation=waiting;
+    this.emit('change');
+    try{
+      for(;;){
+        await this.waitForNavigation(waiting);
+        waiting.throwIfAborted();
+        if(this.pose&&(this.simulated||this.liveScan)){
+          try{
+            this.previewNavigation(destination);
+            delete this.job!.detail;
+            this.emit('change');
+            return;
+          }catch(error){
+            if(!(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
+          }
+        }
+        await delay(3000,undefined,{signal:waiting});
+      }
+    }catch(error){
+      if(deadline.aborted&&!signal.aborted)throw Error('Nach 10 Minuten kein freier Weg. Die Fahrt wurde nicht gestartet.');
+      throw error;
+    }finally{
+      if(this.stationaryNavigation===waiting)this.stationaryNavigation=null;
+    }
+  }
+
   previewNavigation(body:unknown) {
     const saved=schemas['navigate-to'].safeParse(body);
     const destination=saved.success?saved.data:schemas['navigate-point'].parse(body);
@@ -1387,9 +1450,9 @@ export class Robot extends EventEmitter {
     }
     if(tool==='dock'||tool==='navigate-to'&&current?.annotations.some(a=>a.kind==='dock'&&a.finalApproach&&a.name.toLowerCase()===label.toLowerCase())){
       if(!current)return {status:'localization required'};
-      if(args.revision&&args.revision!==current.id)throw Error('Die angezeigte Karte ist nicht mehr aktiv.');
+       if((args.revision||args.waitForRoute)&&args.revision!==current.id)throw Error('Die angezeigte Karte ist nicht mehr aktiv.');
       return this.startDock(current,label,undefined,tool==='dock'?args.recoveryPose as Pose|undefined:undefined,
-        tool==='dock'&&args.recoveryBackoff===true);
+         tool==='dock'&&args.recoveryBackoff===true,tool==='navigate-to'&&args.waitForRoute===true);
     }
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
     const hardware=navigation&&!this.simulated&&this.mode==='remote'?this.hardwareNavigation:null;
@@ -1403,7 +1466,12 @@ export class Robot extends EventEmitter {
       if(navigation&&this.store.floors().find(row=>row.name===current.floor)?.active!==current.id) {
         return {status:'localization required',detail:'The active map changed'};
       }
-      const origin=this.pose;
+       if(args.waitForRoute===true&&(tool==='navigate-to'||tool==='navigate-point')){
+         if(args.revision!==current.id)throw Error('Die angezeigte Karte ist nicht mehr aktiv.');
+         await this.waitForNavigationRoute(tool==='navigate-to'?{revision:current.id,name:label}:
+           {revision:current.id,x:Number(args.x),y:Number(args.y)},signal);
+       }
+       const origin=this.pose!;
       if(tool==='drive-distance') {
         const distance=Number(args.distance);
         if(!distance)return {displacement:0};

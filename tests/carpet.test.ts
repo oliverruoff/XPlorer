@@ -25,14 +25,20 @@ for(const scenario of ['rugEntry','rugTurn'] as const)test(`${scenario}: unmarke
   const old=process.env.XPLORER_SIM_CURVES;
   t.after(()=>{if(old===undefined)delete process.env.XPLORER_SIM_CURVES;else process.env.XPLORER_SIM_CURVES=old;});
   process.env.XPLORER_SIM_CURVES='0';
-  const r=await simulate(scenario,42,'retry',0,1,false);
+   const r=await simulate(scenario,42,'stop',0,1,false);
   assert.ok(r.stopped&&!r.collision&&r.error&&r.miss>1);
   assert.ok(scenario==='rugEntry'?r.edgeStops>0:r.turnStalls>0);
 });
-test('impassable edge: bounded retries, one incident and standstill',async()=>{
-  const r=await simulate('rugHigh');
-  assert.match(r.error,/Fortschritt/);assert.equal(r.incidents.length,1);
-  assert.ok(r.edgeStops>0&&!r.collision&&r.stopped&&r.miss>1&&r.elapsed<60000);
+test('active recovery gets past an unmarked carpet stall',async()=>{
+  const r=await simulate('rugEntry',42,'retry',0,1,false);
+  assert.equal(r.error,'');
+  assert.equal(r.incidents.length,1);
+  assert.ok(r.stopped&&!r.collision&&r.miss<.1);
+});
+test('high carpet edge: bounded recovery reaches the goal without another agent request',async()=>{
+   const r=await simulate('rugHigh');
+   assert.equal(r.error,'');assert.equal(r.incidents.length,1);
+   assert.ok(r.edgeStops>0&&!r.collision&&r.stopped&&r.miss<.1&&r.elapsed<200000);
 });
 test('synthetic carpet on Erdgeschoss_v1: stay clear of stairs and reach dining room',async()=>{
   const r=await simulate('rugHome');

@@ -167,6 +167,10 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 }
 
 class NoTravelProgress extends Error {}
+class RecoveryBlocked extends Error {}
+const recoverableNavigationError=(error:unknown):error is Error=>error instanceof Error&&(
+  error instanceof NoTravelProgress||error instanceof RecoveryBlocked||
+  /^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message));
 
 type NavigationIO={
   straightOnly?:boolean;
@@ -211,10 +215,13 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
   catch(error){
     // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
     if(io.straightOnly||!io.help||!goal||signal.aborted||!(error instanceof Error))throw error;
-    const decision=await io.help({error:error.message,pose,goal,revision:map.id},signal);
-    signal.throwIfAborted();
-    if(decision==='stop'||!(error instanceof NoTravelProgress||
-      /^(Bewegungsbereich zu eng: Abstand zum Hindernis|Kein erreichbarer Weg zum Ziel|Live-Karte: kein sicherer Weg|LiDAR: Hindernis|Auch nach Rücksetzen|Kein Fortschritt bei maximaler Leistung|Räder melden beim Drehen)/.test(error.message)))throw error;
+    const budget=AbortSignal.timeout(io.preciseArrival?600_000:180_000);
+    const recoverySignal=AbortSignal.any([signal,budget]);
+    const decision=await io.help({error:error.message,pose,goal,revision:map.id},recoverySignal);
+    recoverySignal.throwIfAborted();
+    if(decision==='stop'||!recoverableNavigationError(error))throw error;
+    let escapeDistance=0;
+    const attemptRecovery=async(attempt:number,signal:AbortSignal)=>{
     await io.waitForResume?.();
     const match=scanMatcher(localizationGrid,true),live=liveMap(map,io.observe,io.movingBuffer);
     const stopped=pose;
@@ -236,27 +243,80 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     }
     signal.throwIfAborted();
     for(const scan of observations)live.update(scan,pose);
-    const leg=(from:Pose,to:Pose,description:string)=>{
-      const checked=corridor(live.map,from,to,.32);
-      if(!checked)throw new Error(`Bergung: kein freier Weg ${description}`);
+    const plan=(from:Pose,to:Pose)=>replanCorridor(live.map,from,to,.32,signal);
+    const leg=async(from:Pose,to:Pose,description:string)=>{
+      const checked=await plan(from,to);
+      if(!checked)throw new RecoveryBlocked(`Bergung: kein freier Weg ${description}`);
       return checked;
     };
-    const side=decision==='left'?1:-1;
-    const via=decision==='retry'?pose:{...pose,x:pose.x-side*.32*Math.sin(pose.heading),y:pose.y+side*.32*Math.cos(pose.heading)};
-    const escape=via===pose?[]:leg(pose,via,'zum Ausweichpunkt');
-    let escapeDistance=0;
-    if(escape.length){
+    const side=(decision==='right'?-1:1)*(attempt%2===0?1:-1);
+    const via={...pose,x:pose.x-side*.32*Math.sin(pose.heading),y:pose.y+side*.32*Math.cos(pose.heading)};
+    let escape=decision==='retry'
+      ?attempt>0&&segmentFree(live.map,pose,via,.03)?[via]:undefined
+      :await plan(pose,via);
+    if(!escape&&io.preciseArrival&&attempt>0){
+      const scan=observations.at(-1)!;
+      const back={distance:reverseDistance};
+      const rearSweep=exitSweep(pose,withStoppingRoom(back));
+      const c=Math.cos(pose.heading),s=Math.sin(pose.heading);
+      if(attempt%2&&dockExitClear(live.map,rearSweep)&&!scanObstruction(scan,null,driveSpeeds.slow.maxDuty,-1,
+        (x,y)=>rearSweep.some(p=>inExitFootprint(p,pose.x+x*c-y*s,pose.y+x*s+y*c)))){
+        const target=exitPose(pose,back);
+        io.route?.([pose,target]);
+        escapeDistance+=await leaveDock(live.map,pose,[target],signal,track,reverseDistance);
+        signal.throwIfAborted();
+        // Check the route on the next pass with new stationary observations.
+        throw new RecoveryBlocked('Bergung: nach kurzem Rücksetzen neu planen');
+      }
+      const ahead={...pose,x:pose.x+.15*c,y:pose.y+.15*s};
+      if(segmentFree(live.map,pose,ahead,.03)&&!scanObstruction(scan,null))escape=[ahead];
+    }
+    if(escape?.length){
       io.route?.([pose,...escape]);
-      escapeDistance=await runRoute(map,pose,escape,signal,track,false,localizationGrid,live);
+      escapeDistance+=await runRoute(map,pose,escape,signal,track,false,localizationGrid,live);
       signal.throwIfAborted();
     }
-    const next=leg(pose,goal,'zum ursprünglichen Ziel');
+    // At a precise arrival the destination may be clear for driving straight
+    // through, yet a pivot there sweeps the chassis into a nearby obstacle.
+    // Move the alignment out into open space before trying the same goal again.
+    if(io.preciseArrival&&alignAtGoal&&distance(pose,goal)<.65){
+      for(const offset of [[.35,.55,.75],[.55,.75,.35],[.75,.35,.55]][attempt%3]){
+        const staging={...goal,x:goal.x-offset*Math.cos(goal.heading),y:goal.y-offset*Math.sin(goal.heading)};
+        if(!segmentFree(live.map,staging,staging,.10)||!segmentFree(live.map,staging,goal))continue;
+        const approach=await plan(pose,staging);
+        if(!approach)continue;
+        io.route?.([pose,...approach,goal]);
+        escapeDistance+=await runRoute(map,pose,approach,signal,track,true,localizationGrid,live);
+        signal.throwIfAborted();
+        if(!segmentFree(live.map,pose,goal))throw new RecoveryBlocked('Bergung: Gerade Anfahrt nach dem Ausrichten blockiert');
+        io.route?.([pose,goal]);
+        return escapeDistance+await runRoute(map,pose,[goal],signal,track,true,localizationGrid,live);
+      }
+    }
+    const next=await leg(pose,goal,'zum ursprünglichen Ziel');
     io.route?.([pose,...next]);
     return escapeDistance+await runRoute(map,pose,next,signal,track,alignAtGoal,localizationGrid,live);
+    };
+    const limit=io.preciseArrival?20:6;
+    const now=io.clock?.now??(()=>performance.now());
+    const deadline=now()+(io.preciseArrival?600_000:180_000);
+    for(let attempt=0;attempt<limit;attempt++){
+      try{
+        return await attemptRecovery(attempt,recoverySignal);
+      }catch(failure){
+        if(signal.aborted)signal.throwIfAborted();
+        if(budget.aborted||now()>=deadline)throw Error('Bergung: Zeitlimit erreicht.');
+        if(!recoverableNavigationError(failure))throw failure;
+        if(attempt===limit-1)throw Error(`Bergung nach ${limit} Versuchen beendet: ${failure.message}`);
+        if(io.clock)await io.clock.advance(1000);
+        else await sleep(1000,undefined,{signal:recoverySignal});
+      }
+    }
+    throw error;
   }
 }
 
-async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO) {
+async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,io:NavigationIO,reverseLength=.40) {
   const from=start;
   const clock=io.clock??performance;
   const wait=()=>io.clock?io.clock.advance(50):sleep(50,undefined,{signal});
@@ -308,8 +368,8 @@ async function leaveDock(map:Revision,start:Pose,path:Pose[],signal:AbortSignal,
     {
       const c=Math.cos(from.heading),s=Math.sin(from.heading);
       const distanceBack=(from.x-target.x)*c+(from.y-target.y)*s;
-      if(Math.abs(distanceBack-.40)>.0001||Math.abs(wrapDockAngle(target.heading-from.heading))>.0001||
-        Math.abs((target.x-from.x)*s-(target.y-from.y)*c)>.0001)throw Error('Ausfahrt muss 40 cm gerade rückwärts verlaufen.');
+       if(Math.abs(distanceBack-reverseLength)>.0001||Math.abs(wrapDockAngle(target.heading-from.heading))>.0001||
+         Math.abs((target.x-from.x)*s-(target.y-from.y)*c)>.0001)throw Error(`Ausfahrt muss ${Math.round(reverseLength*100)} cm gerade rückwärts verlaufen.`);
       let deadline=clock.now()+11000;
       let best=0,stalledAt=clock.now();
       let odometryStart:WheelSample['pose'];
@@ -433,9 +493,18 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   let local=localSpace(map,start);
   const stops:Record<string,number>={};
   let driving=false;
+  let hold:{reason:string;since:number}|undefined;
   const drive=(left:number,right:number,reason='Manöver')=>{
     if(!io.dockFootprint&&!local.clear(left,right))throw new Error('Bewegungsbereich zu eng: Abstand zum Hindernis');
-    if(driving&&!left&&!right)stops[reason]=(stops[reason]??0)+1;
+    if(driving&&!left&&!right){
+      stops[reason]=(stops[reason]??0)+1;
+      hold={reason,since:performance.now()};
+    }
+    if(hold&&(left||right)){
+      const duration=performance.now()-hold.since;
+      if(hardware&&duration>=1000)console.info(`Navigation: Pause ${Math.round(duration)} ms (${hold.reason}), Fahrt fortgesetzt`);
+      hold=undefined;
+    }
     driving=!!(left||right);
     if(left||right){photoStop?.abort();photoStop=null;}
     if(left!==right||left<0)floorFrame=null; // no attribution across pivots or retreats
