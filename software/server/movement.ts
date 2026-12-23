@@ -125,7 +125,7 @@ export class DockTraceReplay {
 
   private readonly options;
 
-  update(wheels:WheelSample,_imu:ImuSample,scan:ScanSample|null,now:number) {
+  update(wheels:WheelSample,_imu:ImuSample,_scan:ScanSample|null,now:number) {
     const pose=dockOdometryPose(this.options.start,this.origin,wheels);
     const current=axle(pose);
     this.options.check(this.previous,pose);
@@ -171,7 +171,6 @@ export class DockTraceReplay {
             right=direction*speed+trim;
           }
         }
-        checkMovementScan(scan,left,right,.24);
         return {duty:[left,right]} as const;
       }
     }

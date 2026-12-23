@@ -28,11 +28,11 @@ test('capture keeps timed changes and pauses; replay stops on an obstacle',()=>{
   assert.throws(()=>replay.update(wheels,imu,scan,330),/Hindernis/);
 });
 
-test('dock replay advances by measured movement, and stops on contact or spatial deviation',()=>{
+test('dock replay follows measured movement with no LiDAR coverage and stops on contact or deviation',()=>{
   const wheels:WheelSample={left:0,right:0,observedAt:100,motorDuty:[0,0],
     pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'test'}};
   const imu={ax:0,ay:0,az:9.8,yawRate:0,observedAt:100};
-  const scan={yaw:0,ranges:Array<number|null>(360).fill(2),observedAt:100};
+  const scan={yaw:0,ranges:Array<number|null>(360).fill(null),observedAt:100};
   const trace=Array.from({length:11},(_,i)=>({x:i*.02,y:0,heading:0}));
   let contact=false;
   const replay=new DockTraceReplay(trace,{start:trace[0],wheels,contact:()=>contact,check:()=>{}});

@@ -760,7 +760,9 @@ export async function createApp(options:Options) {
       return 'Fahrfreigabe für Bewegungsgeste fehlt.';
     if(!motorAwake()||!driveReady)return 'Antrieb nicht bereit.';
     const now=Date.now();
-    if(!imu||imu.observedAt>now||now-imu.observedAt>(gestureRun?230:280))return 'Keine aktuellen Gyro-Daten.';
+    // The recorded dock trace uses wheel odometry, including for heading.
+    if(!dock&&(!imu||imu.observedAt>now||now-imu.observedAt>(gestureRun?230:280)))
+      return 'Keine aktuellen Gyro-Daten.';
     return odometryFault(wheels,now);
   };
   async function waitForMovementSensors(signal?:AbortSignal){
@@ -827,9 +829,9 @@ export async function createApp(options:Options) {
       const start=robot.pose;
       const origin=wheels?.pose;
       const fault=gestureFault(true);
-      if(fault||!start||!origin||!movementScan()||drivePending||wasDriving||gestureRun||
+      if(fault||!start||!origin||drivePending||wasDriving||gestureRun||
         !wheels?.motorDuty?.every(duty=>duty===0))
-        throw Error(fault??'Antrieb, LiDAR oder Position für die Wiedergabe noch nicht bereit.');
+        throw Error(fault??'Antrieb oder Position für die Wiedergabe noch nicht bereit.');
       if(!atDockRecordingStart(start,recording.start))throw new DockStartMissed();
       replayDockPose={revision:map.id,start,origin};
       const result=await new Promise<{distanceCm:number}>((resolve,reject)=>{
@@ -840,7 +842,7 @@ export async function createApp(options:Options) {
               throw Error('Andocken gestoppt: Sperrzone an der aufgezeichneten Fahrspur.');
           }
         });
-        gestureRun={motion,capture:new MovementCapture(),dock:true,deadline:performance.now()+120_000,signal,scanRequired:true,
+        gestureRun={motion,capture:new MovementCapture(),dock:true,deadline:performance.now()+120_000,signal,scanRequired:false,
           finish(error,result){
             gestureRun=null;
             if(error)reject(error);
@@ -1791,7 +1793,7 @@ export async function createApp(options:Options) {
         if(fault)throw Error(fault);
         const now=performance.now();
         if(now>=gesture.deadline)throw Error('Zeitgrenze für Bewegungsgeste erreicht.');
-        const scan=movementScan();
+        const scan=gesture.dock?null:movementScan();
         if(!scan&&gesture.scanRequired)throw Error('LiDAR-Messung während der Bewegung unterbrochen.');
         const next=gesture.motion.update(wheels!,imu!,scan,now);
         if(next.duty)[left,right]=next.duty;
