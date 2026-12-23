@@ -148,6 +148,10 @@ For the voice worker, install `vosk` in a Pi virtual environment, point to a com
 
 The hardware dashboard runs at http://xplorer.local:8080 through the repository's `deploy/xplorer-web.service` unit and starts at boot. Its application lives at `/home/xplorer/xplorer-software` and uses Node 24.13.0 under `/home/xplorer/xplorer-runtime`. After updating the built dashboard and production dependencies, restart the service with `sudo systemctl restart xplorer-web`.
 
+The Cockpit's speaker and microphone buttons control live audio independently. Listening works over the LAN HTTP address. To speak from a browser, open the dashboard through trusted HTTPS (a reverse proxy must preserve the `Host` header and forward WebSocket upgrades), or forward the dashboard to localhost via `ssh -N -L 8080:127.0.0.1:8080 xplorer@xplorer.local` and open `http://localhost:8080/` on that computer. Allow microphone access when prompted. The robot's wake-word listener pauses during live audio and resumes afterward.
+
+On a Pi enrolled in a Tailscale network, `sudo tailscale serve --bg --https=443 http://127.0.0.1:8080` adds a tailnet-only HTTPS address without changing the existing LAN address. Use the HTTPS URL printed by Tailscale Serve for the browser microphone.
+
 Anyone with access to the hardware dashboard can reboot or shut down the Pi from the power menu. Install the units and tmpfiles configuration under `deploy/xplorer-power*` and enable `xplorer-power@poweroff.path` and `xplorer-power@reboot.path`. The main switch disconnects the battery after software shutdown.
 
 The map setup can also request a restart of the Docker container named `xplorer-ros`. With the same tmpfiles configuration installed, copy `deploy/xplorer-ros-restart.path` and `deploy/xplorer-ros-restart.service` into `/etc/systemd/system/`, run `sudo systemctl daemon-reload`, then `sudo systemctl enable --now xplorer-ros-restart.path`.

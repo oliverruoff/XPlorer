@@ -41,6 +41,9 @@ export class Media {
 
   stop() { this.audio?.abort(); }
   get busy(){return !!this.audio||this.cameraActive;}
+  liveAudio(signal:AbortSignal,action:(abort:AbortSignal)=>Promise<void>) {
+    return this.withAudio('live-audio',signal,action);
+  }
   captureWakeWord(signal:AbortSignal,onReady:()=>void) {
     const language=this.voiceLanguage();
     return this.withAudio('listening',signal,abort=>captureWakeWord(language,abort,onReady));

@@ -10,6 +10,7 @@
 .easy-head,.easy-rooms button{display:flex;align-items:center;gap:10px}
 .easy-head{position:relative;z-index:5;width:100%;max-width:var(--dashboard-width);margin:0 auto 16px;color:#51627a;font-size:13px;line-height:normal}
 .easy-head .theme-toggle{border:0}
+.easy-head .live-audio-toggle[aria-pressed=true]{background:#17604b;color:#fff;border-color:#17604b}
 .easy-title strong{display:block;color:#142137;font-size:21px;letter-spacing:-.6px;margin-bottom:3px}
 .easy-head .global-volume input{width:clamp(54px,18vw,94px);height:34px;appearance:none;background:transparent;border:0;cursor:pointer;--track:linear-gradient(to right,currentColor var(--volume),color-mix(in srgb,currentColor 25%,transparent) var(--volume))}
 .easy-head .global-volume input::-webkit-slider-runnable-track{height:3px;border-radius:4px;background:var(--track)}
@@ -36,6 +37,11 @@
   .easy-head .global-volume input{flex:1;max-width:none}
   .easy-head .global-volume svg{display:block}
   .easy-head .global-volume output{display:block}
+}
+@media(max-width:460px){
+  .dashboard[data-view="Cockpit"] .easy-head{flex-wrap:wrap}
+  .dashboard[data-view="Cockpit"] .easy-head .global-volume{order:1;width:100%;margin-inline:6px}
+  .dashboard[data-view="Cockpit"] .easy-head .global-volume input{flex:1;max-width:none}
 }
 @media(max-width:382px){
   .easy-title div{font-size:11px}

@@ -16,6 +16,7 @@ import './style.css';
 import './drive-keys.css';
 import mascot from './assets/xplorer-mascot.png';
 import {LidarView} from './live-sensors.tsx';
+import {LiveAudio} from './live-audio.tsx';
 import {PiTerminal} from './pi-terminal.tsx';
 import {ImuChart,TemperatureChart} from './imu-chart.tsx';
 import {VoltageChart} from './voltage-chart.tsx';
@@ -439,7 +440,9 @@ function App() {
             disabled={sleeping||speakerVolume===null||(!mediaCaps?.speaker&&!state?.simulated)} onChange={event=>setSpeakerDraft(event.target.valueAsNumber)}/>
           <output>{speakerDraft??speakerVolume??'—'}%</output>
         </label>}
-        <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}
+         {view==='Cockpit'&&state?.simulated===false&&<LiveAudio
+           disabled={!connected||energy?.mode==='deep'} report={message=>setNotice(message,true)}/>}
+         <BatteryIndicator telemetry={connected?state?.telemetry??null:null} estimated={state?.simulated===false}
           mode={selectedEnergy} modeLabel={energy?energyLabels[selectedEnergy]:undefined} positionPopover={positionHeaderPopover}>
           {energy&&<div className="battery-modes" role="group" aria-label="Energiemodus">
             {energyOptions?.map(([mode])=><button type="button" key={mode}
@@ -506,6 +509,9 @@ function App() {
       </div>
       {headerTools}
     </header>
+    {view==='Cockpit'&&notice.text&&<div role={notice.error?'alert':'status'} className={`toast${notice.error?' toast-error':''}`}>
+      <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
+    </div>}
     {view==='Cockpit'&&<div className="easy-dock-status" data-docked={docked} role="status">
       <div className="easy-dock-status-inner"><span aria-hidden={!docked}>{robotName} angedockt</span></div>
     </div>}

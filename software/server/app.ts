@@ -16,6 +16,7 @@ import {LocalizationEstimator} from './localization.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
+import {registerLiveAudio} from './live-audio.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
 import {Camera} from './camera.ts';
@@ -917,7 +918,8 @@ export async function createApp(options:Options) {
     const cookie=req.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith('xplorer='))?.slice(8);
     if(!cookie||!sessions.has(cookie)) return reply.code(401).send({error:'Sign in required'});
   });
-  app.addContentTypeParser(backupContentType,(_request,payload,done)=>done(null,payload));
+   registerLiveAudio(app,media,()=>!options.simulated&&hubReady&&energy.mode!=='deep'&&!restorePending);
+   app.addContentTypeParser(backupContentType,(_request,payload,done)=>done(null,payload));
   app.get('/api/backup/export',(_req,reply)=>{
     if(backupBusy||busy())return reply.code(409).send({error:'Der Roboter ist beschäftigt. Bitte versuche es im Leerlauf erneut.'});
     const {stream,bytes}=exportRobotBackup(robot.store);
