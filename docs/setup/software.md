@@ -104,7 +104,7 @@ To enable hardware map capture, run the ROS container with `ros2 launch /opt/xpl
 The installed robot currently uses these provisional values:
 
 ```sh
-XPLORER_WHEEL_CALIBRATION=0.00008518,-0.00008571,0.180
+XPLORER_WHEEL_CALIBRATION=0.00008640553,-0.00008452192,0.180
 XPLORER_LASER_TF=-0.0665,0,0.15775,-1.53589,0,0
 XPLORER_IMU_TF=0,0,0,0,0,0
 ```
