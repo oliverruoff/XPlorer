@@ -8,6 +8,7 @@ import {dockStart} from '../docking.ts';
 import {checkDockLane,consensusPose,dockPose,learnCorner,measureDock,medianScan,relativeToDock,type DockLeg} from './dock-reference.ts';
 import {dockEntrySweep,dockExitClear,dockLaneMap,exitPose,exitSweep,planDockExit,protectedPoint,withStoppingRoom} from './dock-exit.ts';
 import {atDockRecordingStart,DockStartMissed} from './movement.ts';
+import {DockVisibilityStop} from './navigation.ts';
 import {scanMatcher} from './scan-map.ts';
 import {liveMap} from './live-map.ts';
 import {changes} from './changes.ts';
@@ -803,7 +804,14 @@ export class Robot extends EventEmitter {
             possibleDockContact(sample,baseline,this.chargingSettings);
         }:undefined;
         if(recoveryPose)this.pose=recoveryPose;
-        displacement+=await drive([target],true,corner?{reference:corner,reverse:false,contactSeen}:undefined,contactSeen);
+         let visibilityStop:DockVisibilityStop|undefined;
+         try {
+           displacement+=await drive([target],true,corner?{reference:corner,reverse:false,contactSeen}:undefined,contactSeen);
+         } catch(error) {
+           if(!(error instanceof DockVisibilityStop))throw error;
+           visibilityStop=error;
+           displacement+=error.displacement;
+         }
         status('Ladekontakt wird über Strom und Spannung geprüft …');
         if(this.simulated){
           if(!this.charging) this.emit('dock-contact');
@@ -816,7 +824,11 @@ export class Robot extends EventEmitter {
           this.parkDockLidar?.();
           return {detail:`Ladekontakt bestätigt: ${baseline.voltage.toFixed(3)} → ${contact.voltage.toFixed(3)} V, ${baseline.current.toFixed(3)} → ${contact.current.toFixed(3)} A.`,displacement};
         }
-        if(attempt===attempts)break;
+         if(visibilityStop){
+           this.dockingCancelled=true;
+           return {status:'blocked',detail:`${visibilityStop.message}. Kein stabiler Ladekontakt bestätigt.`,displacement};
+         }
+         if(attempt===attempts)break;
         await this.waitForNavigation(signal);
         signal.throwIfAborted();
         await this.prepareDock?.(signal);

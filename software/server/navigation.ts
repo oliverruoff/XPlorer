@@ -108,7 +108,17 @@ export function scanObstruction(scan:ScanSample,turn:number|null,forwardDuty:num
     sectors.add(Math.floor((angle+Math.PI)/(Math.PI/6)));
   }
   const covered=turn===null?(direction===1?[4,5,6,7]:[10,11,0,1]).every(sector=>sectors.has(sector)):sectors.size>=10;
-  return covered?null:'LiDAR: Fahrbereich nicht ausreichend sichtbar';
+  return covered?null:lidarCoverageMissing;
+}
+
+const lidarCoverageMissing='LiDAR: Fahrbereich nicht ausreichend sichtbar';
+
+export class DockVisibilityStop extends Error {
+  readonly displacement:number;
+  constructor(displacement:number){
+    super(lidarCoverageMissing);
+    this.displacement=displacement;
+  }
 }
 
 export function quickBypass(map:Revision,start:Pose,target:Pose,clock:Pick<Performance,'now'>=performance){
@@ -539,9 +549,11 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         // Drop back to contact speed as soon as the encoders show movement.
         const duty=sweep?(travelled<.004&&remaining>.025?78:remaining<.06?55:65):driveSpeeds.slow.maxDuty;
         const cp=Math.cos(pose.heading),sp=Math.sin(pose.heading);
-        const obstacle=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,direction,sweep?(x,y)=>
-          sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)):undefined);
-        if(obstacle)throw Error(obstacle);
+         const obstacle=scanObstruction(scan,null,driveSpeeds.slow.maxDuty,direction,sweep?(x,y)=>
+           sweep.some(p=>inExitFootprint(p,pose.x+x*cp-y*sp,pose.y+x*sp+y*cp)):undefined);
+         if(obstacle===lidarCoverageMissing&&io.dockStraight&&direction>0&&remaining<.06)
+           throw new DockVisibilityStop(travelled);
+         if(obstacle)throw Error(obstacle);
         if(direction*((pose.x-progressPose.x)*c+(pose.y-progressPose.y)*s)>.01){
           progressPose=pose;lastProgress=at;
         }else if(at-lastProgress>1750)throw Error('Streckenfahrt gestoppt: kein Fahrfortschritt.');
