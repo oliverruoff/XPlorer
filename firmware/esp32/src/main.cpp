@@ -8,9 +8,10 @@
 namespace {
 // Physical left/right order, consistent with the dashboard encoder labels.
 constexpr int motorPins[] = {4, 26, 18, 14};
-// At low duty, a 16 kHz pulse is shorter than the DRV8871
-// wake-up time. Use 1 kHz so the first pulse can drive the bridge.
-constexpr int motorPwmHz = 1000;
+// Move the PWM carrier above the audible band.
+constexpr int motorPwmHz = 24000;
+constexpr int motorPwmMax = 255;
+int motorDuty[2] = {};
 constexpr int leftA = 39, leftB = 35, rightA = 17, rightB = 33;
 constexpr int imuAddress = 0x68, powerAddress = 0x40;
 DRAM_ATTR const int8_t direction[] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
@@ -65,10 +66,18 @@ void IRAM_ATTR leftInterrupt() { encoder(leftTicks, leftTravel, leftEdges, leftS
 void IRAM_ATTR rightInterrupt() { encoder(rightTicks, rightTravel, rightEdges, rightState, rightA, rightB); }
 
 void motor(int channel, int duty) {
-  const int inactive = channel + (duty >= 0 ? 1 : 0);
-  const int active = channel + (duty >= 0 ? 0 : 1);
-  ledcWrite(inactive, 0);
-  ledcWrite(active, abs(duty));
+  motorDuty[channel / 2] = duty;
+  if (!duty) {
+    ledcWrite(channel, 0);
+    ledcWrite(channel + 1, 0);
+    return;
+  }
+  // Keep one DRV8871 input high through wake-up. PWM on the other
+  // alternates drive (one high) and slow-decay braking (both high).
+  const int held = channel + (duty < 0);
+  const int modulated = channel + (duty > 0);
+  ledcWrite(held, motorPwmMax);
+  ledcWrite(modulated, motorPwmMax - abs(duty));
 }
 
 bool readRegisters(int address, int reg, uint8_t* data, uint8_t size) {
@@ -115,7 +124,7 @@ void telemetry(uint32_t now) {
     powerOk ? uint16_t(signedWord(bus)) * .00125 : 0.0,
     powerOk ? signedWord(shunt) * .00125 : 0.0, driveProtocol,
     static_cast<unsigned long>(now), la, lb, ra, rb, leftMoved, rightMoved,
-    int(ledcRead(0)) - int(ledcRead(1)), int(ledcRead(3)) - int(ledcRead(2)),
+    motorDuty[0], -motorDuty[1],
     imuOk ? signedWord(imu + 6) : 0, temperatureRead());
   if (size > 0 && size < int(sizeof packet) && Serial.availableForWrite() >= size) {
     Serial.write(reinterpret_cast<const uint8_t*>(packet), size);
