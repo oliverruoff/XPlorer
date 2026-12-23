@@ -495,6 +495,7 @@ function App() {
   const statusLabel=view==='Cockpit'
     ?`${state?.lastRoom??'Raum unbekannt'} · ${sleeping?energyLabels[energy.mode]:lidarIdle?'LiDAR in Standby':status}`
     :`${state?.simulated?'Simulator':'Hardware'} · ${connected?'Connected':'Reconnecting'}${listening?` · ${listening}`:''}`;
+  const docked=connected&&state?.telemetry.charging===true;
   return <RobotName.Provider value={robotName}>
     <div className="dashboard" data-view={view}>
     <header className="easy-head">
@@ -505,6 +506,9 @@ function App() {
       </div>
       {headerTools}
     </header>
+    {view==='Cockpit'&&<div className="easy-dock-status" data-docked={docked} role="status">
+      <div className="easy-dock-status-inner"><span aria-hidden={!docked}>{robotName} angedockt</span></div>
+    </div>}
     {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
          wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready} openDockLearning={name=>{
@@ -632,7 +636,7 @@ function App() {
             placeholder="Unbekannt" defaultValue={state.telemetry.capacityAh??''}/></label>
         </SettingsForm>}
         {state?.chargingSettings&&<div className="energy-settings"><h3>Ladungserkennung</h3>
-          <p>Diese Werte gelten für die Ladeanzeige und die Kontaktbestätigung beim Andocken.</p>
+          <p>Der Ladekontakt wird durch Strom in den Akku bestätigt. Bei laufendem LiDAR kann der Akku trotz Ladekontakt Strom abgeben.</p>
           <SettingsForm key={JSON.stringify(state.chargingSettings)} save={async fields=>{
               await api('charging/settings',{
                 netChargeAmps:Number(fields.get('netChargeAmps')),
@@ -648,10 +652,11 @@ function App() {
               <label>Strom in den Akku ab <input type="number" name="netChargeAmps" required min=".01" max="5" step=".01" defaultValue={state.chargingSettings.netChargeAmps}/> A</label>
               <label>Bestätigungsdauer <input type="number" name="confirmSeconds" required min="1" max="8" step=".1" defaultValue={state.chargingSettings.confirmSeconds}/> s</label>
              </fieldset>
-             <fieldset><legend>Erkennung unter Last</legend>
+              <fieldset><legend>Letzte Andockstrecke</legend>
+                <p>Strom- und Spannungsflanken können die Fahrt anhalten; sie bestätigen den Kontakt nicht.</p>
                <label>Entladestrom sinkt um mindestens <input type="number" name="currentDropAmps" required min=".05" max="5" step=".01" defaultValue={state.chargingSettings.currentDropAmps}/> A</label>
                <label>Akkuspannung steigt gleichzeitig um mindestens <input type="number" name="voltageRise" required min=".05" max="2" step=".01" defaultValue={state.chargingSettings.voltageRise}/> V</label>
-               <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> Ladekontakt auch bei weiter entladendem Akku erkennen</label>
+                <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> LiDAR im Stand für die Kontaktprüfung pausieren</label>
              </fieldset>
             </div>
             <label><input type="checkbox" name="relieveSound" defaultChecked={state.chargingSettings.relieveSound}/> „Ahhh“ bei erkanntem Ladekontakt abspielen</label>

@@ -3,60 +3,49 @@ import {test} from 'node:test';
 import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
 import {defaultCharging} from '../software/server/schema.ts';
 
-test('dock contact rejects an unannounced load drop and confirms supported charging edges',()=>{
+test('dock contact rejects load drops even when voltage rebounds and the robot stops driving',()=>{
   const dock=new DockContact();
   let observedAt=0;
-  const readings=(current:number,voltage:number,settings=defaultCharging)=>Array.from({length:6},()=>{
+  const readings=(current:number,voltage:number,moving=false)=>Array.from({length:8},()=>{
     observedAt+=400;
-    return dock.update({current,voltage,observedAt},false,settings);
+    return dock.update({current,voltage,observedAt},moving);
   }).filter(Boolean).length;
   assert.equal(readings(.75,11.8),0);
-  assert.equal(readings(.35,11.9),0);
+  assert.equal(readings(.35,12.08),0);
+  assert.equal(readings(1.2,11.6,true),0);
+  assert.equal(readings(.12,12.12),0);
   assert.equal(dock.connected,false);
-  assert.equal(readings(-.08,11.98),1);
-  assert.equal(readings(-.08,11.98),0);
-  assert.equal(readings(.35,11.9),0);
-  assert.equal(dock.connected,false);
-  assert.equal(readings(.75,11.8),0);
-  assert.equal(readings(.35,12.08),1);
-  const netOnly={...defaultCharging,detectUnderLoad:false};
-  assert.equal(readings(.75,11.8,netOnly),0);
-  assert.equal(readings(.35,12.08,netOnly),0);
-  assert.equal(readings(-.08,12.08,netOnly),1);
 });
 
-test('a known position away from the dock clears indirect charging without discarding net charging',()=>{
+test('LiDAR discharge preserves verified contact until a quiet measurement confirms separation',()=>{
   const dock=new DockContact();
   let observedAt=0;
-  const readings=(current:number,voltage:number,allowIndirect:boolean)=>{
-    for(let i=0;i<6;i++) {
+  const readings=(currents:number[],lowLoad:boolean)=>{
+    for(const current of currents) {
       observedAt+=400;
-      dock.update({current,voltage,observedAt},false,defaultCharging,allowIndirect);
+      dock.update({current,voltage:12,observedAt},false,defaultCharging,lowLoad);
     }
   };
-  readings(.75,11.8,true);
-  readings(.35,12.08,true);
+  readings([-.03,-.028,.05,-.03,-.025,-.024],true);
   assert.equal(dock.connected,true);
-  readings(.35,12.08,false);
+  dock.update(null,false);
+  readings([.11,.12,.17,.12,.115,.12],false);
+  assert.equal(dock.connected,true);
+  readings([.61,.62,.60,.63,.61,.62],false);
+  assert.equal(dock.needsLowLoadCheck,true);
+  assert.equal(dock.connected,true);
+  dock.update(null,false);
+  readings([.44,.43,.42,.44,.41,.43],true);
   assert.equal(dock.connected,false);
-  readings(.75,11.8,false);
-  readings(.35,12.08,false);
-  assert.equal(dock.connected,false);
-  readings(-.08,12.08,false);
+  readings([-.065,-.07,-.068,-.04,-.069,-.066],true);
   assert.equal(dock.connected,true);
 });
 
-test('a manual arrival compares against the stationary load before driving only at a known dock',()=>{
-  for(const atDock of [false,true]){
-    const dock=new DockContact();
-    let observedAt=0;
-    const sample=(current:number,voltage:number,moving=false,atKnownDock=false)=>
-      dock.update({current,voltage,observedAt:observedAt+=400},moving,defaultCharging,true,atKnownDock);
-    for(let i=0;i<8;i++)sample(.44,11.89);
-    for(let i=0;i<12;i++)sample(2,11.4,true);
-    for(let i=0;i<8;i++)sample(-.02,12.15,false,atDock);
-    assert.equal(dock.connected,atDock);
-  }
+test('a stale or repeated negative sample cannot confirm contact',()=>{
+  const dock=new DockContact();
+  for(const observedAt of [100,100,100,100,100,1700,2100,2500,2900])
+    dock.update({current:-.06,voltage:12,observedAt},false);
+  assert.equal(dock.connected,false);
 });
 
 test('3S battery display leaves a conservative reserve near empty',()=>{

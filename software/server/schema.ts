@@ -33,7 +33,7 @@ export const chargingSettings=z.object({
 });
 export type ChargingSettings=z.infer<typeof chargingSettings>;
 export const defaultCharging:ChargingSettings={
-  netChargeAmps:.05,detectUnderLoad:true,currentDropAmps:.25,voltageRise:.25,confirmSeconds:1.8,relieveSound:true
+  netChargeAmps:.02,detectUnderLoad:true,currentDropAmps:.25,voltageRise:.25,confirmSeconds:1.8,relieveSound:true
 };
 export const segment = z.object({distance:z.number().min(-2).max(2), turn:z.number().min(-Math.PI).max(Math.PI)});
 export const schemas = {

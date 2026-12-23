@@ -106,94 +106,47 @@ export function estimateVoltageRuntime(samples:PowerSample[],now=Date.now()) {
   return Math.round(Math.max(0,(trend.level-batteryVoltageRange.empty)/-trend.slope));
 }
 
-export function hasChargingEvidence(sample:PowerSample,baseline:PowerSample|null,settings:ChargingSettings) {
+export function possibleDockContact(sample:PowerSample,baseline:PowerSample,settings:ChargingSettings) {
   // Positive shunt current flows out of the pack.
-  return sample.current<=-settings.netChargeAmps||!!baseline&&settings.detectUnderLoad&&
+  return sample.current<=-settings.netChargeAmps||settings.detectUnderLoad&&
     baseline.current-sample.current>=settings.currentDropAmps&&sample.voltage-baseline.voltage>=settings.voltageRise;
 }
 
 export class DockContact {
   connected=false;
-  private indirect=false;
-  private last=0;
-  private baseline:PowerSample|null=null;
-  private settledSince=0;
-  private pendingSince:number|null=null;
-  private approachUntil:number|null=null;
+  needsLowLoadCheck=false;
+  private readings:PowerSample[]=[];
 
-  confirm(sample?:PowerSample,confirmedSince=sample?.observedAt??0) {
-    this.indirect=false;
-    if(this.connected) return false;
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,lowLoad=true) {
+    if(!sample||moving||!(sample.voltage>0)||!Number.isFinite(sample.current)) {
+      this.readings=[];
+      this.needsLowLoadCheck=false;
+      return false;
+    }
+    const last=this.readings.at(-1);
+    if(last&&sample.observedAt<=last.observedAt)return false;
+    if(last&&sample.observedAt-last.observedAt>1500)this.readings=[];
+    this.readings.push(sample);
+    this.needsLowLoadCheck=false;
+    const cutoff=sample.observedAt-settings.confirmSeconds*1000;
+    while(this.readings.length>4&&this.readings[1].observedAt<=cutoff)this.readings.shift();
+    if(this.readings.length<4||this.readings[0].observedAt>cutoff)return false;
+
+    // Load removal can change the magnitude of discharge, but cannot feed
+    // current into the pack. Allow occasional background load spikes.
+    const enough=(matches:(reading:PowerSample)=>boolean)=>this.readings.filter(matches).length>=.75*this.readings.length;
+    // On this robot, LiDAR-on current is typically ~0.12 A on the
+    // station and ~0.62 A away. Use the separation only to request a test.
+    this.needsLowLoadCheck=!lowLoad&&enough(reading=>this.connected?reading.current>=.35:reading.current<.25);
+    if(this.connected){
+      // The unpowered station measurement was ~0.40–0.46 A with LiDAR
+      // off; small positive draws can still occur while docked.
+      if(lowLoad&&enough(reading=>reading.current>=.25))this.connected=false;
+      return false;
+    }
+    if(!enough(reading=>reading.current<=-settings.netChargeAmps))return false;
     this.connected=true;
-    this.baseline=sample??null;
-    this.settledSince=confirmedSince;
-    this.pendingSince=null;
     return true;
-  }
-
-  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,allowIndirect=true,atKnownDock=false) {
-    if(!allowIndirect&&this.indirect) {
-      this.connected=false;
-      this.indirect=false;
-      this.baseline=null;
-      this.pendingSince=null;
-    }
-    if(!sample||sample.voltage<=0||!Number.isFinite(sample.current)) {
-      this.baseline=null;
-      this.pendingSince=null;
-      this.approachUntil=null;
-      return false;
-    }
-    const {observedAt:now,current}=sample;
-    if(now<=this.last) return false;
-    if(now-this.last>2000) {
-      this.baseline=null;
-      this.pendingSince=null;
-      this.approachUntil=null;
-    }
-    this.last=now;
-    if(moving) {
-      if(!this.connected) {
-        this.approachUntil??=now+45_000;
-        if(now>this.approachUntil||now-this.settledSince<settings.confirmSeconds*1000)this.baseline=null;
-      }
-      this.pendingSince=null;
-      return false;
-    }
-    // Compare with the stationary load before driving, never with the
-    // motor-induced dip. Require a tight dock pose for that comparison.
-    if(this.approachUntil!==null&&(!atKnownDock||now>this.approachUntil)) {
-      this.baseline=null;
-      this.pendingSince=null;
-      this.approachUntil=null;
-    }
-    const baseline=this.baseline;
-    const confirmMs=settings.confirmSeconds*1000;
-    const settled=baseline!==null&&now-this.settledSince>=confirmMs;
-    const edge=this.connected
-      ? current>=.02&&settled&&current-baseline.current>=(baseline.current<=-settings.netChargeAmps?.08:settings.currentDropAmps)
-      : hasChargingEvidence(sample,allowIndirect&&settled?baseline:null,settings);
-    if(edge) {
-      this.pendingSince??=now;
-      if(now-this.pendingSince<confirmMs) return false;
-      if(!this.connected) {
-        const confirmed=this.confirm(sample,this.pendingSince);
-        this.approachUntil=null;
-        this.indirect=current> -settings.netChargeAmps;
-        return confirmed;
-      }
-      this.connected=false;
-      this.indirect=false;
-      this.baseline=null;
-    }
-    this.pendingSince=null;
-    this.approachUntil=null;
-    if(this.baseline===null||Math.abs(current-this.baseline.current)>Math.min(.10,settings.currentDropAmps/2)||
-      Math.abs(sample.voltage-this.baseline.voltage)>Math.min(.05,settings.voltageRise/2)) {
-      this.baseline=sample;
-      this.settledSince=now;
-    }
-    return false;
   }
 }
 

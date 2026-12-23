@@ -1,11 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {dockEntrySweep,dockExitClear,planDockExit,exitPose,wrapDockAngle} from '../software/server/dock-exit.ts';
+import {checkDockReverseTrack,dockEntrySweep,dockExitClear,dockReverseDuty,planDockExit,exitPose,wrapDockAngle} from '../software/server/dock-exit.ts';
 import {driveRoute} from '../software/server/navigation.ts';
 import {dockSegmentFree,segmentFree} from '../software/server/planning.ts';
 import type {Revision} from '../software/server/schema.ts';
 
 const start={x:0,y:-.122,heading:.05};
+
+test('odometry-only exit steers back from either side without driving forward',()=>{
+  for(const side of [-1,1]){
+    let back=.08,lateral=side*.023,heading=side*-.10;
+    for(let i=0;i<300&&back<.396;i++){
+      const [left,right]=dockReverseDuty(back,lateral,heading);
+      assert.ok(left<0&&right<0);
+      const travel=(left+right)*.0007*.035/2;
+      back-=travel*Math.cos(heading);
+      lateral+=travel*Math.sin(heading);
+      heading+=(right-left)*.0007*.035/.18;
+    }
+    assert.ok(back>=.396);
+    assert.ok(Math.abs(lateral)<.012);
+    assert.ok(Math.abs(heading)<.085);
+  }
+  assert.throws(()=>dockReverseDuty(.1,.04,0),/sichere Spurkorrektur/);
+});
+
+test('the pivot accepts the same bounded track deviation as reversing',()=>{
+  assert.doesNotThrow(()=>checkDockReverseTrack(.4,.026,.13));
+  assert.throws(()=>checkDockReverseTrack(.4,.036,.13),/sichere Spurkorrektur/);
+});
 const fixture=():Revision=>({
   id:'living-room',floor:'Ground Floor',annotations:[],grid:{origin:{x:-1,y:-1},resolution:.025,width:80,height:80,
     cells:Array.from({length:6400},(_,i)=>i>=3200?100:0)}

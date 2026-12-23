@@ -48,17 +48,24 @@ for(const trigger of ['battery','idle'] as const){
   });
 }
 
-test('docking retries the same final segment and requires fresh electrical contact to complete', {timeout:20_000},async t=>{
+test('docking retries after a load drop and verifies real contact with LiDAR parked', {timeout:20_000},async t=>{
   const robot=fixture(t,false);
   const legs:{target:Pose;straight:boolean}[]=[];
-  let electricalContact=false;
-  const timer=setInterval(()=>robot.updatePower({voltage:12,current:electricalContact?-.3:.2,observedAt:Date.now()}),100);
+  let parked=false,probes=0;
+  robot.parkDockLidar=()=>{parked=true;probes++;};
+  robot.prepareDock=async()=>{parked=false;};
+  const timer=setInterval(()=>{
+    // Both approaches have a falling current and rising voltage. Only
+    // the second supplies energy when the LiDAR is parked.
+    const atEnd=legs.length===2||legs.length===4;
+    const current=atEnd?(parked&&legs.length===4?-.03:.12):.62;
+    robot.updatePower({voltage:atEnd?12:11.7,current,observedAt:Date.now()},false,false,parked);
+  },100);
   t.after(()=>clearInterval(timer));
   robot.hardwareNavigation=async(_map,path,_signal,_align,_failure,straight=false)=>{
     const target=path.at(-1)!;
     legs.push({target,straight});
     robot.pose=target;
-    if(legs.length===4)electricalContact=true;
     return .3;
   };
   robot.command('dock',{name:'Ladestation',revision:robot.revision});
@@ -71,6 +78,7 @@ test('docking retries the same final segment and requires fresh electrical conta
   while(job.status==='running')await delay(100);
   assert.equal(job.status,'completed');
   assert.equal(robot.state().telemetry.charging,true);
+  assert.ok(probes>=2);
 });
 
 for(const blocked of [false,true]){

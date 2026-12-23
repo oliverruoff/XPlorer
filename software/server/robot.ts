@@ -15,7 +15,7 @@ import {confirmed,reviewPatch,type Review} from './map-review.ts';
 import {extendGrid,mapAlignment} from './map-extension.ts';
 import {navigationFault,type PowerSample,type ScanSample,type WheelSample} from './hardware.ts';
 import {Store} from './store.ts';
-import {BatteryEstimate,DockContact,batteryCharge,estimateVoltageRuntime,hasChargingEvidence,voltageSampleInterval} from './battery.ts';
+import {BatteryEstimate,DockContact,batteryCharge,estimateVoltageRuntime,possibleDockContact,voltageSampleInterval} from './battery.ts';
 import {demoGrid,dockSegmentFree,inside,mapCell,navigationGrid,route,segmentFree,smoothPath} from './planning.ts';
 import {defaultWakeWords,type VoiceLanguage} from './voice.ts';
 
@@ -63,21 +63,23 @@ export class Robot extends EventEmitter {
   private lastVoltageSample=0;
   private voltageRuntime:number|null=null;
 
-  updatePower(sample:PowerSample|null,moving=false,loadSwitching=false) {
+  get needsDockPowerCheck(){return this.dockContact.needsLowLoadCheck;}
+
+  get shouldCheckDockAfterMotion(){
+    if(this.dockContact.connected)return true;
+    const pose=this.pose;
+    const map=this.locationMap;
+    return !!pose&&!!map&&map.id===this.revision&&map.annotations.some(station=>
+      station.kind==='dock'&&station.finalApproach===true&&
+      Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.15&&
+      Math.abs(wrap(station.approach.heading-pose.heading))<=.30);
+  }
+
+  updatePower(sample:PowerSample|null,moving=false,loadSwitching=false,lowLoad=true) {
     this.power=sample;
     this.powerMoving=moving;
     if(loadSwitching&&sample) this.lastLoadSwitchSample=sample.observedAt;
-    const pose=this.pose;
-    const map=this.locationMap;
-    const stations=pose&&map&&map.id===this.revision
-      ?map.annotations.filter((station):station is DockStation=>station.kind==='dock'&&station.finalApproach===true):undefined;
-    // Load changes can mimic charging; keep that heuristic near known docks.
-    const allowIndirect=!pose||!stations?.length||stations.some(station=>
-      Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.30);
-    const atKnownDock=!!pose&&!!stations?.some(station=>
-      Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.075&&
-      Math.abs(wrap(station.approach.heading-pose.heading))<=.20);
-    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,allowIndirect,atKnownDock)) this.emit('dock-contact');
+    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,lowLoad)) this.emit('dock-contact');
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
@@ -351,7 +353,7 @@ export class Robot extends EventEmitter {
 
   state() {
     const power=this.power&&Date.now()-this.power.observedAt<1500?this.power:null;
-    const charging=this.simulated?this.charging:power&&this.dockContact.connected?true:null;
+    const charging=this.simulated?this.charging:power&&power.voltage>0?this.dockContact.connected:null;
     const estimate=power?this.batteryEstimate.reading(this.batteryCapacityAh):null;
     const packCharge=power&&power.voltage>0
       ? estimate?.percent??Math.round(100*batteryCharge(power.voltage))
@@ -458,21 +460,22 @@ export class Robot extends EventEmitter {
     this.nextDockAttempt=now+60_000;
   }
 
-  private async dockPower(signal:AbortSignal,baseline?:PowerSample) {
+  private async dockPower(signal:AbortSignal,verifyContact=false) {
     const start=Date.now();
     const settings=this.chargingSettings;
-    const confirmMs=settings.confirmSeconds*1000;
-    let deadline=performance.now()+(baseline?Math.max(10_000,7000+confirmMs):6500);
-    let first=0,last=0;
+    if(verifyContact&&settings.detectUnderLoad)this.parkDockLidar?.();
+    let deadline=performance.now()+(verifyContact?9000+settings.confirmSeconds*1000:6500);
+    let last=0;
+    const probe=new DockContact();
     const readings:PowerSample[]=[];
     while(performance.now()<deadline){
       const paused=await this.waitForNavigation(signal);
-      if(paused){deadline+=paused;first=0;readings.length=0;}
+      if(paused){deadline+=paused;probe.update(null,false);readings.length=0;}
       signal.throwIfAborted();
       const sample=this.power;
       if(sample&&sample.voltage>0&&!this.powerMoving&&sample.observedAt>this.lastLoadSwitchSample&&
         sample.observedAt>=start+650&&sample.observedAt<=Date.now()&&Date.now()-sample.observedAt<600&&sample.observedAt>last){
-        if(!baseline){
+        if(!verifyContact){
           if(sample.observedAt-last>600)readings.length=0;
           readings.push(sample);
           if(readings.length>=5){
@@ -483,17 +486,17 @@ export class Robot extends EventEmitter {
           await delay(80,undefined,{signal});
           continue;
         }
-        const reference=baseline.observedAt>this.lastLoadSwitchSample?baseline:null;
-        if(!hasChargingEvidence(sample,reference,settings))first=0;
-        else{
-          if(!first||sample.observedAt-last>600)first=sample.observedAt;
-          if(sample.observedAt-first>=confirmMs)return sample;
+        if(probe.update(sample,false,settings)){
+          const wasConnected=this.dockContact.connected;
+          this.dockContact=probe;
+          if(!wasConnected)this.emit('dock-contact');
+          return sample;
         }
         last=sample.observedAt;
       }
       await delay(100,undefined,{signal});
     }
-    if(!baseline||!last||Date.now()-last>=600)throw Error('Keine aktuellen Strom- und Spannungswerte zum Andocken.');
+    if(!verifyContact||!last||Date.now()-last>=600)throw Error('Keine aktuellen Strom- und Spannungswerte zum Andocken.');
     return null;
   }
 
@@ -721,15 +724,14 @@ export class Robot extends EventEmitter {
             approach=await this.replayDockRecording(map,recording,signal,()=>{
               const sample=this.power;
               return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
-                hasChargingEvidence(sample,baseline,this.chargingSettings);
+                possibleDockContact(sample,baseline,this.chargingSettings);
             });
           }catch(error){
             if(error instanceof DockStartMissed)continue;
             throw error;
           }
-          const contact=await this.dockPower(signal,baseline);
+          const contact=await this.dockPower(signal,true);
           if(!contact)throw Error('Die aufgezeichnete Fahrt endete ohne bestätigten Ladekontakt.');
-          if(this.dockContact.confirm(contact))this.emit('dock-contact');
           this.parkDockLidar?.();
           return {detail:'Ladekontakt bestätigt.',displacement:distance+approach};
         }
@@ -798,8 +800,7 @@ export class Robot extends EventEmitter {
         const contactSeen=baseline?()=>{
           const sample=this.power;
           return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
-            sample.current<=baseline.current-this.chargingSettings.currentDropAmps&&
-            sample.voltage>=baseline.voltage+this.chargingSettings.voltageRise;
+            possibleDockContact(sample,baseline,this.chargingSettings);
         }:undefined;
         if(recoveryPose)this.pose=recoveryPose;
         displacement+=await drive([target],true,corner?{reference:corner,reverse:false,contactSeen}:undefined,contactSeen);
@@ -809,16 +810,16 @@ export class Robot extends EventEmitter {
           this.charging=true;
           return {detail:'Ladekontakt in der Simulation bestätigt.',displacement};
         }
-        const contact=baseline&&await this.dockPower(signal,baseline);
+        const contact=baseline&&await this.dockPower(signal,true);
         if(contact){
           if(corner&&this.pose&&this.revision===map.id)this.pose={...target,heading:this.pose.heading};
-          if(this.dockContact.confirm(contact)) this.emit('dock-contact');
           this.parkDockLidar?.();
           return {detail:`Ladekontakt bestätigt: ${baseline.voltage.toFixed(3)} → ${contact.voltage.toFixed(3)} V, ${baseline.current.toFixed(3)} → ${contact.current.toFixed(3)} A.`,displacement};
         }
         if(attempt===attempts)break;
         await this.waitForNavigation(signal);
         signal.throwIfAborted();
+        await this.prepareDock?.(signal);
         status('Kein Ladekontakt. Zurück zum Pfeilanfang für einen neuen Versuch …');
         displacement+=await drive([entry],true);
       }

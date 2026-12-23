@@ -59,6 +59,7 @@ export function BatteryIndicator({telemetry,estimated,mode,modeLabel,positionPop
       {children}
       <div className="battery-runtime">
         {power!==null&&<BatteryPower power={power}/>}
+        {power!==null&&telemetry?.charging===true&&<span>Ladekontakt bestätigt</span>}
         <span>{detail}</span>
         {telemetry?.voltage!=null&&<span>Akkuspannung: {telemetry.voltage.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} V</span>}
       </div>

@@ -5,6 +5,23 @@ import type {Pose,Revision} from './schema.ts';
 export type DockExitStep={distance:number}|{turn:number};
 export const dockExitMargin=.004;
 export const wrapDockAngle=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
+
+export function checkDockReverseTrack(back:number,lateral:number,heading:number) {
+  if(Math.abs(lateral)>.035||Math.abs(heading)>.18||back<-.01)
+    throw Error('Ausfahrt: Abweichung zu groß für eine sichere Spurkorrektur.');
+}
+
+export function dockReverseDuty(back:number,lateral:number,heading:number):[number,number] {
+  // This exit has wheel odometry only. Keep both wheels reversing and limit
+  // the correction to a narrow corridor around the original track.
+  checkDockReverseTrack(back,lateral,heading);
+  const correcting=Math.abs(lateral)>.012||Math.abs(heading)>.06;
+  const speed=back<.025?108:back>.33||correcting?65:95;
+  const targetHeading=Math.max(-.14,Math.min(.14,Math.atan2(lateral,.16)));
+  const trim=Math.round(Math.max(-24,Math.min(24,170*(targetHeading-heading))));
+  return [-speed-trim,-speed+trim];
+}
+
 export function withStoppingRoom(step:DockExitStep):DockExitStep {
   return 'distance' in step?{distance:step.distance+.012}:{turn:step.turn+Math.sign(step.turn)*.10};
 }

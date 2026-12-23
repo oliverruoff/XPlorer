@@ -27,7 +27,7 @@ import {Recovery} from './recovery.ts';
 import {driveRoute} from './navigation.ts';
 import {GestureMotion,type Gesture} from './gesture.ts';
 import {atDockRecordingStart,DockStartMissed,DockTraceReplay,dockOdometryPose,maxDockRecordingMs,maxMovementMs,MovementCapture,MovementReplay} from './movement.ts';
-import {dockEntrySweep,protectedPoint} from './dock-exit.ts';
+import {checkDockReverseTrack,dockEntrySweep,dockReverseDuty,protectedPoint} from './dock-exit.ts';
 import {segmentFree} from './planning.ts';
 import {PickupReaction} from './pickup.ts';
 import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type DockRecording,type MapTexture,type Revision,type ToolName} from './schema.ts';
@@ -95,6 +95,7 @@ export async function createApp(options:Options) {
   let lidarEnabled=robot.store.setting<boolean>('lidarEnabled',true);
   let lidarPowered:boolean|undefined,lidarError:string|undefined,lidarStartedAt=0,nextLidarRetry=0;
   let powerLoadSettlesAt=0;
+  let dockPowerMotion=false,checkDockPower=false;
   const settlePowerLoad=()=>{powerLoadSettlesAt=Date.now()+5000;};
   const switchLidarRelay=(on:boolean)=>{
     settlePowerLoad();
@@ -193,8 +194,11 @@ export async function createApp(options:Options) {
       const {x,y,yaw,segment}=encoders.pose;
       textureAnchor={revision:robot.revision,segment,alignment:mapAlignment(robot.pose,{x,y,heading:yaw})};
     }
-     robot.updatePower(power,moving||wasDriving||encoders?.motorDuty?.some(duty=>duty!==0),
-       !!power&&power.observedAt<powerLoadSettlesAt);
+      robot.updatePower(power,inMotion,!!power&&power.observedAt<powerLoadSettlesAt,
+        !controlledLidar||lidarPowered===false);
+      if(inMotion)checkDockPower=false;
+      else if(dockPowerMotion)checkDockPower=robot.shouldCheckDockAfterMotion;
+      dockPowerMotion=inMotion;
      const parked=!closing&&hubReady&&!robot.navigating&&!manualLease&&!gestureRun&&!teaching&&
        !wasDriving&&!drivePending&&encoders!==null&&Date.now()-encoders.observedAt<600&&
        encoders.motorDuty?.every(duty=>duty===0)===true;
@@ -712,18 +716,19 @@ export async function createApp(options:Options) {
         const p=read(),now=performance.now(),back=travelled(p);
         const lateral=-(p.x-initial.x)*s+(p.y-initial.y)*c;
         const heading=wrap(p.yaw-initial.yaw);
-        if(Math.abs(lateral)>.018||Math.abs(heading)>.085||back<-.01)throw Error('Ausfahrt weicht von der geraden Spur ab.');
+         const duty=dockReverseDuty(back,lateral,heading);
         if(back>=.396)break;
         if(back>best+.003){best=back;progressAt=now;}
         if(now>deadline||now-progressAt>1700)throw Error('Ausfahrt: kein Radfortschritt.');
-        const speed=back<.025?108:back>.33?65:95;
-        const trim=Math.round(Math.max(-14,Math.min(14,-150*heading+400*lateral)));
-        navigationDuty=[-speed-trim,-speed+trim];
+         navigationDuty=duty;
         await delay(35,undefined,{signal});
       }
       await stop();
-      const pivot=read(),back=travelled(pivot);
-      if(Math.abs(back-.40)>.016)throw Error(`Rückfahrt außerhalb der Toleranz: ${(back*100).toFixed(1)} cm.`);
+       const pivot=read(),back=travelled(pivot);
+       if(Math.abs(back-.40)>.016)throw Error(`Rückfahrt außerhalb der Toleranz: ${(back*100).toFixed(1)} cm.`);
+       const pivotOffset=-(pivot.x-initial.x)*s+(pivot.y-initial.y)*c;
+       // Accept the same corrected track at the pivot as during the reverse.
+       checkDockReverseTrack(back,pivotOffset,wrap(pivot.yaw-initial.yaw));
       deadline=performance.now()+12_000;
       let turned=0,previous=pivot.yaw;
       progressAt=performance.now();best=0;
@@ -1735,6 +1740,10 @@ export async function createApp(options:Options) {
   });
   robot.on('navigation-pause',()=>{navigationDuty=[0,0];});
   const timer=setInterval(()=>{
+    if((checkDockPower||robot.needsDockPowerCheck)&&!busy()){
+      checkDockPower=false;
+      if(robot.chargingSettings.detectUnderLoad&&lidarPowered)robot.parkDockLidar?.();
+    }
     const docking=dockRecording;
     if(docking){
       const now=performance.now();
