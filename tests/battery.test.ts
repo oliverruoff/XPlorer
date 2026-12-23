@@ -25,6 +25,27 @@ test('dock contact rejects an unannounced load drop and confirms supported charg
   assert.equal(readings(-.08,12.08,netOnly),1);
 });
 
+test('a known position away from the dock clears indirect charging without discarding net charging',()=>{
+  const dock=new DockContact();
+  let observedAt=0;
+  const readings=(current:number,voltage:number,allowIndirect:boolean)=>{
+    for(let i=0;i<6;i++) {
+      observedAt+=400;
+      dock.update({current,voltage,observedAt},false,defaultCharging,allowIndirect);
+    }
+  };
+  readings(.75,11.8,true);
+  readings(.35,12.08,true);
+  assert.equal(dock.connected,true);
+  readings(.35,12.08,false);
+  assert.equal(dock.connected,false);
+  readings(.75,11.8,false);
+  readings(.35,12.08,false);
+  assert.equal(dock.connected,false);
+  readings(-.08,12.08,false);
+  assert.equal(dock.connected,true);
+});
+
 test('3S battery display leaves a conservative reserve near empty',()=>{
   assert.equal(batteryCharge(10.3),0);
   assert.equal(batteryCharge(10.5),0);

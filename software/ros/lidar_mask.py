@@ -19,7 +19,8 @@ TRAY_SHADOWS = ((17, 33), (149, 165), (221, 233), (310, 321))
 TRAY_BINS = frozenset(i for lo, hi in TRAY_SHADOWS for i in range(lo-1, hi+2))
 # Weak, fluctuating rear echoes observed with 50 cm of clear space.
 REAR_ECHOES = ((108, 110), (119, 119), (141, 144))
-MIN_RANGE = .170
+# Reject chassis returns before either ROS or the dashboard sees the scan.
+IGNORE_THROUGH = .200
 
 
 def ray_circle(x, y, radius, dx, dy):
@@ -96,7 +97,7 @@ class ScanBins:
 
     def add(self, clockwise_degrees, distance, intensity):
         index = round((180-clockwise_degrees) % SCAN_BINS) % SCAN_BINS
-        if distance < MIN_RANGE:
+        if distance <= IGNORE_THROUGH:
             # Count the angle for scan completeness, without clearing space
             # or overwriting another usable return in the same angular bin.
             self.raw.setdefault(index, (nan, 0.))
@@ -127,14 +128,9 @@ class ScanBins:
         # Fail open to obstacle detection on startup or after a scan gap.
         if len(self.history) < 2 or now-self.history[0][0] > .4:
             return result
-        # Front-right LD19 spikes jump from metres to chassis range on a
-        # single ray. Only reject a new weak spike with clear flanking rays.
-        # A repeat, approaching object or broader contour passes immediately.
         then, previous = self.history[-1]
         def distant(value):
             return isfinite(value) and value > .75
-        def clear_frame(frame):
-            return all(distant(frame.get(j, (nan,))[0]) for j in range(257,261))
         if now-then <= .16:
             # Intermittent weak returns at the front lip, bracketed by
             # long rays. Never replace a suspect return with free space.
@@ -157,13 +153,6 @@ class ScanBins:
                         if adjacent or repeated:
                             continue
                         result[i] = (nan, 0.)
-            for i in (258, 259):
-                distance, intensity = result[i]
-                if not (.03 <= distance <= .20 and 0 < intensity <= 105 and
-                        all(distant(result[j][0]) for j in range(257,261) if j != i)):
-                    continue
-                if clear_frame(previous):
-                    result[i] = (nan, 0.)
         for lo, hi in REAR_ECHOES:
             # Keep extended objects, strong returns and uncertain surroundings.
             if not all(isfinite(result[j][0]) and result[j][0] > .5

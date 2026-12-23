@@ -66,7 +66,14 @@ export class Robot extends EventEmitter {
     this.power=sample;
     this.powerMoving=moving;
     if(loadSwitching&&sample) this.lastLoadSwitchSample=sample.observedAt;
-    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings)) this.emit('dock-contact');
+    const pose=this.pose;
+    const map=this.locationMap;
+    const stations=pose&&map&&map.id===this.revision
+      ?map.annotations.filter((station):station is DockStation=>station.kind==='dock'&&station.finalApproach===true):undefined;
+    // Load changes can mimic charging; keep that heuristic near known docks.
+    const allowIndirect=!pose||!stations?.length||stations.some(station=>
+      Math.hypot(station.approach.x-pose.x,station.approach.y-pose.y)<=.30);
+    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,allowIndirect)) this.emit('dock-contact');
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {

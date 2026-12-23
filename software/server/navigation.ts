@@ -413,6 +413,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
   let yieldingSince:number|null=null;
   let replanSince:number|null=null;
   let replanScan:number|null=null,lastPlan=-Infinity;
+  let blockedRouteScan:number|null=null,blockedRouteScans=0;
   let lastRolling=-Infinity;
   let straightStart:{pose:Pose;stamp:number}|null=null;
   let bending=false;
@@ -445,7 +446,10 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
     if(boost&&preferredBlocked) return null;
     const duty=preferredBlocked?driveSpeeds.slow.maxDuty:preferredDuty;
     lastPivotRecovery=displacement;
-    motion=null;
+         motion=null;
+         replanSince=null;
+         blockedRouteScan=null;
+         blockedRouteScans=0;
     return {from:pose,ahead,until:now+1500,duty};
   };
   try {
@@ -568,7 +572,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       }
       // A clear approach allows a bounded local dog-leg on this same control
       // tick. Never roll through a raw obstruction or skip protected waypoints.
-      if(blocked&&motion==='forward'&&forwardDuty>0&&!protectedPath&&!rugs.length&&!io.avoid&&
+       if(!hardware&&blocked&&motion==='forward'&&forwardDuty>0&&!protectedPath&&!rugs.length&&!io.avoid&&
         !rescanTurn&&blockedSince===null&&!scanObstruction(scan,null,forwardDuty)){
         const via=quickBypass(map,pose,targets[index]);
         if(via){
@@ -582,8 +586,12 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         motion=null;
         assist=null;
         rescanTurn=null;
-        const now=performance.now();
-        replanSince??=now;
+         const now=performance.now();
+         replanSince??=now;
+         if(scan.observedAt!==blockedRouteScan){
+           blockedRouteScan=scan.observedAt;
+           blockedRouteScans++;
+         }
         if(now-replanSince>=15_000){
           const {free,cell}=navigationGrid(map);
           const point=!free(cell(pose))?pose:goal&&!free(cell(goal))?goal:null;
@@ -592,8 +600,9 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
           const reason=point?`${point===pose?'Startbereich':'Zielbereich'} blockiert (${source})`:'kein durchgängiger Korridor';
           throw new Error(`Live-Karte: kein sicherer Weg zum Ziel; ${reason}`);
         }
-        // Plan on the first blocked scan; only throttle repeated attempts.
-        if(scan.observedAt===replanScan||now-lastPlan<120) {
+         // Stop at once, but keep the current route through brief LiDAR changes.
+         if(hardware&&(blockedRouteScans<3||now-replanSince<350)||
+           scan.observedAt===replanScan||now-lastPlan<(hardware?500:120)) {
           await delay(50,undefined,{signal});
           continue;
         }
@@ -605,8 +614,10 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(planned) {
           targets=plan(pose,planned);
           protectedPath=targets!==planned;
-          index=0;
-          replanSince=null;
+           index=0;
+           replanSince=null;
+           blockedRouteScan=null;
+           blockedRouteScans=0;
           io.route?.([pose,...targets]);
           // Re-read sensors after planning, never move on an old scan.
           continue;
@@ -614,7 +625,11 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
           await delay(50,undefined,{signal});
           continue;
         }
-      } else replanSince=null;
+       } else {
+         replanSince=null;
+         blockedRouteScan=null;
+         blockedRouteScans=0;
+       }
       if(pivotRecovery) {
         const {from,ahead,until,duty}=pivotRecovery;
         const offset=(pose.x-from.x)*Math.cos(from.heading)+(pose.y-from.y)*Math.sin(from.heading);
@@ -730,7 +745,14 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const finishStraight=final&&remaining<(align?.105:.40)&&Math.abs(wrap(bearing-pose.heading))<1.1&&
         Math.abs(Math.sin(bearing-pose.heading)*distance(aim,reference))<(align?.023:Math.min(.035,positionTolerance*.75))&&
         (align||segmentFree(map,pose,{x:pose.x+remaining*Math.cos(pose.heading),y:pose.y+remaining*Math.sin(pose.heading)}));
-      const heading=arrived?target.heading:finishStraight?pose.heading:local.steering(bearing,remaining);
+       // If the robot is already aligned with a clear leg, don't let small
+       // changes in the clearance score turn it away from that leg.
+       const reach=Math.min(.30,remaining);
+       const straightAhead=hardware&&!protectedPath&&remaining>.30&&Math.abs(wrap(bearing-pose.heading))<=.12&&
+         local.clear(1,1)&&segmentFree(map,pose,{
+           x:pose.x+reach*Math.cos(pose.heading),y:pose.y+reach*Math.sin(pose.heading)
+         });
+       const heading=arrived?target.heading:finishStraight||straightAhead?pose.heading:local.steering(bearing,remaining);
       const delta=wrap(heading-pose.heading);
       let error:number=bend?.error??(align&&remaining<.1?local.alignment(delta):delta);
       const aligned=align&&(arrived||settling)&&Math.abs(wrap(target.heading-pose.heading))<=.12&&distance(target,pose)<=positionTolerance;

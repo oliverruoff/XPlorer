@@ -71,6 +71,32 @@ test('nearby motion holds motors at zero and eventually aborts',async()=>{
     pose:()=>{},drive:(l,r)=>{assert.equal(l,0);assert.equal(r,0);}
   }),/Bewegung im Nahbereich/);
 });
+test('hardware controller stops for a brief blockage without replacing its straight route',async()=>{
+  const start={x:0,y:.05,heading:0};
+  const controller=new AbortController();
+  let reads=0;
+  const commands:number[][]=[];
+  await assert.rejects(driveRoute(base,start,[{...start,x:.75}],controller.signal,{
+    read:async()=>{
+      const observedAt=++reads;
+      return {
+        scan:{yaw:0,ranges:Array(360).fill(3),observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{x:0,y:0,yaw:0,track:.187,calibrated:true,segment:'test'}},
+        pose:start
+      };
+    },
+    movingBuffer:()=>({ids:reads===2?[823]:[],distance:.1}),
+    route:()=>assert.fail('a single blocked scan must not publish a detour'),
+    pose:()=>{},
+    drive:(left,right)=>{
+      commands.push([left,right]);
+      if(left||right)controller.abort();
+    }
+  },false),{name:'AbortError'});
+  assert.deepEqual(commands[0],[0,0]);
+  const forward=commands.find(([left,right])=>left||right);
+  assert.ok(forward&&forward[0]>0&&forward[0]===forward[1]);
+});
 test('LiDAR draft, restore as copy, guard selected/last versions and remove old version',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'maps-'));
   const {app,robot}=await createApp({directory,token:'',openDashboard:true,simulated:true,provider:'simulator'});

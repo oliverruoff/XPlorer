@@ -114,12 +114,14 @@ export function hasChargingEvidence(sample:PowerSample,baseline:PowerSample|null
 
 export class DockContact {
   connected=false;
+  private indirect=false;
   private last=0;
   private baseline:PowerSample|null=null;
   private settledSince=0;
   private pendingSince:number|null=null;
 
   confirm(sample?:PowerSample,confirmedSince=sample?.observedAt??0) {
+    this.indirect=false;
     if(this.connected) return false;
     this.connected=true;
     this.baseline=sample??null;
@@ -128,7 +130,13 @@ export class DockContact {
     return true;
   }
 
-  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging) {
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,allowIndirect=true) {
+    if(!allowIndirect&&this.indirect) {
+      this.connected=false;
+      this.indirect=false;
+      this.baseline=null;
+      this.pendingSince=null;
+    }
     if(!sample||sample.voltage<=0||!Number.isFinite(sample.current)) {
       this.baseline=null;
       this.pendingSince=null;
@@ -151,12 +159,17 @@ export class DockContact {
     const settled=baseline!==null&&now-this.settledSince>=confirmMs;
     const edge=this.connected
       ? current>=.02&&settled&&current-baseline.current>=(baseline.current<=-settings.netChargeAmps?.08:settings.currentDropAmps)
-      : hasChargingEvidence(sample,settled?baseline:null,settings);
+      : hasChargingEvidence(sample,allowIndirect&&settled?baseline:null,settings);
     if(edge) {
       this.pendingSince??=now;
       if(now-this.pendingSince<confirmMs) return false;
-      if(!this.connected) return this.confirm(sample,this.pendingSince);
+      if(!this.connected) {
+        const confirmed=this.confirm(sample,this.pendingSince);
+        this.indirect=current> -settings.netChargeAmps;
+        return confirmed;
+      }
       this.connected=false;
+      this.indirect=false;
       this.baseline=null;
     }
     this.pendingSince=null;
