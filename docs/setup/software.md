@@ -104,12 +104,12 @@ To enable hardware map capture, run the ROS container with `ros2 launch /opt/xpl
 The installed robot currently uses these provisional values:
 
 ```sh
-XPLORER_WHEEL_CALIBRATION=0.0000864,-0.0000840,0.180
+XPLORER_WHEEL_CALIBRATION=0.00008518,-0.00008571,0.180
 XPLORER_LASER_TF=-0.0665,0,0.15775,-1.53589,0,0
 XPLORER_IMU_TF=0,0,0,0,0,0
 ```
 
-The wheel values come from a measured floor run and an overhead photo of a turn. The laser position is from the axle and scan-plane geometry in STEP v102; the yaw comes from a scan of a target placed across the robot's forward direction. The planar EKF uses only the IMU's vertical gyro axis. Real sensors produced a live grid and pose while stationary; loop closure and accuracy while driving still need a floor trial.
+The encoder scales come from three measured 1 m runs; the track width comes from an overhead photo of a turn. The laser position is from the axle and scan-plane geometry in STEP v102; the yaw comes from a scan of a target placed across the robot's forward direction. The planar EKF uses only the IMU's vertical gyro axis. Real sensors produced a live grid and pose while stationary; loop closure and accuracy while driving still need a floor trial.
 
 ### LD19 tray support mask
 
