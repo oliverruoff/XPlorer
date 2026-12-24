@@ -506,7 +506,13 @@ export class Robot extends EventEmitter {
     if(station.recording){
       const {start}=station.recording;
       const aligned=atDockRecordingStart(origin,start);
-      return {entry:start,target:tip,path:aligned?[]:this.navigationPath(map,origin,start,null)};
+      try{
+        return {entry:start,target:tip,path:aligned?[]:this.navigationPath(map,origin,start,null)};
+      }catch(error){
+        if(!this.hardwareNavigation||Math.hypot(origin.x-start.x,origin.y-start.y)>.26||
+          !(error instanceof Error)||error.message!=='Kein erreichbarer Weg zum Ziel')throw error;
+        return {entry:start,target:tip,path:[],failure:{goal:start,error}};
+      }
     }
     const heading=tip.heading;
     if(corner){
@@ -667,7 +673,10 @@ export class Robot extends EventEmitter {
           throw Error('Bergungsposition liegt nicht auf der bestätigten Anfahrt.');
         this.pose=recoveryPose;
       }
-       if(waitForRoute)await this.waitForNavigationRoute({revision:map.id,name:label},signal);
+       const poseBeforeRoute=this.pose;
+       const nearRecording=this.hardwareNavigation&&poseBeforeRoute&&stations.some(station=>station.recording&&
+         Math.hypot(poseBeforeRoute.x-station.recording.start.x,poseBeforeRoute.y-station.recording.start.y)<=.26);
+       if(waitForRoute&&!nearRecording)await this.waitForNavigationRoute({revision:map.id,name:label},signal);
        const origin=this.pose!;
       const activeMap=recoveryPose?map:this.navigationMap(map);
       if(!testDistance&&this.state().telemetry.charging){
@@ -718,7 +727,7 @@ export class Robot extends EventEmitter {
           if(!pose||this.revision!==map.id)throw Error('Position am Startpunkt nicht verfügbar.');
           const live=attempt===1?activeMap:this.navigationMap(map);
            let approachPath:Pose[]=[];
-           let failure:{goal:Pose;error:Error}|undefined;
+            let failure=attempt===1?chosen.failure:undefined;
            try{
              approachPath=attempt===1?path:atDockRecordingStart(pose,entry)?[]:this.navigationPath(live,pose,entry,null);
            }catch(error){

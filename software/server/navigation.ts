@@ -217,13 +217,22 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     return sample;
   },pose:(p:Pose)=>{pose=p;io.pose(p);}};
   let displaced=0;
+  const alignAtStart=io.preciseArrival&&goal&&distance(start,goal)<=.26;
   try {
+    if(alignAtStart){
+      const aligned=await alignDockRecording(map,goal,track,signal);
+      if(aligned!==null)return aligned;
+    }
     if(io.failure){io.drive(0,0);throw io.failure.error;}
     return await runRoute(map,start,path,signal,track,alignAtGoal,localizationGrid);
   }
   catch(error){
     // runRoute's finally has already stopped both wheels. Never auto-retry sensor faults.
     if(io.straightOnly||!goal||signal.aborted||!(error instanceof Error))throw error;
+    if(io.preciseArrival&&!alignAtStart&&distance(pose,goal)<=.26&&recoverableNavigationError(error)){
+      const aligned=await alignDockRecording(map,goal,track,signal);
+      if(aligned!==null)return aligned;
+    }
     if(io.lidarEscape&&recoverableNavigationError(error)){
       const live=liveMap(map,io.observe,io.movingBuffer);
       const visited:Pose[]=[];
@@ -368,15 +377,56 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 
 type EscapeStep={turn:number}|{distance:number};
 
-function escapeClear(map:Revision,start:Pose,scan:ScanSample,step:EscapeStep) {
+async function alignDockRecording(map:Revision,goal:Pose,io:NavigationIO,signal:AbortSignal){
+  let sample=await stationaryEscapeSample(io,signal);
+  const {pose,scan}=sample;
+  const angle=wrap(goal.heading-pose.heading);
+  if(distance(pose,goal)<=.018&&Math.abs(angle)<=.075)return 0;
+  if(distance(pose,goal)>.26)return null;
+  const dx=goal.x-pose.x+lidarBehindAxle*(Math.cos(goal.heading)-Math.cos(pose.heading));
+  const dy=goal.y-pose.y+lidarBehindAxle*(Math.sin(goal.heading)-Math.sin(pose.heading));
+  const length=Math.hypot(dx,dy);
+  const bearing=wrap(Math.atan2(dy,dx)-pose.heading);
+  const candidates:EscapeStep[][]=length<.012?[[{turn:angle}]]:[1,-1].flatMap(direction=>{
+    const turn=wrap(bearing+(direction<0?Math.PI:0));
+    const finish=wrap(angle-turn);
+    return [turn,turn-Math.sign(turn)*2*Math.PI].map(first=>[
+      {turn:first},{distance:-direction*length},{turn:finish}
+    ]);
+  });
+  const plans=candidates.map(steps=>{
+    let start=pose;
+    const legs=steps.filter(step=>Math.abs('turn' in step?step.turn:step.distance)>.015).map(motion=>{
+      const leg={start,motion};
+      start=exitPose(start,motion);
+      return leg;
+    });
+    const rotation=legs.reduce((total,{motion})=>total+('turn' in motion?Math.abs(motion.turn):0),0);
+    return {legs,rotation};
+  }).sort((a,b)=>a.rotation-b.rotation);
+  const plan=plans.find(({legs})=>legs.length&&legs.every(({start,motion})=>escapeClear(map,start,scan,motion,pose)));
+  if(!plan)return null;
+  io.route?.([pose,...plan.legs.map(({start,motion})=>exitPose(start,motion))]);
+  let travelled=0;
+  for(const {motion} of plan.legs){
+    travelled+=await driveEscapeStep(map,io,signal,sample,motion);
+    sample=await stationaryEscapeSample(io,signal);
+    io.pose(sample.pose);
+  }
+  if(distance(sample.pose,goal)>.025||Math.abs(wrap(sample.pose.heading-goal.heading))>.10)
+    throw Error('Startpunkt und Ausrichtung der Aufnahme nicht genau genug erreicht.');
+  return travelled;
+}
+
+function escapeClear(map:Revision,start:Pose,scan:ScanSample,step:EscapeStep,scanPose=start) {
   const turning='turn' in step;
   const direction=turning||step.distance<0?1:-1;
   const sweep=turning?exitSweep(start,withStoppingRoom(step)):
     dockEntrySweep(start,exitPose(start,{distance:step.distance-direction*.06}));
   if(sweep.some(p=>protectedPoint(map,p)))return false;
-  const c=Math.cos(start.heading),s=Math.sin(start.heading);
+  const c=Math.cos(scanPose.heading),s=Math.sin(scanPose.heading);
   return !scanObstruction(scan,turning?step.turn:null,undefined,direction,(x,y)=>
-    sweep.some(p=>inExitFootprint(p,start.x+x*c-y*s,start.y+x*s+y*c,.012)));
+    sweep.some(p=>inExitFootprint(p,scanPose.x+x*c-y*s,scanPose.y+x*s+y*c,.012)));
 }
 
 export function chooseLidarEscape(map:Revision,start:Pose,scan:ScanSample,visited:Pose[]=[]){
@@ -444,10 +494,12 @@ async function driveEscapeStep(map:Revision,io:NavigationIO,signal:AbortSignal,
   const rotation=start.pose.heading-start.wheel.yaw;
   let best=0,lastProgress=now(),stoppedAt:number|undefined;
   let stopping=false;
+  let yaw=0,previousYaw=start.wheel.yaw;
   try{
     while(now()<deadline){
       const sample=await escapeSample(io,signal);
-      const yaw=wrap(sample.wheel.yaw-start.wheel.yaw);
+       yaw+=wrap(sample.wheel.yaw-previousYaw);
+       previousYaw=sample.wheel.yaw;
       const dx=sample.wheel.x-start.wheel.x,dy=sample.wheel.y-start.wheel.y;
       const x=dx*Math.cos(rotation)-dy*Math.sin(rotation),y=dx*Math.sin(rotation)+dy*Math.cos(rotation);
       const progress=turning?sign*yaw:-sign*(x*c+y*s);
