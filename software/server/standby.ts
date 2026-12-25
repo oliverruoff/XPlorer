@@ -31,11 +31,11 @@ export class Standby {
     this.mode=mode;
     this.change(mode);
   }
-  tick(busy:boolean,now=performance.now()){
+  tick(busy:boolean,now=performance.now(),keepMicrophone=false){
     if(busy)return this.set('active',now);
     if(!this.settings.enabled||this.mode==='deep')return;
     const minutes=(now-this.since)/60000;
-    if(this.settings.autoDeep&&minutes>=this.settings.deep)this.transition('deep');
+    if(!keepMicrophone&&this.settings.autoDeep&&minutes>=this.settings.deep)this.transition('deep');
     else if(this.settings.autoStandby&&minutes>=this.settings.standby)this.transition('standby');
   }
 }

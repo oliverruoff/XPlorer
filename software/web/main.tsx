@@ -28,6 +28,7 @@ import {defaultDriveSpeed,type DriveSpeed} from '../drive-speed.ts';
 import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
+import {VoiceCheck,voiceNames} from './voice-check.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
 import {Easy,EasyReply} from './easy.tsx';
 import {OverviewMap} from './overview-map.tsx';
@@ -311,7 +312,10 @@ function App() {
          if(type==='chat-error') setChat(old=>old.map(message=>'tool' in message&&message.tool.status==='running'
            ?{tool:{...message.tool,status:'error'}}:message));
         if(type==='chat-done'||type==='chat-error') streamingReply.current=null;
-        if(type==='voice-state') setVoice(data);
+        if(type==='voice-state'){
+          setVoice(data);
+          if(data.pet?.error)setNotice(data.pet.error+' · Einstellungen → Audio → Sprachcheck',true);
+        }
         if(type==='mood') setHeardMood(data);
         if(type==='media-activity') setMediaActivity(data??'');
         if(type==='greeting') setChat(old=>[...old,{role:'Explorer',text:data}]);
@@ -404,10 +408,10 @@ function App() {
     const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
     const output=notice.error?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'Hi :)';
     const phase=connected?voice?.phase:undefined;
-    const hearing=phase==='wake'||phase==='capturing'||phase==='transcribing';
+    const hearing=phase==='wake'||phase==='capturing'||phase==='transcribing'||phase==='follow';
     const listeningText=phase==='wake'
       ?voice?.lastEvent?.word?`„${voice.lastEvent.word}“ erkannt`:'Wakeword erkannt'
-      :phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
+      :phase==='follow'?'Erzähl weiter …':phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
     const input=hearing?listeningText:user&&'text' in user?user.text:'';
     return <div className="easy-chat">
       <div className="easy-conversation" aria-label="Letzter Dialog">
@@ -549,7 +553,8 @@ function App() {
            <DriveKeypad {...keypadProps} enabled={canDrive&&!(overviewIsCompact&&mobileChat)}/>
         </div>
          <OverviewMap state={state} api={api} theme={resolvedTheme} connected={connected} openMap={()=>navigate('Map')}
-           canNavigate={state?.simulated?state.mode==='autonomous':hardwareDrive&&state?.mode==='remote'&&state.driveReady===true}/>
+           canNavigate={state?.simulated?state.mode==='autonomous':hardwareDrive&&state?.mode==='remote'&&
+             (state.driveReady===true||state.telemetry.charging===true)}/>
       </div>
         {!state?.simulated&&state?.job&&!['navigate-to','navigate-point','drive-distance','dock'].includes(state.job.action)&&
           <p className="overview-job" role="status">{state.job.action} · {state.job.status} {state.job.detail}</p>}
@@ -748,7 +753,72 @@ function App() {
           <label>Akkuwarnung (%) <input name="lowBattery" type="number" required min={5} max={40} defaultValue={companion.lowBattery}/></label>
         </SettingsForm>
       </SettingsGroup>
-      <SettingsGroup title="Sprache und Weckwörter" description="Sprachmodell, Mikrofon und Transkription">
+      <SettingsGroup title="Audio" description="Sprachcheck, Stimme, Gespräche und Weckwörter">
+        {voice?.pet&&!state?.simulated&&<VoiceCheck voice={voice} connected={connected} activity={mediaActivity}
+          volume={speakerVolume} testSpeaker={cue=>api('voice/speaker-test',{cue})}/>}
+        {voice?.pet&&<>
+        <SettingsForm save={async (fields,form)=>{
+          const routerKey=String(fields.get('routerKey')??'').trim();
+          setVoice(await api<VoiceSettings>('voice/pet',{
+            routerKey:fields.has('removeRouter')?null:routerKey||undefined,
+            voice:fields.get('voice'),router:fields.has('router'),model:fields.get('model'),follow:fields.has('follow'),
+            followCloud:fields.has('followCloud'),
+            onDock:fields.has('onDock'),idleMinutes:Number(fields.get('idleMinutes')),
+            quietStart:Number(fields.get('quietStart')),quietEnd:Number(fields.get('quietEnd'))
+          }));
+          (form.elements.namedItem('routerKey') as HTMLInputElement).value='';
+          const remove=form.elements.namedItem('removeRouter');
+          if(remove instanceof HTMLInputElement)remove.checked=false;
+        }}>
+          <h3 className="audio-title">Stimme und Wiedergabe</h3>
+          <label className="setting-row">Stimme
+            <select name="voice" defaultValue={voice.pet.voice}>
+              {(['chirps','studio','fips','piper','nova','coral','eleven'] as const).map(id=><option key={id} value={id} disabled={!voice.pet!.voices.includes(id)}>
+                {voiceNames[id]}{!voice.pet!.voices.includes(id)?' · nicht eingerichtet':''}
+              </option>)}
+            </select>
+          </label>
+          <button type="button" onClick={event=>{
+            const form=event.currentTarget.form!;
+            const player=form.querySelector('audio')!;
+            const choice=new FormData(form).get('voice');
+            void run(async()=>{
+              const response=await fetch('/api/voice/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:choice})});
+              if(!response.ok)throw Error((await response.json()).error);
+              if(player.src)URL.revokeObjectURL(player.src);
+              player.src=URL.createObjectURL(await response.blob());
+              player.hidden=false;
+              await player.play();
+            });
+          }}>Hörprobe im Browser</button>
+          <audio hidden controls style={{maxWidth:'100%'}}/>
+          <small className="muted">KI-Stimme. Cloud-Stimmen senden den Antworttext an den Anbieter. Hörproben und Antworten können Kosten verursachen.</small>
+          <h3 className="audio-title">Gespräche und Rückfragen</h3>
+          <label><input type="checkbox" name="follow" defaultChecked={voice.pet.follow}/> Nach der Antwort 8 Sekunden weiter zuhören</label>
+          <small className="muted">Bis zu drei Nachfragen ohne Weckwort. Gesprächstext wird protokolliert und kann ans Chatmodell gehen. Für Bewegungen und andere Aktionen ist das Weckwort erforderlich.</small>
+          <label><input type="checkbox" name="followCloud" defaultChecked={voice.pet.followCloud}/> OpenAI auch für Rückfragen verwenden</label>
+          <small className="muted">Sendet erkannte Rückfragen ohne erneutes Weckwort an OpenAI. Kosten möglich. {voice.transcriptionMode==='openai'&&voice.cloudAvailable?`Modell: ${voice.cloudModel}.`:'Erfordert OpenAI unter „Spracherkennung“.'}</small>
+          <label><input type="checkbox" name="onDock" defaultChecked={voice.pet.onDock}/> Beim Laden ansprechbar bleiben</label>
+          <details>
+            <summary>OpenRouter · optional · {voice.pet.routerReady?voice.pet.router?'aktiv':'eingerichtet':'kein Schlüssel'}</summary>
+            <p className="muted">Für Kurzantworten werden Text und bis zu fünf Gesprächsrunden an OpenRouter gesendet. Ohne OpenRouter antwortet der Pi-Chat. <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Schlüssel erstellen</a></p>
+            <label>OpenRouter-Schlüssel <input type="password" autoComplete="new-password" name="routerKey" maxLength={512}
+              placeholder={voice.pet.routerReady?'Bereits hinterlegt':'sk-or-…'}/></label>
+            <small className="muted">Nur im vertrauten Netzwerk eintragen. Der Schlüssel wird auf dem Pi gespeichert.</small>
+            {voice.pet.routerSaved&&<label><input type="checkbox" name="removeRouter"/> Gespeicherten Schlüssel löschen</label>}
+            <label>Modell <input name="model" required maxLength={120} defaultValue={voice.pet.model}/></label>
+            <label><input type="checkbox" name="router" defaultChecked={voice.pet.router}/> OpenRouter für Kurzantworten aktivieren</label>
+          </details>
+          <h3 className="audio-title">Persönlichkeit und Nachtruhe</h3>
+          <label>Spontanes Zwitschern alle (Minuten, 0 = aus) <input name="idleMinutes" required type="number" min={0} max={180} defaultValue={voice.pet.idleMinutes}/></label>
+          <label>Nachtruhe ab (Uhr) <input name="quietStart" required type="number" min={0} max={23} defaultValue={voice.pet.quietStart}/></label>
+          <label>Bis (Uhr) <input name="quietEnd" required type="number" min={0} max={23} defaultValue={voice.pet.quietEnd}/></label>
+        </SettingsForm>
+        {voice.pet.person?<p>Anrede: {voice.pet.person} <button type="button" onClick={()=>void run(async()=>{
+          setVoice(await api<VoiceSettings>('voice/forget-name',{}));
+        })}>Anrede löschen</button></p>:<p className="muted">Mit „Nenn mich …“ merkt sich dein Roboter deine Anrede.</p>}
+        </>}
+        <h3 className="audio-title">Spracherkennung</h3>
         {voice?.available&&<SettingsForm key={voice.language} save={async fields=>{
           setVoice(await api<VoiceSettings>('voice/language',{language:fields.get('language')}));
           setWake('');
@@ -837,6 +907,7 @@ function App() {
             {voice.cloudKeySource==='dashboard'&&<label className="settings-check"><input type="checkbox" name="removeKey"/> Gespeicherten API-Schlüssel entfernen</label>}
           </fieldset>
         </SettingsForm>}
+        <h3 className="audio-title">Mikrofon und Weckwörter</h3>
         {voice?.available&&<SettingsForm key={String(voice.enabled)} save={async fields=>{
           setVoice(await api<VoiceSettings>('voice/listening',{enabled:fields.has('enabled')}));
         }}>

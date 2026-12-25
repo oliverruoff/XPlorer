@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alf-E · Stimmstudio</title>
+<style>
+*{box-sizing:border-box}body{background:#10232b;color:#effbf7;font:17px/1.5 system-ui;margin:0 auto;padding:6vh 5vw;max-width:940px}
+header,nav{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header{color:#8ce5cd;font-weight:650}section{margin:28px 0;background:#1a333d;border-radius:26px;padding:clamp(18px,4vw,40px)}
+textarea{background:transparent;color:inherit;width:100%;border:0;font:600 clamp(24px,4vw,36px)/1.3 system-ui;resize:vertical;margin:16px 0}
+button{border:0;border-radius:20px;padding:12px 19px;font:inherit;font-weight:600;background:#335461;color:white;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}#record,#save{background:#95ecd0;color:#09292a}#record.active{background:#ffafa7}
+small,p{color:#b4cad1}audio{width:100%;margin-bottom:16px}progress{width:100%;accent-color:#95ecd0}#note{min-height:1.6em;color:#ffddad}
+</style>
+<header>◉ &nbsp; ALF-E &nbsp; / &nbsp; Stimmstudio <span id="stats"></span></header>
+<progress max="1800" value="0" id="bar"></progress>
+<section>
+<small id="cue">Lies mit einem Lächeln vor. Lass vor und nach dem Satz kurz Luft.</small>
+<textarea id="line" rows="4" aria-label="Text der Aufnahme"></textarea>
+<audio hidden controls id="listen"></audio>
+<nav><button id="record" disabled>● Aufnehmen</button><button id="skip">Anderer Satz</button><button id="save" disabled>Speichern & weiter →</button></nav>
+<div role="status" id="note"></div>
+</section>
+<p>Sprich mit deiner eigenen Stimme, möglichst gleichmäßig und ohne Hintergrundgeräusche. Du kannst den Satz bearbeiten. Der Text muss genau zur Aufnahme passen.</p>
+<small>Nur auf diesem Mac · Pausen jederzeit möglich · Erstes Ziel: 30 Minuten reine Aufnahmezeit. Ein einzelner Satz ist eine Hörprobe. Das Training startet separat.</small>
+<script>
+const prompts=PROMPTS_HERE, $=id=>document.getElementById(id)
+const line=$('line'),record=$('record'),save=$('save'),skip=$('skip'),listen=$('listen'),note=$('note')
+let index=0,rec,ctx,timer,encoded,stream
+const starts=['Heute','Gestern','Zum Glück','Im Frühling','Nach dem Frühstück','Manchmal','Am Abend','Bei Regen','In meiner Fantasie','Kurz vor Mitternacht','Am Sonntag','Gleich nach dem Aufwachen']
+const actions=['finde ich','entdecke ich','suche ich','fotografiere ich','sehe ich','besuche ich','überrasche ich','beobachte ich','begrüße ich','bestaune ich','zeichne ich','vermisse ich']
+const objects=['einen winzigen Drachen','zwei freche Eichhörnchen','eine schüchterne Maus','einen quietschgelben Roboter','eine neugierige Ente','drei lustige Pinguine','einen kleinen grünen Frosch','ein flauschiges Kaninchen','einen müden Waschbären','eine flinke Schildkröte','eine fröhliche Giraffe','vier bunte Schmetterlinge']
+const places=['hinter der Küchentür','am großen Fenster','auf dem Weg zur Schule','neben dem Bücherregal','zwischen den Blumen','am Ufer des Sees','unter der alten Brücke','im Garten','vor dem Spiegel','auf dem Balkon','neben der Ladestation','mitten im Wohnzimmer']
+function show(){
+ const n=index-prompts.length, k=Math.floor(n/12)
+ line.value=prompts[index]??`${starts[n%12]} ${actions[(n*5+k)%12]} ${objects[(n*7+Math.floor(k/12))%12]} ${places[(n*11+k*5)%12]}.`
+ listen.hidden=true;listen.pause();save.disabled=true;record.textContent='● Aufnehmen';encoded=null
+}
+async function api(path,body){
+ const res=await fetch('/'+path,{method:'POST',headers:{'X-Studio':'TOKEN_HERE'},body:JSON.stringify(body)})
+ const data=await res.json();if(!res.ok)throw Error(data)
+ $('stats').textContent=`${data.count} Sätze · ${Math.floor(data.seconds/60)}:${String(Math.floor(data.seconds%60)).padStart(2,'0')} min`
+ $('bar').value=data.seconds;index=Math.max(index,data.count)
+}
+function busy(v){record.disabled=skip.disabled=line.disabled=v;save.disabled=v||!encoded}
+function stop(){if(rec?.state==='recording')rec.stop()}
+record.onclick=async()=>{
+ if(rec?.state==='recording'){stop();return}
+ busy(true);note.textContent='';listen.pause()
+ try{
+  ctx??=new AudioContext();await ctx.resume()
+  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,autoGainControl:false,noiseSuppression:false,echoCancellation:false}})
+  rec=new MediaRecorder(stream);const chunks=[]
+  rec.ondataavailable=e=>chunks.push(e.data)
+  rec.onstop=async()=>{
+   clearInterval(timer);stream.getTracks().forEach(t=>t.stop());busy(true);record.classList.remove('active')
+   try{
+    const blob=new Blob(chunks,{type:rec.mimeType})
+    const input=await ctx.decodeAudioData(await blob.arrayBuffer())
+    const offline=new OfflineAudioContext(1,Math.ceil(input.duration*22050),22050)
+    const source=offline.createBufferSource();source.buffer=input;source.connect(offline.destination);source.start()
+    const samples=(await offline.startRendering()).getChannelData(0)
+    const bytes=new Uint8Array(Int16Array.from(samples,v=>Math.max(-32768,Math.min(32767,v*32768))).buffer)
+    let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
+    encoded=btoa(raw);if(listen.src)URL.revokeObjectURL(listen.src)
+    listen.src=URL.createObjectURL(blob);listen.hidden=false;note.textContent='Klingt gut? Prüfe den Text und speichere den Satz.'
+   }catch(e){note.textContent=e.message}
+   finally{busy(false);record.textContent='Neu aufnehmen'}
+  }
+  rec.start();record.disabled=false;record.classList.add('active');record.textContent='■ Stopp'
+  const start=performance.now();timer=setInterval(()=>{const sec=(performance.now()-start)/1000;note.textContent=`Aufnahme · ${sec.toFixed(1)} s`;if(sec>=16)stop()},100)
+ }catch(e){stream?.getTracks().forEach(t=>t.stop());busy(false);note.textContent='Mikrofon prüfen: '+e.message}
+}
+skip.onclick=()=>{index++;show();note.textContent=''}
+save.onclick=async()=>{busy(true);try{const next=index+1;await api('save',{text:line.value,audio:encoded});index=Math.max(index,next);show();note.textContent='Gespeichert ✓'}catch(e){note.textContent=e.message}finally{busy(false)}}
+api('status').then(()=>{show();busy(false)}).catch(e=>note.textContent=e.message)
+</script></html>

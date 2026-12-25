@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {wav} from './sounds.ts';
 
 const transcriptSchema=z.object({
-  type:z.literal('transcript'),text:z.string().max(4000),pcm:z.string().max(341_336).optional()
+  type:z.literal('transcript'),text:z.string().max(4000),pcm:z.string().max(341_336).optional(),follow:z.boolean().optional()
 });
 type Transcript=z.infer<typeof transcriptSchema>;
 
@@ -19,7 +19,9 @@ export type TrainedWake={name:string;examples:WakeExample[];threshold:number;ena
 
 const schema=z.discriminatedUnion('type',[
   z.object({type:z.literal('ready')}),
-  z.object({type:z.literal('wake'),word:z.string().min(1).max(80)}),
+  z.object({type:z.literal('wake'),word:z.string().min(1).max(80),confidence:z.number().nullable().optional()}),
+  z.object({type:z.literal('follow')}),
+  z.object({type:z.literal('paused')}),
   z.object({type:z.literal('wake-example'),example:wakeExample}),
   z.object({type:z.literal('wake-score'),score:z.number().int().min(0).max(100)}),
   transcriptSchema
@@ -153,26 +155,38 @@ export async function captureTrainedWake(language:VoiceLanguage,signal:AbortSign
   throw new Error('Wake word capture failed');
 }
 
-export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{},trained?:TrainedWake) {
+export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string,confidence?:number|null)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{},trained?:TrainedWake,onFollow?:()=>void) {
   const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...voiceEnvironment(language),
-    XPLORER_WAKE_WORDS:JSON.stringify(wakeWords),XPLORER_TRAINED_WAKE:JSON.stringify(trained??null)}});
+    XPLORER_COMMAND_LANGUAGE:language,XPLORER_WAKE_WORDS:JSON.stringify(wakeWords),XPLORER_TRAINED_WAKE:JSON.stringify(trained??null)}});
   child.stdin.on('error',()=>onReady(false));
+  let paused:((success:boolean)=>void)|undefined;
   const lines=createInterface({input:child.stdout});
   lines.on('line',async line=>{
     try {
       const result=schema.parse(JSON.parse(line));
       if(result.type==='ready') onReady(true);
-      if(result.type==='wake') child.stdin.write((await onWake(result.word))+'\n');
+      if(result.type==='paused'){onReady(false);paused?.(true);}
+      if(result.type==='wake') child.stdin.write((await onWake(result.word,result.confidence))+'\n');
+      if(result.type==='follow') onFollow?.();
       if(result.type==='transcript') await onTranscript(result);
     } catch {child.kill();}
   });
   child.on('error',()=>onReady(false));
   child.on('close',()=>{onReady(false);onExit();});
-  return async()=>{
+  const stop=async()=>{
     lines.close();
     if(child.exitCode!==null||child.signalCode!==null||!child.pid) return;
     const closed=once(child,'close');
     child.kill();
     await closed;
   };
+  return Object.assign(stop,{
+    follow:(cloud=false)=>child.stdin.write(cloud?'follow-cloud\n':'follow\n'),
+    resume:()=>child.stdin.write('resume\n'),
+    pause:()=>new Promise<boolean>(resolve=>{
+      const timer=setTimeout(()=>{paused=undefined;resolve(false);},350);
+      paused=success=>{clearTimeout(timer);paused=undefined;resolve(success);};
+      child.stdin.write('pause\n');
+    })
+  });
 }

@@ -109,8 +109,11 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const revision=state?.revision;
   const localized=!!state?.pose;
   const needsWake=sleeping||lidarIdle;
+  const hardware=state?.simulated===false;
+  const charging=state?.telemetry.charging===true;
+  const docked=hardware&&(charging||!!state?.dockDeparture);
   useEffect(()=>{
-    if(!goal||!targetDialog.current?.open||needsWake||waking||!ready||!localized)return;
+    if(!goal||!targetDialog.current?.open||docked||needsWake||waking||!ready||!localized)return;
     let active=true;
     let retry:ReturnType<typeof setTimeout>|undefined;
     const body=goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y};
@@ -129,7 +132,7 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     };
     void check();
     return ()=>{active=false;clearTimeout(retry);};
-  },[goal,revision,api,needsWake,waking,ready,localized]);
+  },[goal,revision,api,docked,needsWake,waking,ready,localized]);
   useEffect(()=>()=>wakeRequest.current?.abort(),[]);
   useEffect(()=>{
     if(!connected)setCamera('');
@@ -154,10 +157,8 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const lastKnownPose=map&&state?.lastKnownPose?.revision===map.id?state.lastKnownPose.pose:null;
   const available=connected&&!!map&&map.id===revision&&!busy&&!pending&&!waking&&!state?.lease&&state?.mode!=='setup';
   const canSave=!!pose&&available;
-  const enabled=available&&(needsWake?state?.mode==='remote':!!pose&&ready);
+  const enabled=available&&(docked||needsWake?state?.mode==='remote':!!pose&&ready);
   const teaching=state?.teachingMovement===true;
-  const hardware=state?.simulated===false;
-  const charging=state?.telemetry.charging===true;
   const canUndock=connected&&state?.mode==='remote'&&!busy&&!pending&&!waking&&!state.lease&&!teaching&&
     (state.telemetry.battery??0)>=17;
   const canSubmit=!!name.trim()&&revision===saveRevision&&canSave&&(!isDock||!!savePose&&dockHeading!==null);
@@ -214,13 +215,13 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
     try{await api(path,body)}catch(reason){setError((reason as Error).message||'Befehl nicht bestätigt. Bitte Status prüfen.')}finally{setPending(false)}
   }
   async function startNavigation(waitForRoute=false){
-    if(!goal||!revision||!enabled||wakeRequest.current||(!waitForRoute&&!needsWake&&!preview))return;
+    if(!goal||!revision||!enabled||wakeRequest.current||(!waitForRoute&&!docked&&!needsWake&&!preview))return;
     const body=goal.saved?{revision,name:goal.name}:{revision,x:goal.x,y:goal.y};
     const path=goal.saved?'command/navigate-to':'command/navigate-point';
-    if(waitForRoute){
+    if(waitForRoute||docked){
       setPending(true);
       try{
-        await api(path,{...body,waitForRoute:true});
+        await api(path,{...body,...(waitForRoute?{waitForRoute:true}:{})});
         targetDialog.current?.close();
       }catch(reason){
         setPreviewError((reason as Error).message);
@@ -306,6 +307,16 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          </svg>
          Ausdocken
        </button>}
+       {hardware&&!charging&&!trip&&map?.id===revision&&positions.some(p=>p.kind==='dock'&&p.finalApproach)&&
+         <details className="easy-manual-undock">
+           <summary>Manuell ausdocken</summary>
+           <p>Kein bestätigter Ladekontakt. Nur benutzen, wenn der Roboter tatsächlich in der Station steht und Rückweg und Wendeplatz frei sind.</p>
+           {positions.map(p=>p.kind==='dock'&&p.finalApproach&&<button type="button" key={p.name} disabled={!canUndock}
+             onClick={()=>{
+               if(window.confirm(`Steht der Roboter in „${p.name}“? 40 cm Rückweg und Platz für eine halbe Drehung müssen frei sein. Die Ausfahrt erfolgt ohne LiDAR. Jetzt ausdocken?`))
+                 void send('docking/undock',{confirmedStation:p.name,areaClear:true,odometryOnly:true});
+             }}>Aus „{p.name}“ ausdocken</button>)}
+         </details>}
        <dialog className="easy-dialog easy-save-dialog" ref={saveDialog} aria-label="Position speichern" onCancel={event=>{if(pending)event.preventDefault();}}>
         <form onSubmit={event=>{event.preventDefault();void savePosition()}}>
            <label>Wie soll die Position heißen?
@@ -344,17 +355,18 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
          wakeRequest.current?.abort();wakeRequest.current=null;setWaking(false);setGoal(null);setPreview(null);
        }}>
          <h2>{goal?.name?`Zu „${goal.name}“ fahren?`:'Hierhin navigieren?'}</h2>
-         {waking?<p role="status">Der Roboter wacht auf. Warte auf Sensoren und Lokalisierung …</p>:
+          {docked?<p>Der Roboter dockt zuerst ab, lokalisiert sich mit LiDAR und plant dann die Route.</p>:
+           waking?<p role="status">Der Roboter wacht auf. Warte auf Sensoren und Lokalisierung …</p>:
            needsWake?<p>{sleeping?'Der Roboter ist im Standby.':'Der LiDAR ist im Standby.'} Nach dem Aufwecken startet die Fahrt, sobald der Roboter lokalisiert und die Route frei ist.</p>:
            preview&&goal&&map?<RoutePreview map={map} path={preview} goal={previewEnd??goal} theme={theme}/>:
            !previewError&&<p role="status">{ready&&pose?'Route wird berechnet …':'Warte auf Fahrfreigabe und Lokalisierung …'}</p>}
          {previewError&&<p role="alert">{previewError}</p>}
-         {!needsWake&&!waking&&previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
+          {!docked&&!needsWake&&!waking&&previewOffset>0&&<p>Sicherer Zielpunkt {previewOffset} cm neben der gespeicherten Position.</p>}
           <div><button autoFocus onClick={()=>targetDialog.current?.close()}>Abbrechen</button>
-            {previewError==='Kein erreichbarer Weg zum Ziel'&&
+             {!docked&&previewError==='Kein erreichbarer Weg zum Ziel'&&
               <button disabled={!enabled||!goal} onClick={()=>void startNavigation(true)}>{hardware?'Fahrt versuchen':'Losfahren, sobald der Weg frei ist'}</button>}
-            <button disabled={!enabled||(!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
-             {needsWake?'Aufwecken und losfahren':'Losfahren'}
+             <button disabled={!enabled||(!docked&&!needsWake&&!preview)||!goal} onClick={()=>void startNavigation()}>
+              {docked?'Abdocken und losfahren':needsWake?'Aufwecken und losfahren':'Losfahren'}
            </button></div>
       </dialog>
       {chat}

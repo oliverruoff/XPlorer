@@ -36,6 +36,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
   const revision=floor?.name===state?.floor?state?.revision??floor?.active:floor?.active;
   const {display:visibleMap,areas}=useCarpets(map?.id===revision?map:null,api,connected);
   const pose=visibleMap&&state?.revision===visibleMap.id&&connected?state.pose:null;
+  const docked=connected&&state?.simulated===false&&(state.telemetry.charging===true||!!state.dockDeparture)&&state.revision===revision;
   const overlay=useOverlay(api,pose?visibleMap?.id:undefined);
   const lastKnownPose=state?.lastKnownPose?.revision===revision?state?.lastKnownPose?.pose:null;
   const marker=pose??lastKnownPose;
@@ -80,6 +81,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     setPreview(null);
     setPreviewError('');
     confirmation.current?.showModal();
+    if(docked)return;
     try {setPreview(await api<Route>('map/navigation-preview',target));}
     catch(reason) {setPreviewError(String(reason instanceof Error?reason.message:reason));}
   }
@@ -97,7 +99,7 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
         overlay={overlay} grid={visibleMap.grid} annotations={visibleMap.annotations} theme={theme} robot={marker} lastKnown={!pose}
         goal={goal?.revision===revision?goal:shownRoute?.revision===revision?shownRoute.points.at(-1):null}
         path={shownRoute?.revision===revision?shownRoute.points:null} drivingRoute
-        onPoint={pose&&canNavigate&&!activeNavigation&&!pending?point=>{
+        onPoint={(pose||docked)&&canNavigate&&!activeNavigation&&!pending?point=>{
           void chooseDestination({...point,revision:visibleMap.id});
         }:undefined}/>:<div className="overview-map-canvas"><p>{revision?'Karte wird geladen …':'Keine aktive Karte.'}</p></div>}
     <div className="overview-map-actions">
@@ -139,15 +141,16 @@ export function OverviewMap({state,api,theme,connected,canNavigate,openMap}:{
     </dialog>
     <dialog ref={confirmation} className="navigation-confirmation" aria-label="Fahrt bestätigen" onClose={()=>setGoal(null)}>
       <h2>Hierhin navigieren?</h2>
-      <p role="status">{canTryEscape?'Keine Route gefunden. Der Roboter kann versuchen, sich mit LiDAR freizufahren.':
+      <p role="status">{docked?'Der Roboter dockt zuerst ab, lokalisiert sich mit LiDAR und plant dann die Route.':
+        canTryEscape?'Keine Route gefunden. Der Roboter kann versuchen, sich mit LiDAR freizufahren.':
         previewError||(!preview?'Route wird berechnet …':'Die rote Linie zeigt die geplante Route.')}</p>
       <div className="overview-map-actions">
         <button autoFocus onClick={()=>confirmation.current?.close()}>Abbrechen</button>
-        <button disabled={(!preview&&!canTryEscape)||!goal||goal.revision!==revision||!connected||!pose||!canNavigate||Boolean(activeNavigation)||pending} onClick={()=>{
+        <button disabled={(!docked&&((!preview&&!canTryEscape)||!pose))||!goal||goal.revision!==revision||!connected||!canNavigate||Boolean(activeNavigation)||pending} onClick={()=>{
           if(!goal) return;
           confirmation.current?.close();
           void send('command/navigate-point',goal);
-        }}>{canTryEscape?'Freifahren versuchen':'Losfahren'}</button>
+        }}>{docked?'Abdocken und losfahren':canTryEscape?'Freifahren versuchen':'Losfahren'}</button>
       </div>
     </dialog>
  </section>;

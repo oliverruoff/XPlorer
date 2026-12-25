@@ -27,6 +27,40 @@ function fixture(t:TestContext,simulated:boolean) {
   return robot;
 }
 
+test('parked without current: reverse uses only the departure and requires a valid anchor',async t=>{
+  const robot=fixture(t,false);
+  robot.pose={x:1,y:0,heading:0};
+  robot.updatePower({voltage:12,current:.4,observedAt:Date.now()});
+  assert.equal(robot.dockDeparture,null);
+  robot.dockAnchorValid=()=>true;
+  assert.equal(robot.dockDeparture,'station');
+  const phases:string[]=[];
+  robot.hardwareUndock=async()=>{phases.push('exit');return {distance:.4,angle:Math.PI};};
+  robot.prepareDock=async()=>{phases.push('locate');robot.pose={x:.6,y:0,heading:Math.PI};};
+  robot.hardwareNavigation=async()=>{phases.push('extra');return .5;};
+  robot.command('drive-distance',{distance:-.5});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(phases,['exit','locate']);
+  assert.equal(robot.job?.displacement,-.4);
+});
+
+test('dock scan needs three distinct stationary matches of both cradle and room',t=>{
+  const {store,revision}=fixture(t,false);
+  const ranges=Array.from({length:360},(_,i)=>i<93?.25:i<181?2:null);
+  store.set('dockScanReference',{revision,name:'Ladestation',ranges,yaw:0});
+  const r=new Robot(store,false);
+  const now=Date.now();
+  const feed=(ms:number,moving=false,values=ranges)=>r.updateScan({ranges:values,yaw:0,observedAt:now+ms},moving,true,false);
+  for(const ms of [-250,-220,-190])feed(ms,false,ranges.map(x=>x===2?null:x));
+  assert.equal(r.dockDeparture,null);
+  for(const ms of [-150,-150,-100])feed(ms);
+  assert.equal(r.dockDeparture,null);
+  feed(-50);
+  assert.equal(r.dockDeparture,'scan');
+  feed(0,true);
+  assert.equal(r.dockDeparture,null);
+});
+
 for(const trigger of ['battery','idle'] as const){
   test(`automatic docking with only the ${trigger} trigger enabled`,async t=>{
     const robot=fixture(t,true);
@@ -80,6 +114,38 @@ test('docking retries after a load drop and verifies real contact with LiDAR par
   assert.equal(robot.state().telemetry.charging,true);
   assert.ok(probes>=2);
 });
+
+for(const localized of [false,true]){
+  test(`navigation from confirmed charging requires post-undock localization (${localized})`,async t=>{
+    const robot=fixture(t,false);
+    robot.pose=localized?null:{x:2,y:2,heading:0};
+    const now=Date.now();
+    const interval=Math.ceil(robot.chargingSettings.confirmSeconds*1000/10);
+    for(let i=10;i>=0;i--)robot.updatePower({voltage:12,current:-.3,observedAt:now-i*interval});
+    assert.equal(robot.state().telemetry.charging,true);
+
+    const phases:string[]=[];
+    const departurePose={x:.6,y:0,heading:Math.PI};
+    robot.hardwareUndock=async()=>{
+      phases.push('undock');
+      return {distance:.4,angle:Math.PI};
+    };
+    robot.prepareDock=async()=>{
+      assert.equal(robot.pose,null);
+      phases.push('localize');
+      if(localized)robot.pose=departurePose;
+    };
+    robot.hardwareNavigation=async()=>{
+      phases.push('navigate');
+      return .8;
+    };
+    robot.command('navigate-point',{revision:robot.revision,x:-.2,y:0});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(phases,localized?['undock','localize','navigate']:['undock','localize']);
+    assert.equal(robot.job?.status,localized?'completed':'localization required');
+    if(localized)assert.deepEqual(robot.job?.route?.points[0],departurePose);
+  });
+}
 
 for(const blocked of [false,true]){
   test(`automatic docking selects the nearest reachable station (nearest blocked: ${blocked})`,async t=>{

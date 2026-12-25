@@ -1,11 +1,14 @@
 import React from 'react';
 import type {VoiceTurn} from '../server/voice-log.ts';
+import type {PetSettings} from '../server/pet.ts';
+import type {Voice} from '../server/pet-voice.ts';
 import type {TranscriptionLanguage,TranscriptionMode,TranscriptionModel,VoiceLanguage} from '../server/voice.ts';
 
 export type VoiceStatus={
+  pet?:PetSettings&{person:string;voices:Voice[];routerReady:boolean;routerSaved:boolean;chatModel:string|null;confidence:number|null;timing:{route:string;ms:number}|null;error:string|null;deep:boolean};
   cloudTest?:{at:number;error:string|null}|null;
   trainedWake?:{name:string;examples:number;threshold:number;enabled:boolean};
-  enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing';
+  enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing'|'follow';
   language:VoiceLanguage;languages:VoiceLanguage[];
   transcriptionMode:TranscriptionMode;cloudAvailable:boolean;
   cloudModel:TranscriptionModel;cloudLanguage:TranscriptionLanguage;cloudKeySource:'dashboard'|'environment'|null;
@@ -15,6 +18,8 @@ export type VoiceStatus={
 export function wakeStatus(voice:VoiceStatus) {
   const words=voice.trainedWake?.enabled?[...voice.words,voice.trainedWake.name]:voice.words;
   if(!words.length) return 'No wake words configured';
+  if(voice.pet?.deep)return 'Tiefstandby · Mikrofon aus';
+  if(voice.phase==='follow')return 'Gespräch läuft · Befehle mit Weckwort';
   if(voice.phase==='wake') return voice.lastEvent?.word?`Heard “${voice.lastEvent.word}”`:'Wake word detected';
   if(voice.phase==='capturing') return 'Capturing speech…';
   if(voice.phase==='transcribing') return 'Transcribing with OpenAI…';

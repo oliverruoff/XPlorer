@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alf-E · Welche Stimme passt?</title>
+<style>
+body{background:#10232b;color:#effbf7;font:17px/1.5 system-ui;max-width:660px;margin:6vh auto;padding:0 6vw}
+small{color:#8ce5cd;font-weight:650}section{background:#1a333d;margin:15px 0;border-radius:22px;padding:18px 24px}
+h1{line-height:1.15}audio{display:block;width:100%;margin-top:12px}p{color:#b4cad1}
+</style>
+<small>◉ &nbsp; ALF-E &nbsp; / &nbsp; STIMMSTUDIO</small>
+<h1>Welche Stimme passt zu mir?</h1>
+<p id="sample"></p>
+<div id="clips"></div>
+<p>Wähle im Terminal von „Kurzstimme.command“ die passende Nummer oder 4 zum Beenden. Die spätere Pi-Stimme kann anders klingen.</p>
+<script>
+const personal=location.hash==='#eigene'
+const names=personal?['Abenteuer','Hoppla','Gute Nacht']:['Salon','Bibliothek','Kaminzimmer']
+document.getElementById('sample').textContent=personal?'KI-Hörproben aus deinen Aufnahmen. „Na, was machen wir heute? Ich hab schon ganz kribbelige Räder!“':'KI-Hörproben auf Basis des Interviews mit Jürgen Thormann. „Sehr wohl, Sir. Darf ich vorschlagen, dass wir die Treppe heute auslassen?“'
+names.forEach((name,i)=>{
+ const section=document.createElement('section'),audio=document.createElement('audio')
+ section.textContent=`${i+1} · ${name}`
+ audio.controls=true;audio.src=`../../data/studio/klon/${name}/Hoerprobe.wav`
+ section.append(audio);document.getElementById('clips').append(section)
+})
+</script>
+<script>document.addEventListener('play',e=>{for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)</script>
+</html>

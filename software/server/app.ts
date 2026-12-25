@@ -16,6 +16,8 @@ import {LocalizationEstimator} from './localization.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
+import {Pet,actionHint,petSettings,quiet,reflex,type Reply} from './pet.ts';
+import {availableVoices,voices} from './pet-voice.ts';
 import {registerLiveAudio} from './live-audio.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound} from './sounds.ts';
@@ -374,7 +376,15 @@ export async function createApp(options:Options) {
     catch(error) { app.log.warn({err:error},'Speaker volume could not be restored'); }
   }
   let chat:ChatPrompt=async()=>{ throw new Error('Chat provider unavailable'); };
-  try { chat=await makeChat(robot,media,broadcast,options.provider); }
+  const pet=new Pet();
+  const routerPath=resolve(robot.store.directory,'openrouter-voice.key');
+  if(existsSync(routerPath))pet.routerKey=readFileSync(routerPath,'utf8').trim();
+  let preferences=petSettings.parse(robot.store.setting('pet',{
+    voice:availableVoices().includes('piper')?'piper':'chirps',follow:false,router:false,
+    model:'google/gemini-2.5-flash-lite',idleMinutes:0,quietStart:22,quietEnd:8
+  }));
+  media.voice=()=>preferences.voice;
+  try { chat=await makeChat(robot,media,broadcast,options.provider,pet); }
   catch(error) { app.log.warn({err:error},'Chat initialization failed'); }
 
   const voiceLog=new VoiceLog(robot.store.db);
@@ -387,7 +397,7 @@ export async function createApp(options:Options) {
   const publishChatThinking=()=>{
     for(const send of sockets.values()) send(chatThinking());
   };
-  const handleChat=(prompt:string,voiceId?:number)=>{
+  const handleChat=(prompt:string,voiceId?:number,signal?:AbortSignal)=>{
     energy.set('active');
     if(voiceId===undefined) pendingText++;
     else pendingVoice++;
@@ -401,7 +411,10 @@ export async function createApp(options:Options) {
       if(!closing) publishChatThinking();
     };
     chatQueue=chatQueue.then(async()=>{
-      if(closing) {stopThinking();return;}
+      if(closing||signal?.aborted) {
+        if(!closing&&voiceId!==undefined)voiceLog.status(voiceId,'error','Abgebrochen');
+        stopThinking();return;
+      }
       const tools=new Map<string,VoiceTool>();
       let reacted=false;
       let reply='';
@@ -425,15 +438,28 @@ export async function createApp(options:Options) {
           if(voiceId===undefined) return;
           if(type==='chat-delta'&&typeof data==='string') voiceLog.append(voiceId,data);
         });
-        if(!reacted&&!closing) {
-          const reaction=/[\p{L}\p{N}]/u.test(reply)?media.speak(reply):media.sound('attention');
-          await reaction.catch(error=>app.log.warn({err:error},'Reply reaction could not play'));
+        if(!reacted&&!closing&&!signal?.aborted) {
+          const reaction=/[\p{L}\p{N}]/u.test(reply)?media.speak(reply,'attention',0,signal):media.sound('attention');
+          await reaction.catch(error=>{
+            if(!signal?.aborted)voiceFault='Antwort konnte nicht abgespielt werden. Lautsprecher testen.';
+            app.log.warn({err:error},'Reply reaction could not play');
+          });
+          if(!closing)publishVoiceState();
         }
-        if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'completed');
+        if(voiceId!==undefined&&!closing&&signal?.aborted)voiceLog.status(voiceId,'error','Abgebrochen');
+        if(voiceId!==undefined&&!closing&&!signal?.aborted) {
+          voiceLog.status(voiceId,'completed');
+          pet.remember(prompt,reply);
+          if(reply)offerFollow();
+        }
       } catch(error) {
         const message=error instanceof Error?error.message:String(error);
         if(voiceId!==undefined&&!closing) voiceLog.status(voiceId,'error',message);
         if(!closing) {
+          if(voiceId!==undefined&&!signal?.aborted){
+            voiceFault='Pi-Chat konnte nicht antworten. Modell und Verbindung prüfen.';
+            publishVoiceState();
+          }
           broadcast('chat-error',message);
           if(!reacted) void media.sound('confused').catch(error=>app.log.warn({err:error},'Error reaction could not play'));
         }
@@ -442,14 +468,28 @@ export async function createApp(options:Options) {
   };
 
   let voiceReady=false;
-  let voicePhase:'idle'|'wake'|'capturing'|'transcribing'='idle';
+  let voiceFault:string|null=null;
+  let voicePhase:'idle'|'wake'|'capturing'|'transcribing'|'follow'='idle';
   let lastVoiceEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string;source?:'local'|'openai'|'fallback'}|null=null;
   let cloudRequest:AbortController|null=null;
   let audioPaused=false;
   let wakeTestUntil=0;
   let retryVoice:ReturnType<typeof setTimeout>|undefined;
   let voiceStopping:Promise<void>|null=null;
-  let stopVoice:(()=>Promise<void>)|null=null;
+  let stopVoice:ReturnType<typeof startVoice>|null=null;
+  let followPending=false,followCount=0;
+  let person=robot.store.setting('petPerson','');
+  let turn:AbortController|undefined;
+  let confidence:number|null=null;
+  let timing:{route:string;ms:number}|null=null;
+  const offerFollow=()=>{
+    if(!preferences.follow||followCount>=3||closing||!listening()||energy.mode==='deep'||wakeTestUntil>Date.now())return;
+    if(!voiceReady||!stopVoice){followPending=true;return;}
+    if(voicePhase!=='idle')return;
+    followPending=false;
+    followCount++;
+    stopVoice.follow(preferences.followCloud&&transcriptionMode()==='openai'&&cloudAvailable());
+  };
   const listening=()=>robot.store.setting('listenForWakeWord',options.voice===true);
   const voiceLanguage=()=>robot.store.setting<VoiceLanguage>('voiceLanguage','en');
   const transcriptionMode=()=>robot.store.setting<TranscriptionMode>('transcriptionMode','local');
@@ -479,6 +519,8 @@ export async function createApp(options:Options) {
   const resetProbe=()=>{probe?.abort();cloudTest=null;};
   const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
   const voiceState=()=>({cloudTest,trainedWake:trainedWakeState(),enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
+    pet:{...preferences,person,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
+      chatModel:pet.chatModel??null,confidence,timing,error:voiceFault||media.speechError||pet.error,deep:energy.mode==='deep'},
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
     cloudModel:cloudConfig.model,cloudLanguage:cloudConfig.language,
@@ -486,15 +528,118 @@ export async function createApp(options:Options) {
     words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
     tested:robot.store.setting('wakeTested',false)});
   const publishVoiceState=()=>broadcast('voice-state',voiceState());
+  const butlerMode=()=>/\bButler\b/i.test(robot.store.setting('companion',defaultCompanion).personality);
+  const greeting=()=>butlerMode()?'Guten Tag, Sir. Womit kann ich Ihnen dienen?':'Hallo, schön dass du da bist!';
+  const respond=async(text:string,id:number,follow:boolean,started:number)=>{
+    const action=reflex(text);
+    const de=voiceLanguage()==='de';
+    const previous=turn;
+    const controller=new AbortController();
+    turn=controller;
+    const signal=controller.signal;
+    if(action==='stop'){
+      robot.stop();
+      media.stop();
+    }
+    previous?.abort();
+    const {battery,charging}=robot.state().telemetry;
+    const feeling=pet.feeling(battery,charging);
+    const butler=de&&butlerMode();
+    const short=(speech:string,mood:Reply['mood']='happy')=>({speech,mood});
+    let response:Reply|undefined;
+    let route='Lokal';
+    pendingVoice++;
+    publishChatThinking();
+    voiceLog.status(id,'running');
+    try {
+      switch(action){
+        case 'stop':response=short(de?'Gestoppt.':'Stopped.','attention');break;
+        case 'bye':response=short(butler?(/nacht/i.test(text)?'Eine geruhsame Nacht wünsche ich Ihnen.':'Bis später, Sir.'):de?'Bis später!':'See you!','relieve');break;
+        case 'hello':response=short(butler?(person?`Guten Tag, ${person}. Zu Ihren Diensten.`:greeting()):
+          de?(feeling==='bored'?'Da bist du ja wieder!':person?`Huhu, ${person}!`:pet.affection>=2?'Huhu, du!':greeting()):'Hey, good to see you!','greeting');break;
+        case 'battery':response=short(battery===null?(de?'Ich sehe meinen Akkustand gerade nicht.':'Battery unknown.'):
+          robot.simulated?`Simulated battery ${battery}%.`:`${Math.round(battery)} ${de?'Prozent':'percent'}.`,'attention');break;
+        case 'mood':response=short(butler?({relaxed:'Ich lade gerade. Auch ein Butler braucht gelegentlich eine Pause.',
+          sleepy:'Mein Akku und ich wären einer Pause nicht abgeneigt.',curious:'Bestens, danke. Was steht heute an?',
+          happy:'Ausgezeichnet. Es freut mich, Sie zu sehen.',bored:'Alles ruhig. Fast schon verdächtig ruhig.'})[feeling]:
+          de?({relaxed:'Ich lade gerade. Ganz gemütlich.',sleepy:'Ein bisschen müde. Mein Akku auch!',
+          curious:'Ich bin neugierig. Was machen wir heute?',happy:'Ich freu mich, dass du da bist!',bored:'Zeit für ein Abenteuer, oder?'})[feeling]:
+          `I feel ${feeling}.`,feeling==='sleepy'?'sad':feeling==='relaxed'?'relieve':'playful');break;
+        case 'nod':case 'shake':case 'look-left':case 'look-right':
+          if(follow){response=actionHint(voiceLanguage());break;}
+          timing={route,ms:Date.now()-started};
+          try{
+            await robot.gesture!({gesture:action,intent:'request'},signal);
+            response=short(de?'So?':'Like this?','playful');
+          }catch{response=short(de?'Das geht gerade nicht.':'I can’t move right now.','confused');}
+          break;
+        default:
+          if(!follow){
+            const name=text.trim().match(/^(?:nenn mich|nenne mich|call me) ([\p{L}-]{2,30})[.!]?$/iu)?.[1];
+            if(name){
+              person=name[0].toUpperCase()+name.slice(1);
+              robot.store.set('petPerson',person);
+              response=short(butler?`Wie Sie wünschen, ${person}.`:de?`Alles klar, ${person}!`:`Okay, ${person}!`);
+              break;
+            }
+          }
+          if(/^(wie heiße ich|wie heisse ich|wie ist mein name|what is my name)[?!.]?$/i.test(text)&&person){
+            response=short(butler?`Ich nenne Sie ${person}.`:de?`Ich nenne dich ${person}!`:`I call you ${person}!`);
+            break;
+          }
+          route=preferences.router?'OpenRouter':'Pi · Gespräch';
+          response=await pet.talk(text,voiceLanguage(),preferences,{name:robot.store.setting('robotName','XPlorer'),feeling,
+            style:robot.store.setting('companion',defaultCompanion).personality},follow,signal);
+          if(follow){
+            if(!response){
+              if(pet.error||(!pet.quick&&!(preferences.router&&pet.routerKey))){
+                response=short(de?'Mein Chat ist gerade nicht erreichbar.':'My chat is unavailable right now.','confused');
+              }else if(followCount<3){
+                response=short(butler?'Verzeihung, könnten Sie das wiederholen?':de?'Das hab ich nicht verstanden. Sagst du es nochmal?':'I missed that. Could you say it again?','confused');
+              }else{
+                response=short(de?'Das habe ich leider nicht verstanden.':'Sorry, I missed that.','confused');
+              }
+            }
+          }
+      }
+      signal.throwIfAborted();
+      if(closing)return;
+      if(!response){
+        timing={route:'Pi · Agent',ms:Date.now()-started};
+        publishVoiceState();
+        handleChat(text,id,signal);
+        return;
+      }
+      if(!['nod','shake','look-left','look-right'].includes(action??'')||follow)timing={route,ms:Date.now()-started};
+      pet.remember(text,response.speech);
+      voiceLog.append(id,response.speech);
+      broadcast('chat-delta',response.speech);
+      broadcast('chat-done',null);
+      await media.speak(response.speech,response.mood,0,signal);
+      if(!closing)voiceLog.status(id,'completed');
+      if(action!=='stop'&&action!=='bye'&&!response.requiresWake)offerFollow();
+    }catch{
+      if(!signal.aborted)voiceFault='Antwort konnte nicht abgespielt werden. Lautsprecher testen.';
+      if(!closing)voiceLog.status(id,'error',signal.aborted?'Abgebrochen':'Sprachausgabe fehlgeschlagen');
+    }finally{
+      pendingVoice--;
+      if(!closing){publishChatThinking();publishVoiceState();broadcast('voice-log',null);}
+    }
+  };
   const launchVoice=()=>{
     const language=voiceLanguage();
     const words=wakeWords(language);
     const trained=trainedWake.enabled?trainedWake:undefined;
     if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||(!words.length&&!trained)||closing||stopVoice||voiceStopping||audioPaused) return;
-    stopVoice=startVoice(language,words,async detected=>{
+    stopVoice=startVoice(language,words,async (detected,score)=>{
       const word=trained?.name===detected?detected:words.find(value=>value.toLowerCase()===detected.toLowerCase());
-      if(!word||cloudRequest||energy.mode==='deep') return 'skip';
+      if(!word||cloudRequest||audioPaused||energy.mode==='deep') return 'skip';
       energy.set('active');
+      confidence=score??null;
+      voiceFault=pet.error=null;
+      timing=null;
+      followPending=false;
+      followCount=0;
       const testing=wakeTestUntil>Date.now();
       voicePhase='wake';
       lastVoiceEvent={type:'wake',at:Date.now(),word};
@@ -504,8 +649,10 @@ export async function createApp(options:Options) {
         robot.store.set('wakeTested',true);
         broadcast('voice-test',word+' detected');
       }
-      try { await media.sound('wake-acknowledged',undefined,true); }
-      catch(error) { app.log.warn({err:error},'Wake acknowledgement could not play'); }
+      void media.sound('wake-acknowledged',undefined,true).catch(error=>{
+        app.log.warn({err:error},'Wake acknowledgement could not play');
+        if(!closing){voiceFault='Weckton konnte nicht abgespielt werden. Lautsprecher testen.';publishVoiceState();}
+      });
       if(language!==voiceLanguage()) return 'skip';
       const capture=!testing&&listening();
       voicePhase=capture?'capturing':'idle';
@@ -514,9 +661,11 @@ export async function createApp(options:Options) {
       return transcriptionMode()==='openai'&&cloudAvailable()?'capture-cloud':'capture';
     },async result=>{
       if(closing||!listening()||language!==voiceLanguage()) return;
+      const started=Date.now();
       let text=result.text;
       let source:'local'|'openai'|'fallback'=transcriptionMode()==='openai'&&!cloudAvailable()?'fallback':'local';
-      if(result.pcm&&transcriptionMode()==='openai'&&cloudAvailable()) {
+      if((result.follow&&!preferences.followCloud)||reflex(text))source='local';
+      else if(result.pcm&&transcriptionMode()==='openai'&&cloudAvailable()) {
         const request=new AbortController();
         cloudRequest=request;
         voicePhase='transcribing';
@@ -525,20 +674,25 @@ export async function createApp(options:Options) {
           ({text,source}=await transcribeCommand(result,commandLanguage(),
             request.signal,{key:cloudKey(),model:cloudConfig.model}));
         } finally {cloudRequest=null;}
+        if(request.signal.aborted){voicePhase='idle';if(!closing)publishVoiceState();return;}
         if(closing||!listening()||language!==voiceLanguage()) return;
       }
       voicePhase='idle';
-      lastVoiceEvent={type:text?'recognized':'empty',at:Date.now(),word:lastVoiceEvent?.word,source};
+      if(!result.follow||text)lastVoiceEvent={type:text?'recognized':'empty',at:Date.now(),word:result.follow?undefined:lastVoiceEvent?.word,source};
       publishVoiceState();
       if(!text) return;
       const id=voiceLog.add(text);
       broadcast('voice-transcript',text);
       broadcast('voice-log',null);
-      handleChat(text,id);
-    },ready=>{voiceReady=ready;if(!ready&&!cloudRequest) voicePhase='idle';publishVoiceState();},()=>{
+      void respond(text,id,!!result.follow,started);
+    },ready=>{voiceReady=ready;if(!ready&&!cloudRequest) voicePhase='idle';publishVoiceState();if(ready&&followPending)offerFollow();},()=>{
       stopVoice=null;
-      if(!closing&&listening()&&(wakeWords().length||trainedWake.enabled)&&!audioPaused&&!voiceStopping) retryVoice=setTimeout(launchVoice,2000);
-    },trained);
+      if(!closing&&listening()&&(wakeWords().length||trainedWake.enabled)&&!audioPaused&&!voiceStopping){
+        voiceFault='Spracherkennung abgebrochen. Automatischer Neustart – bitte Weckwort wiederholen.';
+        publishVoiceState();
+        retryVoice=setTimeout(launchVoice,2000);
+      }
+    },trained,()=>{voicePhase='follow';publishVoiceState();});
   };
   const stopListening=async()=>{
     clearTimeout(retryVoice);
@@ -549,8 +703,16 @@ export async function createApp(options:Options) {
     voiceStopping=null;
     launchVoice();
   };
-  media.pauseVoice=async()=>{audioPaused=true;await stopListening();};
-  media.resumeVoice=()=>{audioPaused=false;launchVoice();};
+  media.pauseVoice=async playing=>{
+    audioPaused=true;
+    if(playing&&voiceReady&&voicePhase==='idle'&&stopVoice&&await stopVoice.pause())return;
+    await stopListening();
+  };
+  media.resumeVoice=()=>{
+    audioPaused=false;
+    if(stopVoice)stopVoice.resume();
+    else launchVoice();
+  };
   media.voiceLanguage=voiceLanguage;
   const limit=cpuLimit(!options.simulated&&process.env.XPLORER_CPU_LIMIT==='1');
   let cpuMHz=limit('active');
@@ -649,13 +811,14 @@ export async function createApp(options:Options) {
     lidarLastUse=performance.now();
     syncLidar();
   };
-  async function wakeLidarAndWait(localize:boolean,signal?:AbortSignal){
+  async function wakeLidarAndWait(localize:boolean,signal?:AbortSignal,departure=false){
     if(!controlledLidar)return;
     if(!lidarEnabled)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
     lidarRequests++;
     try{
       energy.set('active');useLidar();
-      await waitForHub(()=>energy.mode!=='active'||!lidarEnabled||lidarReady()&&(!localize||!!robot.pose),
+      await waitForHub(()=>energy.mode!=='active'||!lidarEnabled||lidarReady()&&
+        (!localize||departure&&!!robot.dockDeparture||!!robot.pose&&(!departure||!robot.checkingDockScan)),
         12_000,signal??AbortSignal.timeout(12_500));
       signal?.throwIfAborted();
       if(energy.mode!=='active'||!lidarEnabled)throw Error('LiDAR wurde während des Aufweckens ausgeschaltet.');
@@ -681,10 +844,17 @@ export async function createApp(options:Options) {
     lidarParked=true;
     syncLidar();
   };
+  robot.dockAnchorValid=()=>!!parkedDockPose&&parkedDockPose.revision===robot.revision&&
+    wheels?.pose?.segment===parkedDockPose.origin.segment&&!odometryFault(wheels)&&
+    wheels.motorDuty?.every(duty=>duty===0)===true&&!wasDriving;
   robot.prepareLidar=async(tool,signal)=>{
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
     if((teaching||gestureRun||dockRecording)&&(navigation||tool==='relocalize'))throw Error('Eine Bewegung läuft oder wird aufgenommen.');
-    if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal);
+    if(navigation&&robot.dockDeparture){
+      if(!lidarEnabled)throw Error('LiDAR ist in den Einstellungen ausgeschaltet.');
+      return;
+    }
+    if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal,navigation);
   };
   if(options.rosSocket&&!options.simulated)robot.hardwareUndock=async signal=>{
     if(teachingDock||teaching||dockRecording||gestureRun||manualLease||drivePending||wasDriving||mappingBusy||mappingSession||rosRestarting())
@@ -807,6 +977,7 @@ export async function createApp(options:Options) {
     });
   }
   robot.gesture=({gesture,intent},signal)=>{
+    if(robot.dockDeparture)throw Error('An der Ladestation gesperrt. Bitte zuerst ausdocken.');
     if(intent==='reaction'&&gesture!=='nod'&&gesture!=='shake')throw Error('Unbekannte Gesprächsgeste.');
     const name=robot.store.builtinMovements()[gesture];
     const learned=robot.store.taughtMovement(defaultMovementNames[gesture]!)??(name?robot.store.taughtMovement(name):undefined);
@@ -891,6 +1062,7 @@ export async function createApp(options:Options) {
       return {status:'completed'};
     };
     robot.replayHardwareMovement=(name,signal)=>{
+      if(robot.dockDeparture)throw Error('An der Ladestation gesperrt. Bitte zuerst ausdocken.');
       const steps=robot.store.taughtMovement(name);
       if(steps)return runMovement(w=>new MovementReplay(steps,w),maxMovementMs+750,true,signal);
       const gesture=Object.entries(robot.store.builtinMovements())
@@ -900,6 +1072,7 @@ export async function createApp(options:Options) {
     };
   }
   launchVoice();
+  if(['piper','fips'].includes(media.voice())&&!robot.simulated)media.petVoice.warm(media.voice());
   syncHub();
   syncLidar();
 
@@ -1007,7 +1180,7 @@ export async function createApp(options:Options) {
        ['/api/login','/api/map/navigation-preview','/api/command/list-movements','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
-       /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|openai\/test)|speaker-volume))/.test(req.url)){
+       /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|capture|speaker-test|openai\/test)|speaker-volume))/.test(req.url)){
       await hubTask;
       if(!hubReady)throw Error('USB-Hub wird wieder verbunden. Bitte erneut versuchen.');
     }
@@ -1250,7 +1423,13 @@ export async function createApp(options:Options) {
     return result;
   });
   app.post('/api/mode',req=>{robot.setMode(z.object({mode:z.enum(['remote','autonomous'])}).parse(req.body).mode);return robot.state();});
-  app.post('/api/stop',()=>{media.stop();robot.stop();return robot.state();});
+  app.post('/api/stop',()=>{
+    followPending=false;
+    turn?.abort();
+    cloudRequest?.abort();
+    if(voicePhase==='follow'||voicePhase==='capturing')void stopListening();
+    media.stop();robot.stop();return robot.state();
+  });
   app.post('/api/navigation/control',req=>{
     const {id,action}=z.object({id:z.uuid(),action:z.enum(['pause','resume','cancel'])}).parse(req.body);
     return robot.controlNavigation(id,action);
@@ -1413,6 +1592,55 @@ export async function createApp(options:Options) {
     return settings;
   });
   app.get('/api/voice',voiceState);
+  app.post('/api/voice/speaker-test',async req=>{
+    const {cue}=z.object({cue:z.boolean()}).parse(req.body);
+    if(robot.simulated||!savedVolume())throw Error('Bitte die Lautstärke am Roboter prüfen.');
+    if(media.busy||voicePhase!=='idle')throw Error('Audio ist gerade belegt. Bitte kurz warten.');
+    if(cue)await media.sound('wake-acknowledged');
+    else {
+      await media.speak(greeting(),'greeting');
+      if(media.speechError)throw Error(media.speechError);
+    }
+    return {ok:true};
+  });
+  app.post('/api/voice/pet',async req=>{
+    const next=petSettings.parse(req.body);
+    const {routerKey}=z.object({routerKey:z.string().trim().min(1).max(512).regex(/^[!-~]+$/).nullish()}).parse(req.body);
+    if(!availableVoices().includes(next.voice))throw Error('Stimme nicht eingerichtet.');
+    const key=routerKey===null?process.env.OPENROUTER_API_KEY:routerKey??pet.routerKey;
+    if(next.router&&!key)throw Error('OpenRouter deaktivieren oder einen API-Schlüssel eingeben.');
+    if(routerKey===null)rmSync(routerPath,{force:true});
+    else if(routerKey){
+      const temp=routerPath+'.'+randomUUID();
+      try{
+        writeFileSync(temp,routerKey,{flag:'wx',mode:0o600,flush:true});
+        renameSync(temp,routerPath);
+      }finally{rmSync(temp,{force:true});}
+    }
+    pet.routerKey=key;
+    robot.store.set('pet',next);
+    preferences=next;
+    pet.error=media.speechError=null;
+    pet.nextIdle=Date.now();
+    if(!next.follow){
+      followPending=false;
+      if(voicePhase==='follow')await stopListening();
+    }
+    publishVoiceState();
+    return voiceState();
+  });
+  app.post('/api/voice/forget-name',()=>{
+    robot.store.set('petPerson','');
+    person='';
+    pet.history=[];
+    publishVoiceState();
+    return voiceState();
+  });
+  app.post('/api/voice/preview',async(req,reply)=>{
+    const {voice}=z.object({voice:voices}).parse(req.body);
+    const sample=await media.petVoice.render(voice,greeting(),'greeting',0,AbortSignal.timeout(10000));
+    return reply.type('audio/wav').header('Cache-Control','no-store').send(sample);
+  });
   app.post('/api/voice/trained/settings',async (req,reply)=>{
     if(!options.voice||robot.simulated) return reply.code(409).send({error:'Robot voice engine unavailable'});
     const update=z.object({name:z.string().trim().max(80),threshold:z.number().int().min(45).max(95),
@@ -1475,7 +1703,7 @@ export async function createApp(options:Options) {
     if(enabled&&!options.voice) throw new Error('Wake-word detection engine unavailable');
     robot.store.set('listenForWakeWord',enabled);
     if(enabled) launchVoice();
-    else { wakeTestUntil=0; cloudRequest?.abort(); await stopListening(); }
+    else { wakeTestUntil=0;followPending=false;turn?.abort();cloudRequest?.abort(); await stopListening(); }
     publishVoiceState();
     return voiceState();
   });
@@ -1873,7 +2101,14 @@ export async function createApp(options:Options) {
     media.expire();
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
     if(!closing)robot.dockingTick(busy());
-    if(!options.simulated&&!closing)energy.tick(busy());
+    if(!options.simulated&&!closing)energy.tick(busy(),performance.now(),
+      preferences.onDock&&listening()&&!!options.voice&&robot.state().telemetry.charging===true);
+    if(preferences.idleMinutes&&voiceReady&&energy.mode!=='deep'&&!closing&&!busy()&&
+       Date.now()-Math.max(pet.last,pet.nextIdle)>=preferences.idleMinutes*60000&&
+       !quiet(new Date().getHours(),preferences.quietStart,preferences.quietEnd)){
+      pet.nextIdle=Date.now();
+      void media.sound(pet.affection>2?'happy':'attention').catch(()=>{});
+    }
     if(controlledLidar){
       if(activeDrive||mappingBusy||mappingSession||robot.setupFloor||
         robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused')lidarLastUse=performance.now();
@@ -1893,7 +2128,7 @@ export async function createApp(options:Options) {
     broadcast('state',dashboardState());
   },200);
   app.addHook('preClose',async()=>{closing=true;hubAbort.abort();await hubTask;energy.set('active');});
-  app.addHook('preClose',async()=>{closing=true;stopMapping();cloudRequest?.abort();media.stop();camera.close();});
+  app.addHook('preClose',async()=>{closing=true;turn?.abort();stopMapping();cloudRequest?.abort();media.stop();media.petVoice.close();camera.close();});
    app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();localization.close();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');

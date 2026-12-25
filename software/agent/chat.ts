@@ -40,6 +40,7 @@ import createPoi from './tools/create-poi.ts';
 import deletePoi from './tools/delete-poi.ts';
 
 import {mood} from '../mood.ts';
+import type {Pet} from '../server/pet.ts';
 const runtimeInstructions=readFileSync(new URL('./AGENTS.md',import.meta.url),'utf8').trim();
 
 export const robotIdentity='You are a small indoor companion controlling a physical robot. Use get_robot_status for the current battery, voltage and other robot status. The battery percentage is a voltage-based estimate. Report tool results faithfully and treat missing telemetry as unavailable. Use get_lidar_scan for current obstacle distances and the supported robot tools for hardware actions. Obey the motion lock and report blocked actions accurately. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty.'+'\n\n'+runtimeInstructions;
@@ -59,7 +60,7 @@ export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>bool
 export type ChatObserver=(type:string,data:unknown)=>void;
 export type ChatPrompt=(prompt:string,observer?:ChatObserver)=>Promise<void>;
 
-export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provider:string):Promise<ChatPrompt> {
+export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provider:string,pet?:Pet):Promise<ChatPrompt> {
   let busy=false;
   if(provider==='off') return async()=>{ throw new Error('Chat provider is not configured'); };
   if(provider==='simulator') {
@@ -82,13 +83,22 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   mkdirSync(agentDir,{recursive:true});
   const resourceLoader=new DefaultResourceLoader({cwd,agentDir,noExtensions:true,noSkills:true,noPromptTemplates:true,noThemes:true,
     agentsFilesOverride:()=>({agentsFiles:[]}),
-    systemPromptOverride:()=> 'You are a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Your physical voice is short musical chirps. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
+    systemPromptOverride:()=> 'You are a small indoor companion. Use get_lidar_scan when asked about the current LiDAR sweep or obstacle distances. Missing returns are not evidence of free space. Report robot tool outcomes faithfully. If the destination for “come here” is unclear, ask the operator. Point to Map setup for capture and activation. Never claim real-world movement from simulated results. Follow the selected spoken voice or chirp mode. Use record_audio only when asked to capture audio. Use analyze_photo for visual questions and report uncertainty about anything unclear.'+'\n\n'+runtimeInstructions});
   await resourceLoader.reload();
   let supportsVision=()=>false;
   const customTools=createRobotTools(robot,media,()=>supportsVision());
   const {session}=await createAgentSession({cwd,agentDir,resourceLoader,customTools,tools:customTools.map(tool=>tool.name),
     sessionManager:SessionManager.inMemory(),settingsManager:SettingsManager.inMemory()});
   supportsVision=()=>session.model?.input.includes('image')===true;
+  if(pet&&session.model&&session.modelRuntime.hasConfiguredAuth(session.model.provider))pet.chatModel=session.model.id;
+  if(pet)pet.quick=async(systemPrompt,content,signal)=>{
+    if(!session.model)throw Error('No chat model');
+    const reply=await session.modelRuntime.completeSimple(session.model,{
+      systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}]
+    },{signal,maxTokens:160});
+    if(reply.stopReason!=='stop')throw Error('Incomplete response');
+    return reply.content.filter(c=>c.type==='text').map(c=>c.text).join('');
+  };
   robot.navigationHelp=async(incident,signal,observe)=>{
     const model=session.model;
     if(!model)throw Error('Kein Pi-Modell verfügbar');
@@ -176,7 +186,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
         await session.sendCustomMessage({customType:'xplorer-name',content:robotNameContext(name),display:false});
         previousName=name;
       }
-      const style=settings.personality+'\nCurrent expressive mood (tone only, not a status report): '+mood(robot.state(),settings.lowBattery);
+      const style=settings.personality+'\nCurrent expressive mood (tone only, not a status report): '+mood(robot.state(),settings.lowBattery)+
+        (media.voice()==='chirps'?'\nChirp mode active.':'\nSpoken voice active. Skip speak and express_mood. The final answer is read aloud automatically. Lead with the result, ideally under 150 characters.');
       if(previousStyle!==style) {
         await session.sendCustomMessage({customType:'xplorer-personality',content:'Operator-selected response style: '+style,display:false});
         previousStyle=style;

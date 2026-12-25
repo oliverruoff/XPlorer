@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
 import {audioRate,robotSound,wav} from './sounds.ts';
-import {robotSpeech} from './speech.ts';
+import {PetVoice,type Voice} from './pet-voice.ts';
 import {captureTrainedWake,captureWakeWord,voiceEnvironment,voiceModel,type TrainedWake,type VoiceLanguage} from './voice.ts';
 
 type Item={id:string;kind:'photo'|'audio';mimeType:'image/jpeg'|'audio/wav';createdAt:number;seconds?:number;simulated?:boolean};
@@ -28,9 +28,12 @@ export class Media {
   private simulated:boolean;
   private camera:Camera;
   private broadcast:(type:string,data:unknown)=>void;
-  pauseVoice:()=>Promise<void>=async()=>{};
+  pauseVoice:(playing:boolean)=>Promise<void>=async()=>{};
   resumeVoice:()=>void=()=>{};
   voiceLanguage:()=>VoiceLanguage=()=>'en';
+  petVoice=new PetVoice();
+  voice:()=>Voice=()=>'chirps';
+  speechError:string|null=null;
 
   constructor(camera:Camera,enabled:boolean,simulated:boolean,broadcast:(type:string,data:unknown)=>void) {
     this.camera=camera;
@@ -92,14 +95,22 @@ export class Media {
 
   async speak(text:string,mood:Mood='attention',pitch=0,signal?:AbortSignal) {
     signal?.throwIfAborted();
-    if(!this.simulated) await this.withAudio('playing',signal,abort=>this.speaker(robotSpeech(text,mood,pitch),abort));
+    if(!this.simulated) await this.withAudio('playing',signal,async abort=>{
+      this.speechError=null;
+      const data=await this.petVoice.render(this.voice(),text,mood,pitch,abort).catch(()=>{
+        abort.throwIfAborted();
+        this.speechError='Stimme nicht verfügbar – Piepsen aktiv';
+        return robotSound('confused');
+      });
+      await this.speaker(data,abort);
+    });
     this.broadcast('mood',mood);
     return {status:this.simulated?'simulated':'completed',mood};
   }
 
   private speaker(data:Buffer,signal:AbortSignal) {
     const device=process.env.XPLORER_SPEAKER??'default';
-    return run('aplay',['-q','-D',device],signal,13_000,data);
+    return run('aplay',['-q','-D',device],signal,25_000,data);
   }
 
   private async withAudio<T>(status:string,signal:AbortSignal|undefined,action:(abort:AbortSignal)=>Promise<T>,pause=true) {
@@ -109,7 +120,7 @@ export class Media {
     this.audio=controller;
     this.broadcast('media-activity',status);
     try {
-      if(pause) await this.pauseVoice();
+      if(pause) await this.pauseVoice(status==='playing');
       combined.throwIfAborted();
       return await action(combined);
     } finally {
