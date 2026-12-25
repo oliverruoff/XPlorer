@@ -3,6 +3,23 @@ import {test} from 'node:test';
 import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
 import {defaultCharging} from '../software/server/schema.ts';
 
+test('zero current after restart needs station evidence and a powered LiDAR',()=>{
+  for(const lowLoad of [true,false])for(const atStation of [true,false]){
+    const dock=new DockContact();
+    for(let i=1;i<=8;i++)dock.update({current:.003,voltage:12.45,observedAt:i*400},false,defaultCharging,lowLoad,undefined,atStation);
+    assert.equal(dock.connected,!lowLoad&&atStation);
+  }
+});
+
+test('full pack requires sustained near-zero draw and voltage rise after a loaded approach',()=>{
+  const baseline={observedAt:100,current:.6,voltage:12.1};
+  for(const [current,voltage,expected] of [[.01,12.5,true],[.12,12.5,false],[.01,12.2,false]] as const){
+    const dock=new DockContact();
+    for(let i=1;i<=8;i++)dock.update({current,voltage,observedAt:400*i},false,defaultCharging,true,baseline);
+    assert.equal(dock.connected,expected);
+  }
+});
+
 test('dock contact rejects load drops even when voltage rebounds and the robot stops driving',()=>{
   const dock=new DockContact();
   let observedAt=0;

@@ -686,8 +686,9 @@ export async function createApp(options:Options) {
     if(navigation||tool==='relocalize'||tool==='get-lidar-scan')await wakeLidarAndWait(navigation,signal);
   };
   if(options.rosSocket&&!options.simulated)robot.hardwareUndock=async signal=>{
-    if(teaching||gestureRun||manualLease||mappingBusy||mappingSession||rosRestarting())
+    if(teachingDock||teaching||dockRecording||gestureRun||manualLease||drivePending||wasDriving||mappingBusy||mappingSession||rosRestarting())
       throw Error('Ausdocken erfordert einen freien Antrieb.');
+    parkedDockPose=null;
     lidarParked=true;
     energy.set('active');
     syncLidar();

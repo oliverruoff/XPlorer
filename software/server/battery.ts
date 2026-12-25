@@ -117,7 +117,7 @@ export class DockContact {
   needsLowLoadCheck=false;
   private readings:PowerSample[]=[];
 
-  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,lowLoad=true) {
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,lowLoad=true,approachBaseline?:PowerSample,atStation=false) {
     if(!sample||moving||!(sample.voltage>0)||!Number.isFinite(sample.current)) {
       this.readings=[];
       this.needsLowLoadCheck=false;
@@ -144,7 +144,17 @@ export class DockContact {
       if(lowLoad&&enough(reading=>reading.current>=.25))this.connected=false;
       return false;
     }
-    if(!enough(reading=>reading.current<=-settings.netChargeAmps))return false;
+    // At charge termination the station supplies the electronics while the
+    // pack current approaches zero. Only test this after a measured approach.
+    const full=approachBaseline&&settings.detectUnderLoad&&lowLoad&&approachBaseline.current>=.35&&
+      this.readings.every(r=>r.observedAt>approachBaseline.observedAt&&r.voltage>=12.35&&
+        r.voltage-approachBaseline.voltage>=settings.voltageRise&&r.current<=.025&&
+        approachBaseline.current-r.current>=settings.currentDropAmps);
+    // After a restart there is no approach baseline. Require a localized
+    // station and sustained negligible battery draw with the LiDAR running.
+    const supplied=atStation&&!lowLoad&&settings.detectUnderLoad&&
+      this.readings.every(r=>r.voltage>=12.35&&Math.abs(r.current)<=.025);
+    if(!supplied&&!full&&!enough(reading=>reading.current<=-settings.netChargeAmps))return false;
     this.connected=true;
     return true;
   }

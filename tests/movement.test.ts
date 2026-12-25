@@ -42,6 +42,11 @@ test('dock replay follows measured movement with no LiDAR coverage and stops on 
     assert.ok(replay.update(sample,imu,scan,100+i*1000).duty?.[0]);
   }
   const close={...wheels,pose:{...wheels.pose!,x:.175}};
+  const offset=new DockTraceReplay(trace,{start:trace[0],wheels,contact:()=>false,check:()=>{}});
+  for(let i=0;i<=18;i++)offset.update({...wheels,pose:{...wheels.pose!,x:i*.01}},imu,scan,100+i*100);
+  const near=(x:number)=>({...wheels,pose:{...wheels.pose!,x,y:.012}});
+  assert.deepEqual(offset.update(near(.193),imu,scan,2100).duty,[40,40]);
+  assert.deepEqual(offset.update(near(.198),imu,scan,2200).duty,[0,0]);
   contact=true;
   assert.deepEqual(replay.update(close,imu,scan,17_100).duty,[0,0]);
   contact=false;

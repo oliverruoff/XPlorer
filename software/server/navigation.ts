@@ -168,6 +168,7 @@ function canRescanByTurning(map:Revision,scan:ScanSample,pose:Pose,turn:number) 
 
 class NoTravelProgress extends Error {}
 class RecoveryBlocked extends Error {}
+class EscapeClearanceLost extends Error {}
 class EscapeTrackDeviation extends Error {
   readonly displacement:number;
   constructor(displacement:number){
@@ -302,6 +303,10 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
     }
     signal.throwIfAborted();
     for(const scan of observations)live.update(scan,pose);
+    if(io.preciseArrival&&distance(pose,goal)<=.26){
+      const aligned=await alignDockRecording(live.map,goal,track,signal);
+      if(aligned!==null)return escapeDistance+aligned;
+    }
     const plan=(from:Pose,to:Pose)=>replanCorridor(live.map,from,to,.32,signal);
     const leg=async(from:Pose,to:Pose,description:string)=>{
       const checked=await plan(from,to);
@@ -377,11 +382,11 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
 
 type EscapeStep={turn:number}|{distance:number};
 
-async function alignDockRecording(map:Revision,goal:Pose,io:NavigationIO,signal:AbortSignal){
+async function alignDockRecording(map:Revision,goal:Pose,io:NavigationIO,signal:AbortSignal,replans=2):Promise<number|null>{
   let sample=await stationaryEscapeSample(io,signal);
   const {pose,scan}=sample;
   const angle=wrap(goal.heading-pose.heading);
-  if(distance(pose,goal)<=.018&&Math.abs(angle)<=.075)return 0;
+  if(distance(pose,goal)<=.025&&Math.abs(angle)<=.10)return 0;
   if(distance(pose,goal)>.26)return null;
   const dx=goal.x-pose.x+lidarBehindAxle*(Math.cos(goal.heading)-Math.cos(pose.heading));
   const dy=goal.y-pose.y+lidarBehindAxle*(Math.sin(goal.heading)-Math.sin(pose.heading));
@@ -394,6 +399,14 @@ async function alignDockRecording(map:Revision,goal:Pose,io:NavigationIO,signal:
       {turn:first},{distance:-direction*length},{turn:finish}
     ]);
   });
+  // A centimetre of lateral scan noise can turn a short correction into
+  // two quarter-turns. Prefer the recorded axis if it ends in tolerance.
+  const along=dx*Math.cos(goal.heading)+dy*Math.sin(goal.heading);
+  const cross=dy*Math.cos(goal.heading)-dx*Math.sin(goal.heading);
+  if(length<.12&&Math.abs(cross)<.014){
+    candidates.unshift([{turn:angle},{distance:-along}]);
+  }
+  if(length<=.022)candidates.unshift([{turn:angle}]);
   const plans=candidates.map(steps=>{
     let start=pose;
     const legs=steps.filter(step=>Math.abs('turn' in step?step.turn:step.distance)>.015).map(motion=>{
@@ -409,12 +422,23 @@ async function alignDockRecording(map:Revision,goal:Pose,io:NavigationIO,signal:
   io.route?.([pose,...plan.legs.map(({start,motion})=>exitPose(start,motion))]);
   let travelled=0;
   for(const {motion} of plan.legs){
-    travelled+=await driveEscapeStep(map,io,signal,sample,motion);
+    try{
+      travelled+=await driveEscapeStep(map,io,signal,sample,motion);
+    }catch(error){
+      if(!(error instanceof EscapeClearanceLost)||!replans)throw error;
+      // The step has stopped. Discard its remaining motions, require fresh
+      // stationary scans and check the complete new sweep before moving.
+      if(io.clock)await io.clock.advance(800);else await sleep(800,undefined,{signal});
+      const next=await alignDockRecording(map,goal,io,signal,replans-1);
+      if(next===null)throw error;
+      return travelled+next;
+    }
     sample=await stationaryEscapeSample(io,signal);
     io.pose(sample.pose);
+    if(distance(sample.pose,goal)<=.025&&Math.abs(wrap(sample.pose.heading-goal.heading))<=.10)break;
   }
-  if(distance(sample.pose,goal)>.025||Math.abs(wrap(sample.pose.heading-goal.heading))>.10)
-    throw Error('Startpunkt und Ausrichtung der Aufnahme nicht genau genug erreicht.');
+  // The dock controller checks the settled pose again and can request
+  // another alignment. A completed manoeuvre is not a sensor fault.
   return travelled;
 }
 
@@ -522,7 +546,7 @@ async function driveEscapeStep(map:Revision,io:NavigationIO,signal:AbortSignal,
         }
       }else{
         if(!escapeClear(map,sample.pose,sample.scan,turning?{turn:sign*remaining}:{distance:sign*remaining}))
-          throw Error('LiDAR-Ausweichfahrt gestoppt: Fahrbereich nicht mehr frei oder sichtbar.');
+          throw new EscapeClearanceLost('LiDAR-Ausweichfahrt gestoppt: Fahrbereich nicht mehr frei oder sichtbar.');
         if(progress>best+(turning?.015:.004)){best=progress;lastProgress=now();}
         if(now()-lastProgress>2000)throw Error('LiDAR-Ausweichfahrt gestoppt: kein Fahrfortschritt.');
         const duty=turning?(remaining<.30?42:70):(remaining<.055?45:62);

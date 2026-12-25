@@ -129,7 +129,7 @@ export class LocalizationEstimator {
       heading:wrap(start.pose.heading+fraction*wrap(end.pose.heading-start.pose.heading))
     };
     const prior=this.candidate;
-    // A plausible local match in a similar room must never suppress global checks.
+    // Keep global recovery available even on the final approach.
     const recovering=this.globalCandidate!==null||now-(this.lastFix??0)>1000;
     const recovery=scan.observedAt-this.lastGlobal>=(recovering?500:2500);
     if(this.globalCandidate&&!recovery)return;
@@ -160,7 +160,8 @@ export class LocalizationEstimator {
       };
       worker.once('exit',onExit);
       worker.once('message',onMatch);
-      worker.postMessage({grid:this.workerRevision===map.id?undefined:map.grid,scan,estimate,recovery});
+      const nearDock=recovery&&map.annotations.some(a=>a.kind==='dock'&&a.finalApproach&&distance(a.approach,estimate)<1.5);
+      worker.postMessage({grid:this.workerRevision===map.id?undefined:map.grid,scan,estimate,recovery,nearDock});
       this.workerRevision=map.id;
     });
   }

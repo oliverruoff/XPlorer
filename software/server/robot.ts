@@ -80,7 +80,11 @@ export class Robot extends EventEmitter {
     this.power=sample;
     this.powerMoving=moving;
     if(loadSwitching&&sample) this.lastLoadSwitchSample=sample.observedAt;
-    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,lowLoad)) this.emit('dock-contact');
+    const pose=this.pose;
+    const atStation=!!pose&&!this.navigating&&!!this.liveScan&&this.locationMap?.id===this.revision&&
+      !!this.locationMap?.annotations.some(a=>a.kind==='dock'&&a.finalApproach&&
+        Math.hypot(a.approach.x-pose.x,a.approach.y-pose.y)<.06&&Math.abs(wrap(a.approach.heading-pose.heading))<.12);
+    if(this.dockContact.update(loadSwitching?null:sample,moving,this.chargingSettings,lowLoad,undefined,atStation)) this.emit('dock-contact');
     if(!sample) return;
     this.batteryEstimate.update(sample);
     if(sample.voltage>0&&sample.observedAt-this.lastVoltageSample>=voltageSampleInterval) {
@@ -263,7 +267,19 @@ export class Robot extends EventEmitter {
         matcher=scanMatcher(this.store.revision(id).grid);
         this.matchers.set(id,matcher);
       }
-      const match=matcher(scan);
+      let match=matcher(scan);
+      // The coarse global search can miss the station behind the close wall.
+      // Require independent scan agreement below, even with external power.
+      if(this.power&&Date.now()-this.power.observedAt<600&&this.power.current<.15&&
+        (this.dockContact.connected||this.power.voltage>=12.3)){
+        for(const station of this.store.revision(id).annotations){
+          if(station.kind!=='dock'||!station.finalApproach)continue;
+          const tip=station.approach,local=matcher(scan,tip);
+          if(local&&local.score>=.8&&local.score>=(match?.score??0)-.02&&
+            Math.hypot(local.pose.x-tip.x,local.pose.y-tip.y)<.06&&Math.abs(wrap(local.pose.heading-tip.heading))<.12)
+            match=local;
+        }
+      }
       return match?[{...match,id,floor:row.name}]:[];
     }).sort((a,b)=>b.score-a.score);
     const best=matches[0];
@@ -461,7 +477,7 @@ export class Robot extends EventEmitter {
     this.nextDockAttempt=now+60_000;
   }
 
-  private async dockPower(signal:AbortSignal,verifyContact=false) {
+  private async dockPower(signal:AbortSignal,verifyContact=false,baseline?:PowerSample) {
     const start=Date.now();
     const settings=this.chargingSettings;
     if(verifyContact&&settings.detectUnderLoad)this.parkDockLidar?.();
@@ -487,7 +503,7 @@ export class Robot extends EventEmitter {
           await delay(80,undefined,{signal});
           continue;
         }
-        if(probe.update(sample,false,settings)){
+        if(probe.update(sample,false,settings,true,baseline)){
           const wasConnected=this.dockContact.connected;
           this.dockContact=probe;
           if(!wasConnected)this.emit('dock-contact');
@@ -568,6 +584,14 @@ export class Robot extends EventEmitter {
     return this.startDock(map,label,distance);
   }
 
+  private async undockOnOdometry(signal:AbortSignal) {
+    if(!this.hardwareUndock)throw Error('Odometrie-Ausfahrt ist nicht verfügbar.');
+    const result=await this.hardwareUndock(signal);
+    signal.throwIfAborted();
+    this.dockContact=new DockContact();
+    return result;
+  }
+
   undock(confirmedStation?:string,odometryOnly=false) {
     const state=this.state();
     if(this.mode!=='remote'||!this.hardwareNavigation||!odometryOnly&&!this.revision||!confirmedStation&&!state.telemetry.charging)
@@ -577,8 +601,7 @@ export class Robot extends EventEmitter {
     if(odometryOnly){
       if(!this.hardwareUndock)throw Error('Odometrie-Ausfahrt ist nicht verfügbar.');
       return this.startJob('undock',async signal=>{
-        const {distance,angle}=await this.hardwareUndock!(signal);
-        this.dockContact=new DockContact();
+        const {distance,angle}=await this.undockOnOdometry(signal);
         return {displacement:distance,detail:`${(distance*100).toFixed(1)} cm rückwärts, ${(angle*180/Math.PI).toFixed(1)}° gewendet.`};
       });
     }
@@ -738,7 +761,11 @@ export class Robot extends EventEmitter {
           status(attempt===1?`Zum Startpunkt: ${station.name}`:`Startpunkt und Ausrichtung korrigieren · Versuch ${attempt} von ${attempts}`);
            if(approachPath.length||failure)
               distance+=await this.hardwareNavigation!(live,approachPath,approachSignal,true,failure,false,undefined,false,undefined,false,false,true);
-          if(!this.pose||!atDockRecordingStart(this.pose,entry))continue;
+          if(!this.pose||!atDockRecordingStart(this.pose,entry)){
+            // Let the stationary LiDAR estimate settle before planning another turn.
+            await delay(800,undefined,{signal:approachSignal});
+            continue;
+          }
            const baseline=await this.dockPower(approachSignal);
           if(!baseline)throw Error('Strommessung vor dem Andocken fehlt.');
            status(`Aufgezeichnete Andockfahrt · Versuch ${contactAttempts+1} von ${contactLimit}`);
@@ -749,20 +776,77 @@ export class Robot extends EventEmitter {
               return !!sample&&sample.observedAt>baseline.observedAt&&Date.now()-sample.observedAt<600&&
                 possibleDockContact(sample,baseline,this.chargingSettings);
             });
-          }catch(error){
-            if(error instanceof DockStartMissed)continue;
-            throw error;
+           }catch(error){
+             if(error instanceof DockStartMissed)continue;
+             if(error instanceof Error&&error.message==='Motorbefehl nicht bestätigt.'&&this.pose&&
+               Math.hypot(this.pose.x-target.x,this.pose.y-target.y)<.04){
+               status('Antrieb gestoppt: Ladekontakt prüfen …');
+               if(await this.dockPower(approachSignal,true,baseline)){
+                 this.parkDockLidar?.();
+                 return {detail:'Ladekontakt nach Antriebsstopp bestätigt.',displacement:distance+Math.hypot(entry.x-this.pose.x,entry.y-this.pose.y)};
+               }
+             }
+             throw error;
           }
            distance+=approach;
            contactAttempts++;
            status(`Ladekontakt prüfen · Versuch ${contactAttempts} von ${contactLimit}`);
-           const contact=await this.dockPower(approachSignal,true);
+           let contact=await this.dockPower(approachSignal,true,baseline);
+           const start=this.pose;
+           const quiet=this.power;
+           if(!contact&&start&&quiet&&quiet.current>=.25&&Date.now()-quiet.observedAt<600&&
+             !this.dockContact.connected&&Math.hypot(start.x-target.x,start.y-target.y)<.015&&
+             Math.abs(wrap(start.heading-target.heading))<.07){
+             // One short straight seating stroke before retreat. The replay
+             // stops 4 mm before its target, with additional wheel coast.
+             // Contact verification parked the LiDAR. ROS requires fresh
+             // ranges for each subsequent dock-drive command.
+             await this.prepareDock?.(approachSignal);
+             const loaded=await this.dockPower(approachSignal);
+             if(!loaded||loaded.current<.25||this.dockContact.connected)throw Error('Stromversorgung vor dem Nachrücken nicht eindeutig.');
+             const tip={...start,x:start.x+.029*Math.cos(start.heading),y:start.y+.029*Math.sin(start.heading)};
+             status('Kein Kontakt: gerade bis zum Ladekontakt nachrücken …');
+             const until=performance.now()+900;
+             distance+=await this.replayDockRecording(map,{start,steps:[],trace:[{ms:0,pose:start},{ms:725,pose:tip}]},
+               approachSignal,()=>{
+                 const sample=this.power;
+                 return performance.now()>=until||!sample||Date.now()-sample.observedAt>=600||
+                   sample.observedAt>loaded.observedAt&&possibleDockContact(sample,loaded,this.chargingSettings);
+               });
+             status('Ladekontakt nach dem Nachrücken prüfen …');
+             contact=await this.dockPower(approachSignal,true,baseline);
+           }
            if(contact){
              this.parkDockLidar?.();
              return {detail:'Ladekontakt bestätigt.',displacement:distance};
            }
            console.info(`Andocken: kein bestätigter Ladekontakt nach Versuch ${contactAttempts}/${contactLimit}`);
            if(contactAttempts===contactLimit)throw Error(`Nach ${contactLimit} Andockfahrten kein bestätigter Ladekontakt.`);
+           const stopped=this.pose;
+           if(this.hardwareUndock&&this.prepareDock&&stopped&&this.revision===map.id&&
+             Math.hypot(stopped.x-target.x,stopped.y-target.y)<.045&&Math.abs(wrap(stopped.heading-target.heading))<.15&&
+             !this.dockContact.connected&&this.power&&this.power.current>=.25&&Date.now()-this.power.observedAt<600&&
+             (this.state().telemetry.battery??0)>=17){
+             status('Kein Kontakt: aus der Station zurückfahren und neu ausrichten …');
+             distance+=(await this.undockOnOdometry(approachSignal)).distance;
+             await this.prepareDock(approachSignal);
+             await delay(1800,undefined,{signal:approachSignal});
+             // Facing away after the U-turn, make room for a new approach
+             // instead of pivoting again beside the station.
+             const away=this.pose;
+             if(away&&this.revision===map.id&&Math.cos(away.heading-entry.heading)<-.7){
+               const fresh=this.navigationMap(map);
+               for(const angle of [0,.2,-.2,.35,-.35]){
+                 const staging=dockPose({...entry,heading:entry.heading+angle},-.48);
+                 if(!segmentFree(fresh,staging,staging,.06)||!segmentFree(fresh,away,staging)||
+                   !segmentFree(fresh,staging,entry))continue;
+                 status('Platz zum Wenden: erneut auf die Anfahrt ausrichten …');
+                 distance+=await this.hardwareNavigation!(fresh,[staging],approachSignal,false);
+                 break;
+               }
+             }
+             continue;
+           }
            status('Kein Ladekontakt: LiDAR aufwecken und zum Startpunkt zurücksetzen …');
            await this.prepareDock?.(approachSignal);
            approachSignal.throwIfAborted();
@@ -860,7 +944,7 @@ export class Robot extends EventEmitter {
           this.charging=true;
           return {detail:'Ladekontakt in der Simulation bestätigt.',displacement};
         }
-        const contact=baseline&&await this.dockPower(signal,true);
+        const contact=baseline&&await this.dockPower(signal,true,baseline);
         if(contact){
           if(corner&&this.pose&&this.revision===map.id)this.pose={...target,heading:this.pose.heading};
           this.parkDockLidar?.();

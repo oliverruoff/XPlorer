@@ -124,6 +124,38 @@ test('confirmed dock request waits without moving and starts when a route opens'
   assert.equal(job.status,'completed',job.detail);
 });
 
+test('recorded docking seats once straight ahead on measured discharge before retreat',async t=>{
+  const robot=fixture(t,false);
+  const {store}=robot;
+  const {floor,grid}=store.revision(robot.revision!);
+  const start={x:0,y:0,heading:0},tip={x:.5,y:0,heading:0};
+  const map=store.saveDraft(floor,grid,[{
+    kind:'dock',name:'Kontakt',approach:tip,finalApproach:true,
+    recording:{start,trace:[{ms:0,pose:start},{ms:900,pose:tip}],steps:[{left:68,right:68,ms:900}]}
+  }]);
+  store.activate(floor,map.id);
+  robot.select(floor);
+  robot.pose=start;
+  robot.hardwareNavigation=async()=>{throw Error('Unexpected retreat');};
+  const power={voltage:12,current:.4,observedAt:Date.now()};
+  robot.power=power;
+  let runs=0;
+  t.mock.method(robot as unknown as {dockPower:()=>Promise<typeof power|null>},'dockPower',
+    async(_signal:AbortSignal,verify=false)=>verify&&runs===1?null:power);
+  robot.replayDockRecording=async(_map,recording)=>{
+    if(++runs===2){
+      assert.deepEqual(recording.start,tip);
+      assert.deepEqual(recording.trace.at(-1)?.pose,{...tip,x:.529});
+    }
+    robot.pose=recording.trace.at(-1)!.pose;
+    return runs===1?.5:.025;
+  };
+  robot.command('dock',{name:'Kontakt',revision:map.id});
+  while(robot.job!.status==='running')await delay(10);
+  assert.equal(robot.job!.status,'completed',robot.job!.detail);
+  assert.equal(runs,2);
+});
+
 test('recorded docking corrects a missed start and returns for a fifth contact attempt', {timeout:10_000},async t=>{
   const robot=fixture(t,false);
   const {store}=robot;

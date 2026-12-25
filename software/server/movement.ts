@@ -119,7 +119,11 @@ export class DockTraceReplay {
       if(!last||distance(last,point)>=.018||Math.abs(wrap(point.heading-last.heading))>=.085)this.points.push(point);
     }
     const end=trace.at(-1);
-    if(end&&this.points.length&&distance(this.points.at(-1)!,axle(end))>=.008)this.points.push(axle(end));
+    if(end&&this.points.length){
+      const tip=axle(end);
+      if(this.points.length>1&&distance(this.points.at(-1)!,tip)<.008)this.points[this.points.length-1]=tip;
+      else if(distance(this.points.at(-1)!,tip)>=.008)this.points.push(tip);
+    }
     if(this.points.length<2)throw Error('Keine ausreichende Bewegung in der Andockaufnahme.');
   }
 
@@ -141,7 +145,9 @@ export class DockTraceReplay {
         const lateral=Math.hypot(current.x-from.x-dx*fraction,current.y-from.y-dy*fraction);
         if(lateral>.055)throw Error('Andocken gestoppt: Roboter hat die aufgezeichnete Fahrspur verlassen.');
         const final=this.index===this.points.length-1;
-        if(pivot?Math.abs(headingError)<=.055:distance(current,target)<(final?.010:.013)||!final&&fraction>=.92){
+        const finish=final&&!pivot&&length>.005;
+        const along=finish?((target.x-current.x)*dx+(target.y-current.y)*dy)/length:Infinity;
+        if(pivot?Math.abs(headingError)<=.055:finish?along<=.004:distance(current,target)<(final?.010:.013)||!final&&fraction>=.92){
           this.index++;
           this.best=Infinity;
           continue;
@@ -159,14 +165,32 @@ export class DockTraceReplay {
           const follow=lookahead&&distance(target,lookahead)>.015&&
             Math.abs(wrap(lookahead.heading-target.heading))<.18&&
             direction*((lookahead.x-target.x)*Math.cos(target.heading)+(lookahead.y-target.y)*Math.sin(target.heading))>0;
-          const aim=follow?lookahead:target;
+          let aim=follow?lookahead:target;
+          // Avoid chasing individual encoder samples on a straight approach.
+          // Never look past a reversal or a recorded turn.
+          if(follow)for(let i=this.index+2;i<this.points.length;i++){
+            const next=this.points[i];
+            if(distance(current,next)>.095||Math.abs(wrap(next.heading-target.heading))>.10||
+              direction*((next.x-aim.x)*Math.cos(target.heading)+(next.y-aim.y)*Math.sin(target.heading))<.012)break;
+            aim=next;
+          }
           const bearing=wrap(Math.atan2(aim.y-current.y,aim.x-current.x)-(direction<0?Math.PI:0)-current.heading);
-          if(Math.abs(bearing)>.85){
+          if(finish){
+            // Hold the taught heading at the contacts. A few mm of lateral
+            // error would otherwise command a pivot as range approaches zero.
+            if(lateral>.025||Math.abs(headingError)>.20)throw Error('Andocken gestoppt: Ausrichtung am Ladekontakt verloren.');
+            const trim=Math.max(-8,Math.min(8,Math.round(headingError*60)));
+            left=direction*40-trim;
+            right=direction*40+trim;
+          }else if(Math.abs(bearing)>.85){
             right=Math.sign(bearing)*58;
             left=-right;
           }else{
             const speed=final?55:68;
-            const trim=Math.max(-18,Math.min(18,Math.round(bearing*42)));
+            // Blend in recorded yaw on straight legs so a small lateral
+            // offset cannot build up into a steep angle at the socket.
+            const steering=follow&&direction>0?bearing*32+headingError*16:bearing*42;
+            const trim=Math.max(-18,Math.min(18,Math.round(steering)));
             left=direction*speed-trim;
             right=direction*speed+trim;
           }
