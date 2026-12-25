@@ -187,16 +187,21 @@ flowchart TD
     M1 -->|Encoder Feedback| ESP
     M2 -->|Encoder Feedback| ESP
 
-    DOCK -->|5 V VIN| CHG
+    PWRPLUS[Unswitched positive splice]
+    PWRMINUS[Common return splice]
+    DOCK -->|12.6 V charger +| PWRPLUS
+    DOCK -->|Charger −| PWRMINUS
     USBIN --> CHG
-    CHG --> BMS
+    CHG -->|BAT+| PWRPLUS
+    CHG -->|BAT−| PWRMINUS
     BMS <--> BAT
-
-    BMS --> SW
-    SW --> INA
-    INA --> BUCK
-    INA --> MD1
-    INA --> MD2
+    BMS ---|P−| PWRMINUS
+    BMS <-->|P+ / IN+| INA
+    INA <-->|IN−| PWRPLUS
+    PWRPLUS --> SW
+    SW --> BUCK
+    SW --> MD1
+    SW --> MD2
 
     BUCK --> PI
 ```
@@ -253,7 +258,9 @@ Dimensions are in millimetres. Board footprints come from the supplied dimension
 
 ### Charging and wiring status
 
-The ADM199 sits at the rear edge with its onboard USB-C port accessible through the original slot. Pogo connects to VIN/GND IN. Use one charging source at a time and verify whether USB-C backfeeds the Pogo contacts. The listed ADM199-3S2A accepts 3–6 V. Verify the charger settings against the input power and confirm the BMS terminals and protection on the physical modules. [ADM199 manufacturer data](https://www.ww.adeept.com/li-ion-battery-charger-m-3s2a_p0415.html)
+The dock uses an external 12.6 V CC/CV charger for 3S Li-ion. The ADM199 still provides USB-C charging at the rear slot; its VIN/GND input is no longer wired to the dock. Pogo and ADM199 BAT+ connect to INA226 IN− alongside the main-switch input. Their negatives connect to HW-375 P−. HW-375 P+ connects to INA226 IN+, so the shunt measures net battery current with either source. See the [wiring diagram](docs/hardware/ina226-verdrahtung.svg).
+
+Use one source at a time. The Pogo contacts can be live from the battery, and the ADM199 output must tolerate external voltage when USB-C is unplugged. The listed ADM199-3S2A accepts 3–6 V at its input. [ADM199 manufacturer data](https://www.ww.adeept.com/li-ion-battery-charger-m-3s2a_p0415.html)
 
 | ESP32 function | GPIO |
 | --- | --- |
@@ -285,7 +292,7 @@ The viewer gives installed routing lengths. Plug clearance, cable radius, strain
 | Nominal Battery Voltage | 11.1 V |
 | Maximum Battery Voltage | 12.6 V |
 | Battery Capacity | TBD |
-| Charging Current | Verify on the actual ADM199 setup |
+| Charging Current | Depends on the 12.6 V dock charger or ADM199 setting; check the Pogo connector rating |
 | Logic Power Supply | 5 V DC |
 | DC-DC Converter Capacity | 5 A nominal module rating |
 | LiDAR Field of View | 360° nominal. The support poles may mask parts of the scan. |
@@ -298,7 +305,7 @@ The viewer gives installed routing lengths. Plug clearance, cable radius, strain
 | Audio Input | Omnidirectional USB microphone |
 | Video Input | CSI camera with a 39 × 39 mm board |
 | Connectivity | Wi-Fi and Bluetooth |
-| Charging Method | USB-C or magnetic Pogo contacts in the current design |
+| Charging Method | USB-C via ADM199 or external 12.6 V 3S charger via magnetic Pogo contacts |
 | Target Environment | Indoor |
 | Chassis Footprint | Approx. 225 × 225 mm |
 | Weight | TBD |
