@@ -11,6 +11,7 @@ test('arc requests are mirrored, forward-only and bounded',()=>{
       const [inside,outside]=pursuit(i/100,distance);
       assert.deepEqual(pursuit(-i/100,distance),[outside,inside]);
       assert.equal(outside,180);
+      assert.ok([126,144,162].includes(inside));
       assert.ok(inside>=126&&inside<outside&&inside<=previous);
       previous=inside;
     }

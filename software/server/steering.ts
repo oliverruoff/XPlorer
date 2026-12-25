@@ -56,9 +56,12 @@ export function localSpace(map:Revision,p:Pose){
   // around the axle. A stop is always permitted.
   function clear(left:number,right:number){
     if((!left&&!right)||!nearby.length)return true;
-    for(let i=1;i<=4;i++){
-      const a=p.heading+Math.sign(right-left)*.32*i/4;
-      const d=(left===right?Math.sign(left)*.045*i/4:0)-offset;
+    // At 132 mm/s a pivot sweeps about 0.8 rad over a stale-scan
+    // interval plus braking. Keep the angular sampling step at 0.08 rad.
+    const steps=left*right<0?10:4;
+    for(let i=1;i<=steps;i++){
+      const a=p.heading+Math.sign(right-left)*.08*i;
+      const d=(left===right?Math.sign(left)*.045*i/steps:0)-offset;
       if(gap(ax+d*Math.cos(a),ay+d*Math.sin(a))<clearance-1e-9)return false;
     }
     return true;

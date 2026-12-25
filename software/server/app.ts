@@ -319,7 +319,8 @@ export async function createApp(options:Options) {
               throw Error('Ladefahrt gestoppt: Sensor- oder Antriebsausfall.');
             const pose=robot.revision===map.id?robot.pose:null;
             if(!pose)throw Error('Navigation gestoppt: Positionskontinuität verloren.');
-            if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)return {scan,wheels,pose,jumps:publishedJumps};
+            if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)
+              return {scan,wheels,pose,jumps:publishedJumps,fused:localization.mode(Date.now())==='fused'};
             navigationDuty=[0,0];
             if(performance.now()>=deadline){
               const now=Date.now();

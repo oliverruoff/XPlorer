@@ -124,7 +124,8 @@ test('confirmed dock request waits without moving and starts when a route opens'
   assert.equal(job.status,'completed',job.detail);
 });
 
-test('recorded docking seats once straight ahead on measured discharge before retreat',async t=>{
+for(const ack of ['accepted','lost with contact','lost without contact'])
+test(`recorded docking seats once on measured discharge: ${ack}`,async t=>{
   const robot=fixture(t,false);
   const {store}=robot;
   const {floor,grid}=store.revision(robot.revision!);
@@ -141,18 +142,19 @@ test('recorded docking seats once straight ahead on measured discharge before re
   robot.power=power;
   let runs=0;
   t.mock.method(robot as unknown as {dockPower:()=>Promise<typeof power|null>},'dockPower',
-    async(_signal:AbortSignal,verify=false)=>verify&&runs===1?null:power);
+    async(_signal:AbortSignal,verify=false)=>verify&&(runs===1||ack==='lost without contact')?null:power);
   robot.replayDockRecording=async(_map,recording)=>{
     if(++runs===2){
       assert.deepEqual(recording.start,tip);
       assert.deepEqual(recording.trace.at(-1)?.pose,{...tip,x:.529});
+      if(ack!=='accepted')throw Error('Motorbefehl nicht bestätigt.');
     }
     robot.pose=recording.trace.at(-1)!.pose;
     return runs===1?.5:.025;
   };
   robot.command('dock',{name:'Kontakt',revision:map.id});
   while(robot.job!.status==='running')await delay(10);
-  assert.equal(robot.job!.status,'completed',robot.job!.detail);
+  assert.equal(robot.job!.status,ack==='lost without contact'?'blocked':'completed',robot.job!.detail);
   assert.equal(runs,2);
 });
 

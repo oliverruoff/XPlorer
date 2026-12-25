@@ -27,9 +27,9 @@ export function pursuit(error:number,remaining:number):[number,number] {
   const curvature=2*Math.sin(Math.abs(error))/Math.min(.55,remaining);
   const ratio=Math.min(.25,halfTrack*curvature);
   const outer=driveSpeeds.fast.maxDuty;
-  // Quantize the inside wheel so millimetre pose noise cannot vary PWM
-  // on every tick. Fine steps let shallow curves start with less speed difference.
-  const step=9;
+  // The ROS bridge accepts only 108/126/144/162 opposite the outer 180.
+  // Quantize before checking the swept arc, not when sending the command.
+  const step=18;
   const inner=Math.max(126,outer-step*Math.max(1,Math.round(outer*2*ratio/(1+ratio)/step)));
   return error>0?[inner,outer]:[outer,inner];
 }
@@ -197,7 +197,7 @@ type NavigationIO={
   avoid?:(map:Revision,start:Pose,path:Pose[])=>Pose[];
   floorPhoto?:(at:Pose,stop:AbortSignal)=>Promise<{observe:(start:Pose,encoder:Pose,fix:Pose)=>Promise<void>}|null>;
   failure?:{goal:Pose;error:Error};
-  read:()=>Promise<{wheels:WheelSample;scan:ScanSample;pose?:Pose;jumps?:number}>;
+  read:()=>Promise<{wheels:WheelSample;scan:ScanSample;pose?:Pose;jumps?:number;fused?:boolean}>;
   drive:(left:number,right:number)=>void;
   pose:(pose:Pose)=>void;
   observe?:Observe;
@@ -246,13 +246,14 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
         if(!escape)throw new Error(`${failure.message} · Kein ausreichend sichtbarer, freier LiDAR-Ausweg.`);
         const turned=exitPose(pose,{turn:escape.turn});
         io.route?.([pose,turned,exitPose(turned,{distance:-escape.travel})]);
-        if(escape.turn)await driveEscapeStep(map,track,signal,stopped,{turn:escape.turn});
-        const aligned=await escapeSample(track,signal);
-        // The stopping sweep allows a small overshoot. Recheck the entire
-        // straight leg from the actual stopped pose before commanding motion.
-        if(distance(aligned.pose,turned)>.035||Math.abs(wrap(aligned.pose.heading-turned.heading))>.085)
-          throw Error('LiDAR-Ausweichfahrt gestoppt: Drehziel nicht sicher erreicht.');
         try{
+          if(escape.turn)await driveEscapeStep(map,track,signal,stopped,{turn:escape.turn});
+          const aligned=await stationaryEscapeSample(track,signal);
+          // A short pivot can already open a route. Never execute the
+          // previously planned translation from a different heading.
+          if(aligned.jumps!==stopped.jumps)throw Error('LiDAR-Ausweichfahrt: Position korrigiert.');
+          if(distance(aligned.pose,turned)>.035||Math.abs(wrap(aligned.pose.heading-turned.heading))>.085)
+            throw new EscapeTrackDeviation(0);
           displaced+=await driveEscapeStep(map,track,signal,aligned,{distance:-escape.travel});
         }catch(error){
           if(!(error instanceof EscapeTrackDeviation))throw error;
@@ -260,6 +261,7 @@ export async function driveRoute(map:Revision,start:Pose,path:Pose[],signal:Abor
           failure=error;
         }
         const settled=await stationaryEscapeSample(track,signal);
+        if(settled.jumps!==stopped.jumps)throw Error('LiDAR-Ausweichfahrt: Position korrigiert.');
         track.pose(settled.pose);
         live.update(settled.scan,pose);
         const next=await replanCorridor(live.map,pose,goal,.22,signal);
@@ -791,7 +793,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
         if(pivotRecovery) pivotRecovery.until+=paused;
         if(retry) retry.until+=paused;
       }
-       const {scan,wheels,pose:estimate,jumps}=await io.read();
+       const {scan,wheels,pose:estimate,jumps,fused}=await io.read();
        if(jumps!==initialJumps&&estimate){
          drive(0,0,'LiDAR-Positionskorrektur');
          if(io.straightOnly||!goal)throw Error('Streckenfahrt gestoppt: LiDAR hat die Startposition korrigiert.');
@@ -1061,7 +1063,13 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       const clearNext=!final&&remaining<.10&&segmentFree(map,pose,targets[index+1]);
       // Hysteresis: a small localization correction during the final pivot
       // must not send us back toward a point only centimetres away.
-       aligning=align&&remaining<=Math.min(positionTolerance,aligning?.039:.024);
+       // Reserve the LiDAR offset caused by the allowed heading error.
+       // Otherwise a small scan correction can send the axle past the
+       // target and trigger an entire extra revolution to approach it again.
+       const arrivalRadius=io.preciseArrival?positionTolerance:
+         Math.max(.024,positionTolerance-lidarBehindAxle*headingTolerance);
+       aligning=align&&remaining<=Math.min(positionTolerance,aligning?positionTolerance:arrivalRadius)&&
+         (distance(target,pose)<=positionTolerance||Math.abs(wrap(target.heading-pose.heading))>headingTolerance);
       const arrived=align?aligning:final?remaining<=positionTolerance:clearNext||remaining<.022;
       const reference=!align&&remaining<.19?pose:axle;
       const bearing=Math.atan2(aim.y-reference.y,aim.x-reference.x);
@@ -1080,7 +1088,7 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
        const heading=arrived?target.heading:finishStraight||straightAhead?pose.heading:local.steering(bearing,remaining);
       const delta=wrap(heading-pose.heading);
       let error:number=bend?.error??(align&&remaining<.1?local.alignment(delta):delta);
-       const aligned=align&&(arrived||settling)&&Math.abs(wrap(target.heading-pose.heading))<=headingTolerance&&distance(target,pose)<=positionTolerance;
+       const aligned=align&&Math.abs(wrap(target.heading-pose.heading))<=headingTolerance&&distance(target,pose)<=positionTolerance;
       if(aligned||arrived&&!align) {
         drive(0,0,final?'Ziel':'Wegpunkt');
         assist=null;
@@ -1196,7 +1204,11 @@ async function runRoute(base:Revision,start:Pose,path:Pose[],signal:AbortSignal,
       if(ramp&&now-lastRolling<=100&&!turning&&!arc&&!bending&&!retry&&!assist&&!protectedPath&&!rugs.length&&
         forwardDuty>0&&motion==='forward'&&stalledFor<200&&duty===driveSpeeds.fast.maxDuty){
         const accelerating=rolling&&forwardDuty===driveSpeeds.slow.maxDuty;
-        const compulsoryStop=sinceFix>=.72;
+        // lastFix tracks the wheel-only fallback. With continuous fusion
+        // it stays at zero even when LiDAR fixes arrive throughout the leg.
+        const cruise=fused&&estimate&&!io.preciseArrival&&remaining>.50&&Math.abs(error)<=.12&&
+          rollingClear(pose)&&!scanObstruction(scan,null,driveSpeeds.fast.maxDuty);
+        const compulsoryStop=sinceFix>=.72&&!cruise;
         if(accelerating||compulsoryStop)duty=driveSpeeds.normal.maxDuty;
       }
       // When reducing speed, still protect the stopping distance of the last command.

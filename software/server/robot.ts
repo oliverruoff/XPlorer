@@ -807,14 +807,22 @@ export class Robot extends EventEmitter {
              const tip={...start,x:start.x+.029*Math.cos(start.heading),y:start.y+.029*Math.sin(start.heading)};
              status('Kein Kontakt: gerade bis zum Ladekontakt nachrücken …');
              const until=performance.now()+900;
-             distance+=await this.replayDockRecording(map,{start,steps:[],trace:[{ms:0,pose:start},{ms:725,pose:tip}]},
-               approachSignal,()=>{
-                 const sample=this.power;
-                 return performance.now()>=until||!sample||Date.now()-sample.observedAt>=600||
-                   sample.observedAt>loaded.observedAt&&possibleDockContact(sample,loaded,this.chargingSettings);
-               });
+             let stopped:Error|undefined;
+             try{
+               distance+=await this.replayDockRecording(map,{start,steps:[],trace:[{ms:0,pose:start},{ms:725,pose:tip}]},
+                 approachSignal,()=>{
+                   const sample=this.power;
+                   return performance.now()>=until||!sample||Date.now()-sample.observedAt>=600||
+                     sample.observedAt>loaded.observedAt&&possibleDockContact(sample,loaded,this.chargingSettings);
+                 });
+             }catch(error){
+               if(!(error instanceof Error)||error.message!=='Motorbefehl nicht bestätigt.')throw error;
+               stopped=error;
+               if(this.pose)distance+=Math.hypot(this.pose.x-start.x,this.pose.y-start.y);
+             }
              status('Ladekontakt nach dem Nachrücken prüfen …');
              contact=await this.dockPower(approachSignal,true,baseline);
+             if(stopped&&!contact)throw stopped;
            }
            if(contact){
              this.parkDockLidar?.();

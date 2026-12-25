@@ -121,6 +121,28 @@ test('near an obstacle the long leg starts at normal duty and accelerates once c
   assert.deepEqual([...commands],[144,180,0]);
 });
 
+test('only fresh fusion sustains cruise past the wheel-only slowdown on an open leg',async()=>{
+  const start={x:-1,y:0,heading:0};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  for(const fused of [false,true]){
+    const controller=new AbortController();
+    const commands:number[]=[];
+    await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
+      async read(){
+        const observedAt=Date.now(),pose={...start,x:start.x+commands.length*.02};
+        return {pose,fused,scan:{ranges:Array(360).fill(4),yaw:0,observedAt},
+          wheels:{left:0,right:0,observedAt,pose:{...pose,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+      },
+      drive(left,right){
+        if(!left&&!right)return;
+        commands.push(left);
+        if(commands.length===40)controller.abort();
+      },pose(){}
+    },false),{name:'AbortError'});
+    assert.equal(commands.at(-1),fused?180:144);
+  }
+});
+
 test('a moving robot keeps driving through a small heading error in a clear corridor',async()=>{
   const start={x:0,y:0,heading:0};
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
@@ -248,7 +270,7 @@ test('a drifting optional retreat stops and rechecks the forward route',async()=
   assert.ok(resumed);
 });
 
-test('a live map detour waits for a new scan',async()=>{
+test('a live map detour waits for three distinct scans and a persistent blockage',async()=>{
   const start={x:0,y:0,heading:0};
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
   const controller=new AbortController();
@@ -256,7 +278,7 @@ test('a live map detour waits for a new scan',async()=>{
   await assert.rejects(driveRoute(map,start,[{...start,x:1}],controller.signal,{
     async read() {
       reading++;
-      const observedAt=reading<5?1:2;
+      const observedAt=reading<5?1:reading<10?2:3;
       const ranges=Array.from({length:360},()=>2);
       ranges[180]=.5;
       return {scan:{ranges,yaw:0,observedAt},
@@ -271,7 +293,7 @@ test('a live map detour waits for a new scan',async()=>{
       controller.abort();
     }
   },false),{name:'AbortError'});
-  assert.equal(replannedAt,5);
+  assert.equal(replannedAt,10);
 });
 
 test('LAN flow covers map revisions, motion ownership and provider failure',async()=>{
