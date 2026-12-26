@@ -1,22 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage} from '../software/server/battery.ts';
+import {BatteryEstimate,DockContact,VoltageChargingEstimate,batteryCharge,estimateVoltageRuntime,forecastVoltage,possibleDockContact} from '../software/server/battery.ts';
 import {defaultCharging} from '../software/server/schema.ts';
 
-test('zero current after restart needs station evidence and a powered LiDAR',()=>{
-  for(const lowLoad of [true,false])for(const atStation of [true,false]){
+test('only current into the pack counts, including tiny charge without a voltage edge',()=>{
+  for(const lowLoad of [true,false])for(const current of [0,.003,.6,-.001,-.3]){
     const dock=new DockContact();
-    for(let i=1;i<=8;i++)dock.update({current:.003,voltage:12.45,observedAt:i*400},false,defaultCharging,lowLoad,undefined,atStation);
-    assert.equal(dock.connected,!lowLoad&&atStation);
-  }
-});
-
-test('full pack requires sustained near-zero draw and voltage rise after a loaded approach',()=>{
-  const baseline={observedAt:100,current:.6,voltage:12.1};
-  for(const [current,voltage,expected] of [[.01,12.5,true],[.12,12.5,false],[.01,12.2,false]] as const){
-    const dock=new DockContact();
-    for(let i=1;i<=8;i++)dock.update({current,voltage,observedAt:400*i},false,defaultCharging,true,baseline);
-    assert.equal(dock.connected,expected);
+    const sample={current,voltage:12.5,observedAt:0};
+    assert.equal(possibleDockContact(sample),current<0);
+    for(let i=1;i<=8;i++)dock.update({...sample,observedAt:i*400},false,defaultCharging,lowLoad);
+    assert.equal(dock.connected,current<0);
   }
 });
 
@@ -34,7 +27,7 @@ test('dock contact rejects load drops even when voltage rebounds and the robot s
   assert.equal(dock.connected,false);
 });
 
-test('LiDAR discharge preserves verified contact until a quiet measurement confirms separation',()=>{
+test('discharge interrupts confirmation and clears charging even with LiDAR on',()=>{
   const dock=new DockContact();
   let observedAt=0;
   const readings=(currents:number[],lowLoad:boolean)=>{
@@ -44,13 +37,12 @@ test('LiDAR discharge preserves verified contact until a quiet measurement confi
     }
   };
   readings([-.03,-.028,.05,-.03,-.025,-.024],true);
+  assert.equal(dock.connected,false);
+  readings([-.03,-.03,-.03],true);
   assert.equal(dock.connected,true);
-  dock.update(null,false);
   readings([.11,.12,.17,.12,.115,.12],false);
-  assert.equal(dock.connected,true);
-  readings([.61,.62,.60,.63,.61,.62],false);
   assert.equal(dock.needsLowLoadCheck,true);
-  assert.equal(dock.connected,true);
+  assert.equal(dock.connected,false);
   dock.update(null,false);
   readings([.44,.43,.42,.44,.41,.43],true);
   assert.equal(dock.connected,false);

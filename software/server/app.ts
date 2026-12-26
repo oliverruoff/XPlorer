@@ -12,7 +12,7 @@ import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
 import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TrainedWake,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {hasLidarRanges,legacyDriveLimit,lidarRangeTimeoutMs,limitWheelDuty,mappingRequest,navigationFault,odometryFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type ScanSample,type WheelSample} from './hardware.ts';
-import {LocalizationEstimator} from './localization.ts';
+import {LocalizationEstimator,StationaryRecovery} from './localization.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
 import {defaultDriveSpeed,driveSpeedOptions,driveSpeeds,joystickWheelDuty,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
@@ -179,7 +179,16 @@ export async function createApp(options:Options) {
       if(dockPose){
         if(encoders&&encoders.pose?.segment===dockPose.origin.segment&&!odometryFault(encoders,now))
           robot.pose=dockOdometryPose(dockPose.start,dockPose.origin,encoders);
-      }else robot.pose=localization.predict(encoders,sample,now);
+      }else {
+        const previous=robot.pose;
+        robot.pose=localization.predict(encoders,sample,now);
+        if(previous&&!robot.pose&&activeDrive&&!activeDrive.corner&&!activeDrive.dockExit&&
+           (robot.job?.action==='navigate-point'||robot.job?.action==='navigate-to')){
+          navigationDuty=[0,0];
+          // A restarted encoder segment must pass a new standstill check before global matching.
+          activeDrive.refresh=new NavigationRefresh();
+        }
+      }
      if(localization.jumps!==publishedJumps){
        publishedJumps=localization.jumps;
        navigationDuty=[0,0];
@@ -243,6 +252,10 @@ export async function createApp(options:Options) {
     const areas=learnFloor?patches(robot.store,map.id):[];
     let commandedMotion=false;
     const docking=robot.job?.action==='dock';
+    const recoverable=robot.job?.action==='navigate-point'||robot.job?.action==='navigate-to';
+    let search:StationaryRecovery|undefined;
+    const savedMap=robot.store.revision(map.id);
+    const locating='Position verloren – suche Standort per LiDAR …';
     const run:NonNullable<typeof activeDrive>={stopRequired:false,stoppedAt:0,refresh:new NavigationRefresh(),corner:!!(corner||dockFootprint),dockExit:!!dockExit};
     if(run.corner||dockExit)localization.discardCorrection();
     activeDrive=run;
@@ -305,7 +318,8 @@ export async function createApp(options:Options) {
           return choice;
         }:undefined,
         read:async()=>{
-          const since=Date.now(),deadline=performance.now()+3000;
+          const recoverySeconds=45;
+          const since=Date.now(),deadline=performance.now()+(recoverable?recoverySeconds*1000:3000);
           for(;;){
             signal.throwIfAborted();
             if(robot.job?.status==='paused'){await robot.waitForNavigation(signal);continue;}
@@ -320,7 +334,35 @@ export async function createApp(options:Options) {
             if((run.corner||dockExit)&&commandedMotion&&(run.refresh.pending||!wheels?.velocityMode))
               throw Error('Ladefahrt gestoppt: Sensor- oder Antriebsausfall.');
             const pose=robot.revision===map.id?robot.pose:null;
-            if(!pose)throw Error('Navigation gestoppt: Positionskontinuität verloren.');
+            if(!pose){
+              navigationDuty=[0,0];
+              if(!recoverable||robot.revision!==map.id||run.corner||dockExit)
+                throw Error('Navigation gestoppt: Positionskontinuität verloren.');
+              if(!search){
+                search=new StationaryRecovery();
+                console.info('Navigation: Standortsuche im Stand');
+                if(robot.job){robot.job.detail=locating;robot.emit('change');}
+              }
+              if(performance.now()>=deadline)throw Error(`Navigation gestoppt: Position innerhalb von ${recoverySeconds} s nicht sicher bestätigt.`);
+              if(driveReady&&wheels?.curveReady&&scan&&!run.stopRequired&&!wasDriving&&!drivePending&&
+                 run.refresh.ready(wheels,scan,Math.max(since,run.stoppedAt))){
+                const fix=search.check(savedMap,wheels,scan,Date.now());
+                if(fix){
+                  localization.anchor(fix,map.id,wheels,Date.now());
+                  robot.pose=publishedPose=fix;
+                  publishedJumps=++localization.jumps;
+                  robot.resetLocationEvidence();
+                  search.reset();
+                  search=undefined;
+                  if(robot.job?.detail===locating)delete robot.job.detail;
+                  console.info('Navigation: Position bestätigt, plane Route neu');
+                  robot.emit('change');
+                  return {scan,wheels,pose:fix,jumps:publishedJumps,fused:true};
+                }
+              }else search.reset();
+              await delay(15,undefined,{signal});
+              continue;
+            }
             if(!run.refresh.pending&&driveReady&&!run.stopRequired&&scan&&wheels?.curveReady)
               return {scan,wheels,pose,jumps:publishedJumps,fused:localization.mode(Date.now())==='fused'};
             navigationDuty=[0,0];
@@ -351,7 +393,7 @@ export async function createApp(options:Options) {
           robot.emit('change');
         },
         waitForResume:()=>robot.waitForNavigation(signal)
-      },alignAtGoal,robot.store.revision(map.id).grid);
+      },alignAtGoal,savedMap.grid);
        if((docking||dockExit)&&commandedMotion){
         const stoppedAfter=Date.now();
         await waitForHub(()=>!drivePending&&!wasDriving&&!run.stopRequired&&!!wheels&&wheels.observedAt>stoppedAfter&&
@@ -361,6 +403,8 @@ export async function createApp(options:Options) {
       return displacement;
     } finally {
       navigationDuty=[0,0];
+      search?.reset();
+      if(robot.job?.detail===locating)delete robot.job.detail;
       activeDrive=null;
     }
   };

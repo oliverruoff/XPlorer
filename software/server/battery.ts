@@ -106,10 +106,9 @@ export function estimateVoltageRuntime(samples:PowerSample[],now=Date.now()) {
   return Math.round(Math.max(0,(trend.level-batteryVoltageRange.empty)/-trend.slope));
 }
 
-export function possibleDockContact(sample:PowerSample,baseline:PowerSample,settings:ChargingSettings) {
-  // Positive shunt current flows out of the pack.
-  return sample.current<=-settings.netChargeAmps||settings.detectUnderLoad&&
-    baseline.current-sample.current>=settings.currentDropAmps&&sample.voltage-baseline.voltage>=settings.voltageRise;
+export function possibleDockContact(sample:PowerSample) {
+  // The shunt counts discharge as positive, so charge current is -current.
+  return sample.voltage>0&&Number.isFinite(sample.current)&&-sample.current>0;
 }
 
 export class DockContact {
@@ -117,44 +116,29 @@ export class DockContact {
   needsLowLoadCheck=false;
   private readings:PowerSample[]=[];
 
-  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,lowLoad=true,approachBaseline?:PowerSample,atStation=false) {
+  update(sample:PowerSample|null,moving:boolean,settings:ChargingSettings=defaultCharging,lowLoad=true) {
     if(!sample||moving||!(sample.voltage>0)||!Number.isFinite(sample.current)) {
       this.readings=[];
       this.needsLowLoadCheck=false;
+      this.connected=false;
       return false;
     }
     const last=this.readings.at(-1);
     if(last&&sample.observedAt<=last.observedAt)return false;
-    if(last&&sample.observedAt-last.observedAt>1500)this.readings=[];
+    if(last&&sample.observedAt-last.observedAt>1500){
+      this.readings=[];
+      this.connected=false;
+    }
+    if(!possibleDockContact(sample))this.connected=false;
     this.readings.push(sample);
     this.needsLowLoadCheck=false;
     const cutoff=sample.observedAt-settings.confirmSeconds*1000;
     while(this.readings.length>4&&this.readings[1].observedAt<=cutoff)this.readings.shift();
     if(this.readings.length<4||this.readings[0].observedAt>cutoff)return false;
 
-    // Load removal can change the magnitude of discharge, but cannot feed
-    // current into the pack. Allow occasional background load spikes.
-    const enough=(matches:(reading:PowerSample)=>boolean)=>this.readings.filter(matches).length>=.75*this.readings.length;
-    // On this robot, LiDAR-on current is typically ~0.12 A on the
-    // station and ~0.62 A away. Use the separation only to request a test.
-    this.needsLowLoadCheck=!lowLoad&&enough(reading=>this.connected?reading.current>=.35:reading.current<.25);
-    if(this.connected){
-      // The unpowered station measurement was ~0.40–0.46 A with LiDAR
-      // off; small positive draws can still occur while docked.
-      if(lowLoad&&enough(reading=>reading.current>=.25))this.connected=false;
-      return false;
-    }
-    // At charge termination the station supplies the electronics while the
-    // pack current approaches zero. Only test this after a measured approach.
-    const full=approachBaseline&&settings.detectUnderLoad&&lowLoad&&approachBaseline.current>=.35&&
-      this.readings.every(r=>r.observedAt>approachBaseline.observedAt&&r.voltage>=12.35&&
-        r.voltage-approachBaseline.voltage>=settings.voltageRise&&r.current<=.025&&
-        approachBaseline.current-r.current>=settings.currentDropAmps);
-    // After a restart there is no approach baseline. Require a localized
-    // station and sustained negligible battery draw with the LiDAR running.
-    const supplied=atStation&&!lowLoad&&settings.detectUnderLoad&&
-      this.readings.every(r=>r.voltage>=12.35&&Math.abs(r.current)<=.025);
-    if(!supplied&&!full&&!enough(reading=>reading.current<=-settings.netChargeAmps))return false;
+    // Low discharge can request a quieter measurement, never confirm contact.
+    this.needsLowLoadCheck=!lowLoad&&this.readings.every(r=>r.current>=0&&r.current<.25);
+    if(this.connected||!this.readings.every(possibleDockContact))return false;
     this.connected=true;
     return true;
   }

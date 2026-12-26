@@ -48,6 +48,37 @@ test('body-fixed LiDAR echo mask still detects an obstacle along the same ray',(
   assert.equal(scanObstruction(scan,null),null);
 });
 
+test('a recovered position replans to the original goal before resuming drive',async()=>{
+  const start={x:0,y:0,heading:0},fix={...start,x:.2},goal={...start,x:1};
+  const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};
+  const controller=new AbortController();
+  let reading=0,replanned=false,moved=false;
+  await assert.rejects(driveRoute(map,start,[goal],controller.signal,{
+    async read(){
+      const observedAt=++reading;
+      assert.ok(reading<30);
+      return {pose:reading===1?start:fix,jumps:reading===1?0:1,
+        scan:{ranges:Array(360).fill(2),yaw:0,observedAt},
+        wheels:{left:0,right:0,observedAt,pose:{x:0,y:0,yaw:0,track:.18,calibrated:true,segment:'test'}}};
+    },
+    route(points){
+      assert.deepEqual(points[0],fix);
+      assert.equal(points.at(-1)?.x,goal.x);
+      assert.equal(points.at(-1)?.y,goal.y);
+      replanned=true;
+    },
+    drive(left,right){
+      if(left||right){
+        assert.ok(replanned);
+        moved=true;
+        controller.abort();
+      }
+    },
+    pose(){}
+  },false),{name:'AbortError'});
+  assert.ok(moved);
+});
+
 test('navigation waits through a transient obstruction and resumes after two new clear scans',async()=>{
   const start={x:0,y:0,heading:0};
   const map={id:'map',floor:'Ground Floor',grid:demoGrid(),annotations:[]};

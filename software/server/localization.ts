@@ -7,6 +7,58 @@ const wrap=(angle:number)=>Math.atan2(Math.sin(angle),Math.cos(angle));
 const sinc=(angle:number)=>Math.abs(angle)<1e-6?1:Math.sin(angle)/angle;
 const distance=(a:Pose,b:Pose)=>Math.hypot(a.x-b.x,a.y-b.y);
 
+// Only feed scans after the drive has acknowledged stop and the wheels are still.
+export class StationaryRecovery {
+  private worker:Worker|null=null;
+  private previous:Pose|null=null;
+  private confirmed:Pose|null=null;
+  private last=-Infinity;
+  private busy=false;
+  private parked?:WheelSample;
+
+  reset(){
+    if(this.worker)void this.worker.terminate();
+    this.worker=null;
+    this.previous=this.confirmed=null;
+    this.parked=undefined;
+    this.last=-Infinity;
+    this.busy=false;
+  }
+
+  check(map:Revision,w:WheelSample,s:ScanSample,now:number):Pose|null {
+    const p=this.parked;
+    if(odometryFault(w,now)||!w.motorDuty?.every(d=>d===0)||s.yaw===null||
+       s.observedAt>now||now-s.observedAt>=300||
+       p&&(w.left!==p.left||w.right!==p.right||w.pose?.segment!==p.pose?.segment)){
+      this.reset();
+      return null;
+    }
+    if(this.last!==-Infinity&&now-this.last>3500)this.reset();
+    this.parked=w;
+    if(this.confirmed)return this.confirmed;
+    if(this.busy||s.observedAt<=this.last)return null;
+    const first=!this.worker;
+    const worker=this.worker??=new Worker(new URL('./localization-worker.ts',import.meta.url));
+    if(first){
+      worker.on('error',error=>console.warn('Navigation: Standortsuche',error.message));
+      worker.on('exit',()=>{if(this.worker===worker)this.reset();});
+    }
+    this.last=s.observedAt;
+    this.busy=true;
+    worker.once('message',({hit,global})=>{
+      if(this.worker!==worker)return;
+      this.busy=false;
+      const prior=this.previous;
+      const pose:Pose|null=global&&hit?.score>=.68?hit.pose:null;
+      this.previous=pose;
+      if(pose&&prior&&distance(prior,pose)<=.15&&Math.abs(wrap(prior.heading-pose.heading))<=.13)
+        this.confirmed=pose;
+    });
+    worker.postMessage({grid:first?map.grid:undefined,scan:s,recovery:true});
+    return null;
+  }
+}
+
 export class LocalizationEstimator {
   pose:Pose|null=null;
   revision:string|null=null;

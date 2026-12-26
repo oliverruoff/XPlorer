@@ -657,26 +657,20 @@ function App() {
             placeholder="Unbekannt" defaultValue={state.telemetry.capacityAh??''}/></label>
         </SettingsForm>}
         {state?.chargingSettings&&<div className="energy-settings"><h3>Ladungserkennung</h3>
-          <p>Der Ladekontakt wird durch Strom in den Akku bestätigt. Bei laufendem LiDAR kann der Akku trotz Ladekontakt Strom abgeben.</p>
+          <p>Der Roboter meldet „Lädt“, wenn während der gesamten Bestätigungsdauer Strom in den Akku fließt.</p>
           <SettingsForm key={JSON.stringify(state.chargingSettings)} save={async fields=>{
               await api('charging/settings',{
-                netChargeAmps:Number(fields.get('netChargeAmps')),
                 detectUnderLoad:fields.has('detectUnderLoad'),
-                currentDropAmps:Number(fields.get('currentDropAmps')),
-                voltageRise:Number(fields.get('voltageRise')),
                 confirmSeconds:Number(fields.get('confirmSeconds')),
                 relieveSound:fields.has('relieveSound')
               });
            }}>
             <div className="settings-cards">
              <fieldset><legend>Bestätigung</legend>
-              <label>Strom in den Akku ab <input type="number" name="netChargeAmps" required min=".01" max="5" step=".01" defaultValue={state.chargingSettings.netChargeAmps}/> A</label>
               <label>Bestätigungsdauer <input type="number" name="confirmSeconds" required min="1" max="8" step=".1" defaultValue={state.chargingSettings.confirmSeconds}/> s</label>
              </fieldset>
               <fieldset><legend>Letzte Andockstrecke</legend>
-                <p>Strom- und Spannungsflanken können die Fahrt anhalten; sie bestätigen den Kontakt nicht.</p>
-               <label>Entladestrom sinkt um mindestens <input type="number" name="currentDropAmps" required min=".05" max="5" step=".01" defaultValue={state.chargingSettings.currentDropAmps}/> A</label>
-               <label>Akkuspannung steigt gleichzeitig um mindestens <input type="number" name="voltageRise" required min=".05" max="2" step=".01" defaultValue={state.chargingSettings.voltageRise}/> V</label>
+                <p>Der laufende LiDAR kann mehr Strom verbrauchen, als die Station liefert.</p>
                 <label><input type="checkbox" name="detectUnderLoad" defaultChecked={state.chargingSettings.detectUnderLoad}/> LiDAR im Stand für die Kontaktprüfung pausieren</label>
              </fieldset>
             </div>

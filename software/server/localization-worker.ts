@@ -9,7 +9,7 @@ parentPort!.on('message',({grid,scan,estimate,recovery,nearDock}:{
 })=>{
   if(grid)matcher=scanMatcher(grid,true);
   const global=recovery?matcher?.(scan):null;
-  const local=global&&!nearDock?null:matcher?.(scan,estimate);
+  const local=!estimate||global&&!nearDock?null:matcher?.(scan,estimate);
   if(nearDock&&global&&local&&local.score>=.80&&local.score>=global.score-.02&&
     Math.hypot(global.pose.x-estimate.x,global.pose.y-estimate.y)>.6&&
     Math.hypot(local.pose.x-estimate.x,local.pose.y-estimate.y)<.12&&
