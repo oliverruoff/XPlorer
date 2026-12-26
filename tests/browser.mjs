@@ -237,11 +237,28 @@ try {
   voiceEvent('voice-transcript','Schau mal nach links');
   await heard.getByTitle('Schau mal nach links').waitFor();
   assert.equal(await heard.getAttribute('data-listening'),'false');
+  await button('Chat leeren').click();
+  assert.equal(await page.locator('.easy-conversation').count(),0);
   await button('Kamera vergrößern').click();
   await page.locator('.easy-map.mini').waitFor();
   await button('Karte vergrößern').click();
   assert.equal(await button('Steuerung').getAttribute('aria-expanded'),'false');
   await page.locator('#easy-controls .drive-key-up').waitFor({state:'attached',timeout:5000});
+  await button('Joystick').click();
+  const speedPicker=page.getByRole('group',{name:'Joystick-Geschwindigkeit'});
+  assert.equal(await speedPicker.getByText('Langsam').getAttribute('aria-pressed'),'true');
+  await speedPicker.getByText('Normal').click();
+  assert.equal(await speedPicker.getByText('Normal').getAttribute('aria-pressed'),'true');
+  const grip=page.locator('.stick-grip');
+  await grip.scrollIntoViewIfNeeded();
+  const stick=await grip.boundingBox();
+  await page.mouse.move(stick.x+30,stick.y+30);
+  await page.mouse.down();
+  await page.mouse.move(stick.x+30,stick.y-12);
+  await waitUntil(()=>robot.state().lease);
+  await page.mouse.up();
+  await waitUntil(()=>!robot.state().lease);
+  await button('Joystick').click();
   for(const key of ['w','ArrowUp']){
     await page.keyboard.down(key);
     await page.waitForFunction(()=>document.querySelector('#easy-controls .drive-key-up')?.dataset.pressed==='true');
@@ -462,7 +479,7 @@ try {
   assert.deepEqual(robot.dockingSettings,{lowBatteryEnabled:true,batteryPercent:25,idleEnabled:true,idleMinutes:35});
   await page.getByText('Einstellungen gespeichert.',{exact:true}).waitFor();
   assert.equal(await saveSettings.isDisabled(),true);
-  await page.getByText('Sprache und Weckwörter',{exact:true}).click();
+  await page.locator('.settings-group summary strong').getByText('Audio',{exact:true}).click();
   const words=page.getByRole('list',{name:'Wake words'});
   await words.getByText('Explorer',{exact:true}).waitFor();
   await page.getByLabel('New wake word').fill('Hello robot');

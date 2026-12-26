@@ -80,10 +80,17 @@ type WakeState=ReturnType<Robot['state']>&{
   lidar?:{enabled:boolean;error?:string};
 };
 
-export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeDrive,theme,ready,controls,canDrive,openDockLearning}:{chat:ReactNode;state:(ReturnType<Robot['state']>&{teachingMovement?:boolean;movementVersion?:number})|null;api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;lidarStandby:boolean;lidarIdle:boolean;wakeDrive:()=>void;theme:'light'|'dark';ready:boolean;controls:ReactNode;canDrive:boolean;openDockLearning:(name?:string)=>void}){
+export function Easy({chat,joystick,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeDrive,theme,ready,controls,canDrive,openDockLearning}:{
+  chat:ReactNode;joystick:ReactNode;
+  state:(ReturnType<Robot['state']>&{robotName?:string;teachingMovement?:boolean;movementVersion?:number})|null;
+  api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;
+  lidarStandby:boolean;lidarIdle:boolean;wakeDrive:()=>void;theme:'light'|'dark';ready:boolean;
+  controls:ReactNode;canDrive:boolean;openDockLearning:(name?:string)=>void
+}){
   const [map,setMap]=useState<Revision|null>(null);
   const [stageView,setStageView]=useState<StageView>('map');
   const [expanded,setExpanded]=useState(false);
+  const [showStick,setShowStick]=useState(false);
   const [error,setError]=useState('');
   const [pending,setPending]=useState(false);
   const [camera,setCamera]=useState('');
@@ -271,6 +278,20 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
   const enlarge=(view:StageView,label:string)=>stageView!==view&&
     <button type="button" className="easy-swap" aria-label={`${label} vergrößern`} onClick={()=>setStageView(view)}/>;
   return <>
+    <div className="easy-dock-status" data-docked={connected&&charging}>
+      <div className="easy-dock-status-inner">
+        <span role="status" aria-hidden={!connected||!charging}>{state?.robotName??'XPlorer'} angedockt</span>
+        {connected&&hardware&&charging&&<button type="button" className="easy-save easy-undock" disabled={!canUndock}
+          title="40 cm gerade zurückfahren und um 180° drehen"
+          onClick={()=>void send('docking/undock',{areaClear:true})}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M13 5h6v14h-6M15 12H4m4-4-4 4 4 4"/>
+          </svg>
+          Ausdocken
+        </button>}
+      </div>
+    </div>
     {error&&<div role="alert">{error}</div>}
     <div className="easy-stage">
       <div className={'easy-panel easy-camera'+(stageView==='camera'?'':' mini mini-right')}>
@@ -289,24 +310,15 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
         {enlarge('lidar','LiDAR')}
       </div>
     </div>
+    <button type="button" className="easy-save stick-toggle" aria-expanded={showStick}
+      onClick={()=>setShowStick(!showStick)}>{icon('drive')} Joystick</button>
+    {showStick&&(docked?<p className="stick-panel">Bitte zuerst ausdocken.</p>:sleeping?
+      <button className="easy-save" disabled={!connected} onClick={wakeDrive}>Fernsteuerung aktivieren</button>:
+      canDrive&&camera==='live'?joystick:<p className="stick-panel">Joystick benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>)}
        {navigation&&<TripCard key={navigation.id} job={navigation}
          pose={pose??null} simulated={!!state?.simulated} connected={connected} pending={pending}
          control={action=>void send('navigation/control',{id:navigation.id,action})}/>}
        <RecoveryChat api={api} connected={connected}/>
-        {!trip&&hardware&&<button className="easy-save" onClick={()=>openDockLearning()}>⚡ Ladestation einlernen</button>}
-        {!trip&&<button className="easy-save" disabled={!canSave} onClick={()=>{
-          setName('');setSaveError('');setIsDock(false);setDockHeading(null);
-         setSavePose(pose??null);setSaveRevision(revision??null);saveDialog.current?.showModal();
-       }}>＋ Aktuelle Position speichern</button>}
-       {hardware&&charging&&<button type="button" className="easy-save easy-undock" disabled={!canUndock}
-         title="40 cm gerade zurückfahren und um 180° drehen"
-         onClick={()=>void send('docking/undock',{areaClear:true})}>
-         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-           <path d="M13 5h6v14h-6M15 12H4m4-4-4 4 4 4"/>
-         </svg>
-         Ausdocken
-       </button>}
        {hardware&&!charging&&!trip&&map?.id===revision&&positions.some(p=>p.kind==='dock'&&p.finalApproach)&&
          <details className="easy-manual-undock">
            <summary>Manuell ausdocken</summary>
@@ -372,7 +384,8 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
       {chat}
       <h2><button className="easy-toggle" aria-expanded={expanded} aria-controls="easy-controls" onClick={()=>setExpanded(!expanded)}>Steuerung</button></h2>
       <div id="easy-controls" hidden={!expanded}>
-          {canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:sleeping?
+          {showStick?<button className="easy-save" onClick={()=>setShowStick(false)}>Zur Tastensteuerung wechseln</button>:
+            canDrive&&camera==='live'?<div className="overview-camera easy-drive">{controls}</div>:sleeping?
             <button type="button" disabled={!connected} onClick={wakeDrive}>Fernsteuerung aktivieren</button>:
               <p>Manuelle Steuerung benötigt Fernsteuerungsmodus, Fahrfreigabe und Livebild.</p>}
           {hardware&&<div className="easy-teaching">
@@ -428,5 +441,12 @@ export function Easy({chat,state,api,connected,status,sleeping,scan,lidarStandby
             void send('docking/test',{name:position.name,revision,distance:.1,areaClear:true});
         }}>Andocken testen · {position.name} · 10 cm</button>)}
       {map&&!positions.length&&'Noch keine Positionen gespeichert.'}
+      {!trip&&<div className="position-actions">
+        <button className="easy-save" disabled={!canSave} onClick={()=>{
+          setName('');setSaveError('');setIsDock(false);setDockHeading(null);
+          setSavePose(pose??null);setSaveRevision(revision??null);saveDialog.current?.showModal();
+        }}>＋ Aktuelle Position speichern</button>
+        {hardware&&<button className="easy-save" onClick={()=>openDockLearning()}>⚡ Ladestation einlernen</button>}
+      </div>}
   </>;
 }

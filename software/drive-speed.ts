@@ -8,6 +8,14 @@ export type DriveSpeed=keyof typeof driveSpeeds;
 export const driveSpeedOptions=['fast','normal','slow'] as const satisfies readonly DriveSpeed[];
 export const defaultDriveSpeed:DriveSpeed='normal';
 
+// Keep both wheels within the selected profile, preserving the turn radius.
+export function joystickWheelDuty(linear:number,angular:number,speed:DriveSpeed='slow'):[number,number] {
+  const {maxDuty,pivotDuty}=driveSpeeds[speed];
+  const forward=linear/.12*maxDuty,turn=angular/.55*pivotDuty;
+  const scale=Math.max(1,(Math.abs(forward)+Math.abs(turn))/maxDuty);
+  return [Math.round((forward-turn)/scale),Math.round((forward+turn)/scale)];
+}
+
 // Initial wheel duties measured for the bridge's balanced straight-drive profiles.
 const wheelDuty={slow:[132,90],normal:[163,113],fast:[176,133]} as const;
 

@@ -9,7 +9,7 @@ import {CronSettings} from './cron-settings.tsx';
 import {SkillSettings} from './skill-settings.tsx';
 import {SettingsForm,SettingsGroup,SettingsPage} from './settings-page.tsx';
 import {BackupSettings} from './backup-settings.tsx';
-import {defaultCompanion} from '../server/schema.ts';
+import {defaultChat,defaultCompanion,reasoningLevels,type ChatSettings} from '../server/schema.ts';
 import {RobotName} from './robot-name.ts';
 import '@fontsource-variable/roboto/wght.css';
 import './style.css';
@@ -27,6 +27,7 @@ import {dashboardView,dashboardViews,type View} from '../dashboard-views.ts';
 import {defaultDriveSpeed,type DriveSpeed} from '../drive-speed.ts';
 import type {VoiceTool} from '../server/voice-log.ts';
 import {DriveKeypad} from './drive-keypad.tsx';
+import {DriveJoystick} from './drive-joystick.tsx';
 import {VoiceHistory,wakeStatus,type VoiceStatus} from './voice-history.tsx';
 import {VoiceCheck,voiceNames} from './voice-check.tsx';
 import {MapWorkspace} from './map-workspace.tsx';
@@ -139,6 +140,10 @@ function App() {
   const [wake,setWake]=useState('');
   const [wakeFeedback,setWakeFeedback]=useState<{text:string;error?:boolean}|null>(null);
   const [companion,setCompanion]=useState<CompanionSettings>(defaultCompanion);
+  type ChatConfig=ChatSettings & {models:{id:string;levels:string[]}[]};
+  const [chatConfig,setChatConfig]=useState<ChatConfig|null>(null);
+  const [modelInput,setModelInput]=useState('');
+  const modelLevels=chatConfig?.models.find(m=>m.id===(modelInput||chatConfig.model))?.levels;
   const [camera,setCamera]=useState(true);
   const [showRobot,setShowRobot]=useState(false);
   const [cameraReady,setCameraReady]=useState(false);
@@ -244,11 +249,13 @@ function App() {
     }),250);
     return ()=>{active=false;clearTimeout(timer);};
   },[speakerDraft]);
-  const send=useCallback((linear:number,angular:number,setupFloor?:string,dockCreep?:boolean)=>{
+  const send=useCallback((linear:number,angular:number,setupFloor?:string,dockCreep?:boolean,stickSpeed?:DriveSpeed)=>{
     if(ws.current?.readyState===WebSocket.OPEN) ws.current.send(JSON.stringify({
-      linear,angular,setupFloor,dockCreep,speed:setupFloor?currentMappingSpeed.current:currentDriveSpeed.current
+      linear,angular,setupFloor,dockCreep,joystick:stickSpeed?true:undefined,
+      speed:stickSpeed??(setupFloor?currentMappingSpeed.current:currentDriveSpeed.current)
     }));
   },[]);
+  const steer=useCallback((linear:number,angular:number,speed:DriveSpeed)=>send(linear,angular,undefined,undefined,speed),[send]);
   const repeatFloor=useRef<string|undefined>(undefined);
   const release=useCallback(()=>{
     if(!repeat.current) return;
@@ -272,6 +279,7 @@ function App() {
   useEffect(()=>{void api<State>('state').then(value=>{setState(value);setSystemPower(value.systemPower===true);setLoggedIn(true);},()=>setLoggedIn(false));},[]);
   useEffect(()=>{
     if(!loggedIn) return;
+    void run(async()=>setChatConfig(await api<ChatConfig>('chat/settings')));
     void run(async()=>{await refreshVoice();setCompanion(await api<CompanionSettings>('companion'));setMediaCaps(await api<MediaCapabilities>('media/get-media-capabilities',{}));setSpeakerVolume((await api<{percent:number}>('speaker-volume')).percent);await refreshMedia();});
     let closed=false;
     let retry:ReturnType<typeof setTimeout>;
@@ -406,7 +414,7 @@ function App() {
   function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
     const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
-    const output=notice.error?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'Hi :)';
+    const output=notice.error&&chat.length?notice.text:chatThinking?'Ich denke nach …':reply&&'text' in reply?reply.text:'';
     const phase=connected?voice?.phase:undefined;
     const hearing=phase==='wake'||phase==='capturing'||phase==='transcribing'||phase==='follow';
     const listeningText=phase==='wake'
@@ -414,17 +422,23 @@ function App() {
       :phase==='follow'?'Erzähl weiter …':phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
     const input=hearing?listeningText:user&&'text' in user?user.text:'';
     return <div className="easy-chat">
-      <div className="easy-conversation" aria-label="Letzter Dialog">
-        <div className="easy-user-line">
-          {input&&<div className="easy-bubble user" data-listening={hearing}>
+      {(input||output)&&<div className="easy-conversation" aria-label="Letzter Dialog">
+        {input&&<div className="easy-user-line">
+          <div className="easy-bubble user" data-listening={hearing}>
             {hearing&&<span className="easy-listening-dot" aria-hidden="true"/>}
             <EasyReply key={input} label={hearing?'Spracherkennung':'Du'} text={input}/>
-          </div>}
-        </div>
-        <div className="easy-bubble robot"><EasyReply key={output} label={robotName} text={output}/></div>
-      </div>
+          </div>
+        </div>}
+        {output&&<div className="easy-bubble robot"><EasyReply key={output} label={robotName} text={output}/></div>}
+      </div>}
       <form onSubmit={event=>{event.preventDefault();sendChat()}}>
         <input aria-label={`Nachricht an ${robotName}`} placeholder={`Frag ${robotName} …`} value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
+        {!!chat.length&&<button type="button" className="clear-chat" aria-label="Chat leeren" title="Chat aus der Ansicht entfernen"
+          disabled={chatThinking||hearing} onClick={()=>{setChat([]);setPrompt('');}}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>
+          </svg>
+        </button>}
         <button aria-label="Senden" disabled={!connected||!prompt.trim()||chatThinking}>↑</button>
       </form>
     </div>;
@@ -502,7 +516,6 @@ function App() {
   const statusLabel=view==='Cockpit'
     ?`${state?.lastRoom??'Raum unbekannt'} · ${sleeping?energyLabels[energy.mode]:lidarIdle?'LiDAR in Standby':status}`
     :`${state?.simulated?'Simulator':'Hardware'} · ${connected?'Connected':'Reconnecting'}${listening?` · ${listening}`:''}`;
-  const docked=connected&&state?.telemetry.charging===true;
   return <RobotName.Provider value={robotName}>
     <div className="dashboard" data-view={view}>
     <header className="easy-head">
@@ -516,10 +529,7 @@ function App() {
     {view==='Cockpit'&&notice.text&&<div role={notice.error?'alert':'status'} className={`toast${notice.error?' toast-error':''}`}>
       <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
     </div>}
-    {view==='Cockpit'&&<div className="easy-dock-status" data-docked={docked} role="status">
-      <div className="easy-dock-status-inner"><span aria-hidden={!docked}>{robotName} angedockt</span></div>
-    </div>}
-    {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} key={state?.revision??'none'} state={state} connected={connected} api={api}
+    {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} joystick={<DriveJoystick send={steer}/>} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
          wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready} openDockLearning={name=>{
            setDockLearningName(name||'Ladestation');navigate('Map');
@@ -737,6 +747,34 @@ function App() {
          </SettingsForm>
        </div>}
        </SettingsGroup>}
+      {chatConfig&&<SettingsGroup title="ChatGPT" description="Modell und Reasoning-Stufe für den Roboterchat">
+        <SettingsForm key={`${chatConfig.model}/${chatConfig.reasoning}`} save={async fields=>{
+          const saved=await api<ChatConfig>('chat/settings',Object.fromEntries(fields));
+          setChatConfig(saved);
+          setModelInput('');
+          void run(refreshVoice);
+        }}>
+          <label>Modellname
+            <input name="model" defaultValue={chatConfig.model} list="chat-models" required maxLength={128}
+              autoCapitalize="none" spellCheck={false} onChange={event=>{
+                const id=event.target.value.trim();
+                setModelInput(id);
+                const levels=chatConfig.models.find(m=>m.id===id)?.levels;
+                const select=event.target.form?.elements.namedItem('reasoning');
+                if(levels?.length&&select instanceof HTMLSelectElement&&!levels.includes(select.value))
+                  select.value=levels.includes(defaultChat.reasoning)?defaultChat.reasoning:levels[0];
+              }}/>
+          </label>
+          <datalist id="chat-models">{chatConfig.models.map(({id})=><option key={id} value={id}/>)}</datalist>
+          <label>Reasoning-Stufe
+            <select name="reasoning" defaultValue={chatConfig.reasoning}>
+              {reasoningLevels.map(level=><option key={level} value={level}
+                disabled={modelLevels?.includes(level)===false}>{level}</option>)}
+            </select>
+          </label>
+          <small className="muted">Standard: {defaultChat.model} · {defaultChat.reasoning}. Höhere Stufen können die Antwortzeit verlängern. Änderungen gelten ab der nächsten Anfrage.</small>
+        </SettingsForm>
+      </SettingsGroup>}
       <SettingsGroup title="Verhalten und Navigation" description="Antwortstil, Fahrverhalten und Akkuwarnung">
         <SettingsForm key={JSON.stringify(companion)} save={async fields=>setCompanion(await api<CompanionSettings>('companion',{
           personality:fields.get('personality'),greeting:fields.has('greeting'),

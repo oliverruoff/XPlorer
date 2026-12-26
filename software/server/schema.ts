@@ -81,6 +81,14 @@ export type Grid = {width:number;height:number;resolution:number;origin:{x:numbe
 export type Revision = {id:string;floor:string;grid:Grid;annotations:Annotation[]};
 export type MapTexture = {id:string;slot:string;pose:Pose;receivedAt:number};
 
+export const reasoningLevels=['off','minimal','low','medium','high','xhigh','max'] as const;
+export const chatSettings=z.object({
+  model:z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9._:-]+$/),
+  reasoning:z.enum(reasoningLevels)
+});
+export type ChatSettings=z.infer<typeof chatSettings>;
+export const defaultChat:ChatSettings={model:'gpt-6.2-sol',reasoning:'medium'};
+
 export const companionSettings=z.object({
   personality:z.string().trim().max(500),
   greeting:z.boolean(),

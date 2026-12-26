@@ -2,7 +2,7 @@ import {mkdirSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
 import {Skills,skillTool} from '../server/skills.ts';
-import {defaultCompanion} from '../server/schema.ts';
+import {defaultChat,defaultCompanion,type ChatSettings} from '../server/schema.ts';
 import type {Media} from '../server/media.ts';
 import type {Robot} from '../server/robot.ts';
 import {helperRecoveryPrompt} from '../server/recovery.ts';
@@ -58,7 +58,10 @@ export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>bool
 }
 
 export type ChatObserver=(type:string,data:unknown)=>void;
-export type ChatPrompt=(prompt:string,observer?:ChatObserver)=>Promise<void>;
+export type ChatPrompt=((prompt:string,observer?:ChatObserver)=>Promise<void>) & {
+  configure?:(settings:ChatSettings)=>Promise<void>;
+  models?:()=>{id:string;levels:string[]}[];
+};
 
 export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provider:string,pet?:Pet):Promise<ChatPrompt> {
   let busy=false;
@@ -90,8 +93,23 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   const {session}=await createAgentSession({cwd,agentDir,resourceLoader,customTools,tools:customTools.map(tool=>tool.name),
     sessionManager:SessionManager.inMemory(),settingsManager:SettingsManager.inMemory()});
   supportsVision=()=>session.model?.input.includes('image')===true;
-  if(pet&&session.model&&session.modelRuntime.hasConfiguredAuth(session.model.provider))pet.chatModel=session.model.id;
+  const {getSupportedThinkingLevels}=await import('@earendil-works/pi-ai/compat');
+  const models=()=>session.modelRuntime.getModels('openai').map(model=>({id:model.id,levels:getSupportedThinkingLevels(model)}));
+  let configurationError:unknown;
+  async function configure({model,reasoning}:ChatSettings){
+    const target=session.modelRuntime.getModel('openai',model);
+    if(!target)throw Error(`Unbekanntes OpenAI-Modell: ${model}`);
+    const levels=getSupportedThinkingLevels(target);
+    if(!levels.includes(reasoning))throw Error(`${model} unterstützt folgende Reasoning-Stufen: ${levels.join(', ')}`);
+    if(session.model?.provider!=='openai'||session.model.id!==model)await session.setModel(target);
+    session.setThinkingLevel(reasoning);
+    if(pet&&session.modelRuntime.hasConfiguredAuth('openai'))pet.chatModel=model;
+    configurationError=undefined;
+  }
+  try {await configure(robot.store.setting('chatSettings',defaultChat));}
+  catch(error){configurationError=error;}
   if(pet)pet.quick=async(systemPrompt,content,signal)=>{
+    if(configurationError)throw configurationError;
     if(!session.model)throw Error('No chat model');
     const reply=await session.modelRuntime.completeSimple(session.model,{
       systemPrompt,messages:[{role:'user',content,timestamp:Date.now()}]
@@ -100,6 +118,7 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
     return reply.content.filter(c=>c.type==='text').map(c=>c.text).join('');
   };
   robot.navigationHelp=async(incident,signal,observe)=>{
+    if(configurationError)throw configurationError;
     const model=session.model;
     if(!model)throw Error('Kein Pi-Modell verfügbar');
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(45000)]);
@@ -134,6 +153,7 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
   // Isolated, tool-free review. Never feed an unattended map decision into
   // the conversational session or grant the classifier movement tools.
   robot.reviewMap=async patch=>{
+    if(configurationError)throw configurationError;
     const model=session.model;
     if(!model)throw Error('No map review model');
     const reply=await session.modelRuntime.completeSimple(model,{
@@ -168,7 +188,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
       interrupted=event.message.stopReason==='aborted';
     }
   });
-  return async(prompt:string,observer=emit)=>{
+  const promptChat:ChatPrompt=async(prompt:string,observer=emit)=>{
+    if(configurationError)throw configurationError;
     if(busy) throw new Error('Chat is already responding');
     busy=true;
     failed=false;
@@ -202,4 +223,5 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
       throw error;
     } finally { busy=false;notify=emit; }
   };
+  return Object.assign(promptChat,{configure,models});
 }

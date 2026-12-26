@@ -14,7 +14,7 @@ import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,prob
 import {hasLidarRanges,legacyDriveLimit,lidarRangeTimeoutMs,limitWheelDuty,mappingRequest,navigationFault,odometryFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type ScanSample,type WheelSample} from './hardware.ts';
 import {LocalizationEstimator} from './localization.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
-import {defaultDriveSpeed,driveSpeedOptions,manualWheelDuty} from '../drive-speed.ts';
+import {defaultDriveSpeed,driveSpeedOptions,driveSpeeds,joystickWheelDuty,manualWheelDuty} from '../drive-speed.ts';
 import {Media} from './media.ts';
 import {Pet,actionHint,petSettings,quiet,reflex,type Reply} from './pet.ts';
 import {availableVoices,voices} from './pet-voice.ts';
@@ -33,7 +33,7 @@ import {atDockRecordingStart,DockStartMissed,DockTraceReplay,dockOdometryPose,ma
 import {checkDockReverseTrack,dockEntrySweep,dockReverseDuty,protectedPoint} from './dock-exit.ts';
 import {segmentFree} from './planning.ts';
 import {PickupReaction} from './pickup.ts';
-import {annotation,chargingSettings,companionSettings,defaultCompanion,dockingSettings,name,schemas,type DockRecording,type MapTexture,type Revision,type ToolName} from './schema.ts';
+import {annotation,chargingSettings,chatSettings,defaultChat,companionSettings,defaultCompanion,dockingSettings,name,schemas,type DockRecording,type MapTexture,type Revision,type ToolName} from './schema.ts';
 import {Store,defaultMovementNames} from './store.ts';
 import {LineHold} from './line-hold.ts';
 import {batteryVoltageRange,forecastVoltage} from './battery.ts';
@@ -47,7 +47,7 @@ const pair=z.object({floor:name,id:z.uuid()});
 const maxMapTextures=1200;
 const drive=z.object({
   linear:z.number().min(-.15).max(.15),angular:z.number().min(-.7).max(.7),
-  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional(),dockCreep:z.boolean().optional()
+  setupFloor:name.optional(),speed:z.enum(driveSpeedOptions).optional(),dockCreep:z.boolean().optional(),joystick:z.boolean().optional()
 });
 const closeEnough=(a:string,b:string)=>{
   const left=Buffer.from(a),right=Buffer.from(b);
@@ -1500,6 +1500,19 @@ export async function createApp(options:Options) {
       return reply.code(400).send({error:message});
     }
   });
+  const chatConfig=()=>({...robot.store.setting('chatSettings',defaultChat),models:chat.models?.()??[]});
+  app.get('/api/chat/settings',chatConfig);
+  app.post('/api/chat/settings',async req=>{
+    const settings=chatSettings.parse(req.body);
+    const task=chatQueue.then(async()=>{
+      if(options.provider==='pi'&&!chat.configure)throw Error('Chat ist nicht verfügbar.');
+      await chat.configure?.(settings);
+      robot.store.set('chatSettings',settings);
+    });
+    chatQueue=task.catch(()=>{});
+    await task;
+    return chatConfig();
+  });
   app.get('/api/companion',()=>companionSettings.parse(robot.store.setting('companion',defaultCompanion)));
   app.post('/api/docking/record',async req=>{
     const input=z.discriminatedUnion('action',[
@@ -1912,12 +1925,16 @@ export async function createApp(options:Options) {
     sockets.set(id,send);
     socket.on('message',(message:Buffer)=>{
       try {
-         const {linear,angular,setupFloor,speed,dockCreep}=drive.parse(JSON.parse(String(message)));
+         const {linear,angular,setupFloor,speed,dockCreep,joystick}=drive.parse(JSON.parse(String(message)));
         if(!options.simulated) {
           if(!linear&&!angular) {
             if(manualLease?.id===id) manualLease=null;
             return;
           }
+           if(joystick&&(setupFloor||dockCreep||robot.mode!=='remote'||robot.dockDeparture||robot.state().telemetry.charging)){
+             if(manualLease?.id===id)manualLease=null;
+             throw Error('Joystick gesperrt. Bitte zuerst ausdocken und die Fernsteuerung aktivieren.');
+           }
            energy.set('active');
            const dock=dockCreep===true&&!setupFloor;
            if(dock){
@@ -1934,7 +1951,7 @@ export async function createApp(options:Options) {
           if(teaching?.controller&&teaching.controller!==id)throw Error('Ein anderer Controller nimmt gerade auf.');
           if(teaching)teaching.controller=id;
           const profile=setupFloor?(speed==='normal'?'normal':'slow'):(speed??defaultDriveSpeed);
-           const [normalLeft,normalRight]=manualWheelDuty(linear,angular,profile,
+           const [normalLeft,normalRight]=joystick?joystickWheelDuty(linear,angular,speed):manualWheelDuty(linear,angular,profile,
              legacyDrive||!options.simulated&&!wheels?.velocityMode);
            if(dock&&!movementScan())return;
            if(dock&&!wheels?.velocityMode)throw Error('Kriechgang braucht geregelte Räder.');
@@ -1946,7 +1963,8 @@ export async function createApp(options:Options) {
           return;
         }
         if(mappingBusy||(setupFloor??null)!==robot.setupFloor) return;
-        robot.drive(id,linear,angular);
+        const limits=joystick?driveSpeeds[speed??'slow']:driveSpeeds.fast;
+        robot.drive(id,linear*(limits.maxDuty/driveSpeeds.fast.maxDuty),angular*(limits.pivotDuty/driveSpeeds.fast.pivotDuty));
       } catch(error) { send(JSON.stringify({type:'drive-error',data:error instanceof Error?error.message:String(error)})); }
     });
     const disconnect=()=>{
