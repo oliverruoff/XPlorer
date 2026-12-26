@@ -44,8 +44,26 @@ export class Media {
 
   stop() { this.audio?.abort(); }
   get busy(){return !!this.audio||this.cameraActive;}
-  liveAudio(signal:AbortSignal,action:(abort:AbortSignal)=>Promise<void>) {
-    return this.withAudio('live-audio',signal,action);
+  private liveSession:AbortSignal|null=null;
+  private playback:Promise<unknown>|null=null;
+  private talking=false;
+  get liveTalking(){return this.talking;}
+  get canPlayWhileListening(){return !!this.liveSession&&!this.talking&&!this.playback;}
+  liveAudio(signal:AbortSignal,action:(abort:AbortSignal,claimSpeaker:()=>boolean,releaseSpeaker:()=>void)=>Promise<void>) {
+    return this.withAudio('live-audio',signal,async abort=>{
+      this.liveSession=abort;
+      try{
+        await action(abort,()=>{
+          if(this.playback||this.talking||abort.aborted)return false;
+          this.talking=true;
+          return true;
+        },()=>{this.talking=false;});
+      }finally{
+        this.liveSession=null;
+        this.talking=false;
+        await this.playback?.catch(()=>{});
+      }
+    });
   }
   captureWakeWord(signal:AbortSignal,onReady:()=>void) {
     const language=this.voiceLanguage();
@@ -114,6 +132,15 @@ export class Media {
   }
 
   private async withAudio<T>(status:string,signal:AbortSignal|undefined,action:(abort:AbortSignal)=>Promise<T>,pause=true) {
+    // Live listening has already paused wake detection and only owns the microphone.
+    if(status==='playing'&&this.audio&&this.canPlayWhileListening){
+      // Closing the listener must not cut off a sentence; stop() still cancels it.
+      const abort=signal?AbortSignal.any([signal,this.audio.signal]):this.audio.signal;
+      abort.throwIfAborted();
+      const playback=this.playback=action(abort);
+      try{return await playback;}
+      finally{this.playback=null;}
+    }
     if(this.audio) throw new Error('Audio device is already in use');
     const controller=new AbortController();
     const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;

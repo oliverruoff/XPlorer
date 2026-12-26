@@ -320,10 +320,8 @@ function App() {
          if(type==='chat-error') setChat(old=>old.map(message=>'tool' in message&&message.tool.status==='running'
            ?{tool:{...message.tool,status:'error'}}:message));
         if(type==='chat-done'||type==='chat-error') streamingReply.current=null;
-        if(type==='voice-state'){
-          setVoice(data);
-          if(data.pet?.error)setNotice(data.pet.error+' · Einstellungen → Audio → Sprachcheck',true);
-        }
+        if(type==='voice-state')setVoice(data);
+        if(type==='voice-error')setNotice(data+' · Einstellungen → Audio → Sprachcheck',true);
         if(type==='mood') setHeardMood(data);
         if(type==='media-activity') setMediaActivity(data??'');
         if(type==='greeting') setChat(old=>[...old,{role:'Explorer',text:data}]);
@@ -525,10 +523,10 @@ function App() {
         <div title={statusLabel} role="status"><i style={{background:connected?'#21b284':'#aaa'}}/>{statusLabel}</div>
       </div>
       {headerTools}
+      {view==='Cockpit'&&notice.text&&<div role={notice.error?'alert':'status'} className={`toast${notice.error?' toast-error':''}`} style={{top:'calc(100% + 4px)'}}>
+        <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
+      </div>}
     </header>
-    {view==='Cockpit'&&notice.text&&<div role={notice.error?'alert':'status'} className={`toast${notice.error?' toast-error':''}`}>
-      <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
-    </div>}
     {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} joystick={<DriveJoystick send={steer}/>} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
          wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready} openDockLearning={name=>{

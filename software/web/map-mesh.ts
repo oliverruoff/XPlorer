@@ -46,32 +46,76 @@ export function walls({width,height,resolution:r,origin,cells}:Grid,light=false,
   return new T.Mesh(geometry,material);
 }
 
-// A continuous strip with soft edges and a distance-based tail. Round only
-// the displayed corners, never the navigation waypoints or measurements.
-export function ribbon(trail:boolean){
+// Metres, Y up. Rounded joints keep even tight turns on the planned polyline.
+export function routeTube(){
+  const radius=.075,height=.30;
+  const mesh=new T.Group();
+  const material=new T.MeshStandardMaterial({color:0x00caff,emissive:0x00486a,roughness:.48});
+  const segment=new T.CylinderGeometry(radius,radius,1,16,1,true);
+  const joint=new T.SphereGeometry(radius,16,12);
+  let capacity=0,legs:T.InstancedMesh,caps:T.InstancedMesh;
+  const up=new T.Vector3(0,1,0),transform=new T.Object3D();
+  function update(points:Point[]){
+    mesh.visible=false;
+    if(points.length<2)return;
+    if(points.length>capacity){
+      for(const child of mesh.children)if(child instanceof T.InstancedMesh)child.dispose();
+      mesh.clear();
+      capacity=Math.max(16,points.length*2);
+      legs=new T.InstancedMesh(segment,material,capacity);
+      caps=new T.InstancedMesh(joint,material,capacity);
+      mesh.add(legs,caps);
+    }
+    legs.count=caps.count=0;
+    let previous:T.Vector3|undefined;
+    for(const point of points){
+      const current=new T.Vector3(point.x,height,-point.y);
+      if(previous){
+        const direction=current.clone().sub(previous),length=direction.length();
+        if(length<.001)continue;
+        transform.position.lerpVectors(previous,current,.5);
+        transform.quaternion.setFromUnitVectors(up,direction.normalize());
+        transform.scale.set(1,length,1);
+        transform.updateMatrix();
+        legs.setMatrixAt(legs.count++,transform.matrix);
+      }
+      caps.setMatrixAt(caps.count++,new T.Matrix4().makeTranslation(current));
+      previous=current;
+    }
+    mesh.visible=legs.count>0;
+    for(const part of [legs,caps]){
+      part.instanceMatrix.needsUpdate=true;
+      part.boundingBox=null;
+      part.computeBoundingSphere();
+    }
+  }
+  return {mesh,update};
+}
+
+// A continuous strip with soft edges and a distance-based tail.
+export function trailRibbon(){
   const material=new T.ShaderMaterial({transparent:true,side:T.DoubleSide,depthWrite:false,
-    uniforms:{trail:{value:trail}},
     vertexShader:`varying vec2 coord;void main(){coord=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-    fragmentShader:`varying vec2 coord;uniform bool trail;
+    fragmentShader:`varying vec2 coord;
     void main(){
       float d=abs(coord.x),t=coord.y;
       float body=1.-smoothstep(.42,.64,d);
       float halo=.38*(1.-smoothstep(.4,1.,d));
-      vec3 color=trail?mix(vec3(.94,.21,.03),vec3(1.,.75,.28),t):vec3(.0,.76,1.);
-      float alpha=trail?smoothstep(0.,.95,t):.88;
+      vec3 color=mix(vec3(.94,.21,.03),vec3(1.,.75,.28),t);
+      float alpha=smoothstep(0.,.95,t);
       gl_FragColor=vec4(color,min(1.,body+halo)*alpha);
       #include <colorspace_fragment>
     }`});
   material.forceSinglePass=true;
-  const mesh=new T.Mesh(new T.BufferGeometry(),material);mesh.renderOrder=trail?3:2;
+  const mesh=new T.Mesh(new T.BufferGeometry(),material);mesh.renderOrder=3;
   function update(points:Point[]){
     const path:T.Vector2[]=[];
     for(let i=0;i<points.length;i++){
       const p=points[i],v=new T.Vector2(p.x,-p.y);
-      const spacing=trail&&i!==points.length-1?.045:.001;
+      const spacing=i!==points.length-1?.045:.001;
       if(!path.length||path.at(-1)!.distanceTo(v)>spacing)path.push(v);
     }
-    if(trail){
+    {
       // Suppress tiny loops caused by the off-centre LiDAR during a pivot.
       const raw=path.slice();
       for(let i=1;i<path.length-1;i++){
@@ -86,21 +130,21 @@ export function ribbon(trail:boolean){
       if(Math.abs(incoming.dot(outgoing))>.999){line.push(b);continue;}
       const r=Math.min(.11,b.distanceTo(a)*.44,b.distanceTo(c)*.44);
       const bend=new T.QuadraticBezierCurve(b.clone().addScaledVector(incoming,r),b,b.clone().addScaledVector(outgoing,r));
-      line.push(...bend.getPoints(trail?3:10));
+      line.push(...bend.getPoints(3));
     }
     line.push(path.at(-1)!);
     const length=[0],pos:number[]=[],uv:number[]=[],index:number[]=[];
     for(let i=1;i<line.length;i++)length.push(length[i-1]+line[i].distanceTo(line[i-1]));
     const total=length.at(-1)!;
     for(let i=0;i<line.length;i++){
-      const p=line[i],t=trail?Math.max(0,1-(total-length[i])/Math.min(total,2.4)):1;
+      const p=line[i],t=Math.max(0,1-(total-length[i])/Math.min(total,2.4));
       let before=i,after=i;
       while(before>0&&length[i]-length[before]<.085)before--;
       while(after<line.length-1&&length[after]-length[i]<.085)after++;
       const tangent=line[after].clone().sub(line[before]).normalize();
-      const w=trail?.012+.067*t:.093;
+      const w=.012+.067*t;
       for(const s of [-1,1]){
-        pos.push(p.x-tangent.y*w*s,trail?.019:.012,p.y+tangent.x*w*s);uv.push(s,t);
+        pos.push(p.x-tangent.y*w*s,.019,p.y+tangent.x*w*s);uv.push(s,t);
       }
       if(i){const j=i*2;index.push(j-2,j-1,j,j,j-1,j+1);}
     }

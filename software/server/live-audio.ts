@@ -59,7 +59,7 @@ export function registerLiveAudio(app:FastifyInstance, media:Media, available:()
       socket.close();
     },{once:true});
 
-    void media.liveAudio(session.signal,async signal=>{
+    void media.liveAudio(session.signal,async (signal,claimSpeaker,releaseSpeaker)=>{
       const exited=new Map<Direction,Promise<void>>();
       update=direction=>{
         const current=processes.get(direction);
@@ -69,6 +69,11 @@ export function registerLiveAudio(app:FastifyInstance, media:Media, available:()
         }
         if(current||signal.aborted) return;
         const capture=direction==='listen';
+        if(!capture&&!claimSpeaker()){
+          wanted.delete('talk');
+          socket.send('Roboter spricht gerade. Bitte kurz warten.');
+          return;
+        }
         const device=capture?process.env.XPLORER_MIC:process.env.XPLORER_SPEAKER;
         const child=spawn(capture?'arecord':'aplay',['-D',device??'default',...pcm],
           {stdio:['pipe','pipe','ignore']});
@@ -80,6 +85,7 @@ export function registerLiveAudio(app:FastifyInstance, media:Media, available:()
             socket.readyState===socket.OPEN&&socket.bufferedAmount<3200) socket.send(chunk);
         });
         exited.set(direction,new Promise(resolve=>child.once('close',()=>{
+          if(!capture)releaseSpeaker();
           processes.delete(direction);
           exited.delete(direction);
           resolve();

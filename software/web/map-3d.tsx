@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import * as T from 'three';
 import {loadXPlorer} from './xplorer-model.ts';
-import {ribbon,walls} from './map-mesh.ts';
+import {routeTube,trailRibbon,walls} from './map-mesh.ts';
 import {mapCamera,photoGeometry} from './map-photo.ts';
 import {collectMapColors} from './map-color-fill.ts';
 import {textureImage,useMapTextures} from './map-textures.ts';
@@ -205,7 +205,7 @@ function create(host:HTMLDivElement,map:Revision,renderer:T.WebGLRenderer,overvi
     model=value;colorModel();
      bot.add(model);render();host.dataset.robot='loaded';
   }).catch(()=>{if(!disposed)host.dataset.robot='error';});
-  const planned=ribbon(false),actual=ribbon(true);scene.add(planned.mesh,actual.mesh);
+  const planned=routeTube(),actual=trailRibbon();scene.add(planned.mesh,actual.mesh);
   let following=robotView||followRobot,pose:Pose|null=null,position:Pose|null=null,previous='';
   let focusPending=compact&&!robotView,focused=false;
   function view(){

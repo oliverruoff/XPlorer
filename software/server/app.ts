@@ -482,10 +482,10 @@ export async function createApp(options:Options) {
           if(voiceId===undefined) return;
           if(type==='chat-delta'&&typeof data==='string') voiceLog.append(voiceId,data);
         });
-        if(!reacted&&!closing&&!signal?.aborted) {
+        if(!reacted&&!closing&&!signal?.aborted&&!media.liveTalking) {
           const reaction=/[\p{L}\p{N}]/u.test(reply)?media.speak(reply,'attention',0,signal):media.sound('attention');
-          await reaction.catch(error=>{
-            if(!signal?.aborted)voiceFault='Antwort konnte nicht abgespielt werden. Lautsprecher testen.';
+          await reaction.then(clearPlaybackFault,error=>{
+            if(!signal?.aborted)voiceFault=playbackFault;
             app.log.warn({err:error},'Reply reaction could not play');
           });
           if(!closing)publishVoiceState();
@@ -513,6 +513,8 @@ export async function createApp(options:Options) {
 
   let voiceReady=false;
   let voiceFault:string|null=null;
+  const playbackFault='Antwort konnte nicht abgespielt werden. Lautsprecher testen.';
+  const clearPlaybackFault=()=>{if(voiceFault===playbackFault)voiceFault=null;};
   let voicePhase:'idle'|'wake'|'capturing'|'transcribing'|'follow'='idle';
   let lastVoiceEvent:{type:'wake'|'recognized'|'empty';at:number;word?:string;source?:'local'|'openai'|'fallback'}|null=null;
   let cloudRequest:AbortController|null=null;
@@ -571,7 +573,15 @@ export async function createApp(options:Options) {
     cloudKeySource:cloudConfig.apiKey?'dashboard' as const:transcriptionKey()?'environment' as const:null,
     words:wakeWords(),word:wakeWords()[0]??null,candidate:robot.store.setting('wakeCandidate',null),
     tested:robot.store.setting('wakeTested',false)});
-  const publishVoiceState=()=>broadcast('voice-state',voiceState());
+  let lastVoiceError:string|null=null;
+  const publishVoiceState=()=>{
+    const state=voiceState();
+    broadcast('voice-state',state);
+    // Pausing and resuming recognition also publishes state, including old errors.
+    const error=state.pet.error;
+    if(error&&error!==lastVoiceError)broadcast('voice-error',error);
+    lastVoiceError=error??null;
+  };
   const butlerMode=()=>/\bButler\b/i.test(robot.store.setting('companion',defaultCompanion).personality);
   const greeting=()=>butlerMode()?'Guten Tag, Sir. Womit kann ich Ihnen dienen?':'Hallo, schön dass du da bist!';
   const respond=async(text:string,id:number,follow:boolean,started:number)=>{
@@ -659,11 +669,17 @@ export async function createApp(options:Options) {
       voiceLog.append(id,response.speech);
       broadcast('chat-delta',response.speech);
       broadcast('chat-done',null);
-      await media.speak(response.speech,response.mood,0,signal);
+      if(!media.liveTalking){
+        await media.speak(response.speech,response.mood,0,signal);
+        clearPlaybackFault();
+      }
       if(!closing)voiceLog.status(id,'completed');
       if(action!=='stop'&&action!=='bye'&&!response.requiresWake)offerFollow();
-    }catch{
-      if(!signal.aborted)voiceFault='Antwort konnte nicht abgespielt werden. Lautsprecher testen.';
+    }catch(error){
+      if(!signal.aborted){
+        voiceFault=playbackFault;
+        app.log.warn({err:error},'Voice reply failed');
+      }
       if(!closing)voiceLog.status(id,'error',signal.aborted?'Abgebrochen':'Sprachausgabe fehlgeschlagen');
     }finally{
       pendingVoice--;
@@ -1652,12 +1668,14 @@ export async function createApp(options:Options) {
   app.post('/api/voice/speaker-test',async req=>{
     const {cue}=z.object({cue:z.boolean()}).parse(req.body);
     if(robot.simulated||!savedVolume())throw Error('Bitte die Lautstärke am Roboter prüfen.');
-    if(media.busy||voicePhase!=='idle')throw Error('Audio ist gerade belegt. Bitte kurz warten.');
+    if(media.busy&&!media.canPlayWhileListening||voicePhase!=='idle')throw Error('Audio ist gerade belegt. Bitte kurz warten.');
     if(cue)await media.sound('wake-acknowledged');
     else {
       await media.speak(greeting(),'greeting');
       if(media.speechError)throw Error(media.speechError);
     }
+    clearPlaybackFault();
+    publishVoiceState();
     return {ok:true};
   });
   app.post('/api/voice/pet',async req=>{
