@@ -27,7 +27,7 @@ test('dock contact rejects load drops even when voltage rebounds and the robot s
   assert.equal(dock.connected,false);
 });
 
-test('discharge interrupts confirmation and clears charging even with LiDAR on',()=>{
+test('discharge interrupts initial confirmation, but a small LiDAR draw preserves confirmed contact',()=>{
   const dock=new DockContact();
   let observedAt=0;
   const readings=(currents:number[],lowLoad:boolean)=>{
@@ -42,12 +42,42 @@ test('discharge interrupts confirmation and clears charging even with LiDAR on',
   assert.equal(dock.connected,true);
   readings([.11,.12,.17,.12,.115,.12],false);
   assert.equal(dock.needsLowLoadCheck,true);
-  assert.equal(dock.connected,false);
+  assert.equal(dock.connected,true);
   dock.update(null,false);
+  assert.equal(dock.connected,true);
   readings([.44,.43,.42,.44,.41,.43],true);
   assert.equal(dock.connected,false);
   readings([-.065,-.07,-.068,-.04,-.069,-.066],true);
   assert.equal(dock.connected,true);
+});
+
+test('one contact per visit despite a full pack, transient discharge and gaps in power readings',()=>{
+  const dock=new DockContact();
+  let observedAt=0,contacts=0;
+  const feed=(current:number,count:number)=>{
+    for(let i=0;i<count;i++){
+      observedAt+=200;
+      if(dock.update({current,voltage:12.5,observedAt},false))contacts++;
+    }
+  };
+  feed(-.3,10);
+  assert.equal(contacts,1);
+  for(const [current,count] of [[0,60],[.003,60],[.43,9]]){
+    feed(current,count);
+    assert.equal(dock.connected,true);
+    observedAt+=2000;
+    feed(-.001,15);
+    assert.equal(dock.connected,true);
+    assert.equal(contacts,1);
+  }
+  feed(.4,9);
+  dock.update(null,false);
+  feed(.4,1);
+  assert.equal(dock.connected,true);
+  feed(.4,9);
+  assert.equal(dock.connected,false);
+  feed(-.3,20);
+  assert.equal(contacts,2);
 });
 
 test('a stale or repeated negative sample cannot confirm contact',()=>{

@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp} from '../software/server/app.ts';
+import {Media} from '../software/server/media.ts';
 import {Standby,defaults,idleSettings} from '../software/server/standby.ts';
 
 test('both idle deadlines count from last use; busy work wakes and resets them',()=>{
@@ -46,6 +47,42 @@ test('individual automatic modes can be skipped',()=>{
   standbyOnly.set('deep',600_000);
   standbyOnly.tick(false,600_001);
   assert.equal(standbyOnly.mode,'deep');
+});
+
+test('standby and LiDAR load changes do not replay the charging sound',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'standby-dock-'));
+  const sound=t.mock.method(Media.prototype,'sound',async()=>({status:'completed',mood:'relieve'}));
+  const {app,robot}=await createApp({directory,token:'',openDashboard:true,simulated:false,provider:'off'});
+  t.after(async()=>{await app.close();rmSync(directory,{recursive:true,force:true});});
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const sample=(switching=false,moving=false)=>{
+    now+=200;
+    robot.updatePower({voltage:12.34,current:-.35,observedAt:now},moving,switching);
+  };
+  for(let i=0;i<10;i++)sample();
+  assert.equal(robot.state().telemetry.charging,true);
+  assert.equal(sound.mock.callCount(),1);
+  for(let cycle=0;cycle<3;cycle++){
+    // Power measurements are ignored for 5 s after a change of load.
+    for(let i=0;i<40;i++){
+      sample(i<25);
+      assert.equal(robot.state().telemetry.charging,true);
+      assert.equal(robot.dockDeparture,'contact');
+    }
+  }
+  robot.setCharging({...robot.chargingSettings,confirmSeconds:2});
+  robot.updatePower(null);
+  assert.equal(robot.state().telemetry.charging,null);
+  for(let i=0;i<12;i++)sample();
+  assert.equal(sound.mock.callCount(),1);
+  sample(false,true);
+  assert.equal(robot.state().telemetry.charging,false);
+  for(let i=0;i<10;i++)sample();
+  assert.equal(robot.state().telemetry.charging,false);
+  sample();
+  assert.equal(robot.state().telemetry.charging,true);
+  assert.deepEqual(sound.mock.calls.map(call=>call.arguments[0]),['relieve','relieve']);
 });
 
 test('reading the dashboard leaves deep standby intact, user commands wake the robot',async t=>{

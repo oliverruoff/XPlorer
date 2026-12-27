@@ -111,6 +111,10 @@ export function possibleDockContact(sample:PowerSample) {
   return sample.voltage>0&&Number.isFinite(sample.current)&&-sample.current>0;
 }
 
+// On battery alone the parked robot draws about 0.4 A. With the LiDAR
+// running it can still draw about 0.12 A from the pack while docked.
+const dockReleaseAmps=.25;
+
 export class DockContact {
   connected=false;
   needsLowLoadCheck=false;
@@ -120,16 +124,13 @@ export class DockContact {
     if(!sample||moving||!(sample.voltage>0)||!Number.isFinite(sample.current)) {
       this.readings=[];
       this.needsLowLoadCheck=false;
-      this.connected=false;
+      // Keep confirmed contact while standby or relay changes suspend readings.
+      if(moving)this.connected=false;
       return false;
     }
     const last=this.readings.at(-1);
     if(last&&sample.observedAt<=last.observedAt)return false;
-    if(last&&sample.observedAt-last.observedAt>1500){
-      this.readings=[];
-      this.connected=false;
-    }
-    if(!possibleDockContact(sample))this.connected=false;
+    if(last&&sample.observedAt-last.observedAt>1500)this.readings=[];
     this.readings.push(sample);
     this.needsLowLoadCheck=false;
     const cutoff=sample.observedAt-settings.confirmSeconds*1000;
@@ -137,8 +138,13 @@ export class DockContact {
     if(this.readings.length<4||this.readings[0].observedAt>cutoff)return false;
 
     // Low discharge can request a quieter measurement, never confirm contact.
-    this.needsLowLoadCheck=!lowLoad&&this.readings.every(r=>r.current>=0&&r.current<.25);
-    if(this.connected||!this.readings.every(possibleDockContact))return false;
+    this.needsLowLoadCheck=!lowLoad&&this.readings.every(r=>r.current>=0&&r.current<dockReleaseAmps);
+    if(this.connected){
+      // At rest, require a full window of clear discharge before rearming.
+      if(this.readings.every(r=>r.current>=dockReleaseAmps))this.connected=false;
+      return false;
+    }
+    if(!this.readings.every(possibleDockContact))return false;
     this.connected=true;
     return true;
   }

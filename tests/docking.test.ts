@@ -84,6 +84,8 @@ for(const trigger of ['battery','idle'] as const){
 
 test('docking retries after a load drop and verifies real contact with LiDAR parked', {timeout:20_000},async t=>{
   const robot=fixture(t,false);
+  const contact=t.mock.fn();
+  robot.on('dock-contact',contact);
   const legs:{target:Pose;straight:boolean}[]=[];
   let parked=false,probes=0;
   robot.parkDockLidar=()=>{parked=true;probes++;};
@@ -112,6 +114,7 @@ test('docking retries after a load drop and verifies real contact with LiDAR par
   while(job.status==='running')await delay(100);
   assert.equal(job.status,'completed');
   assert.equal(robot.state().telemetry.charging,true);
+  assert.equal(contact.mock.callCount(),1);
   assert.ok(probes>=2);
 });
 
