@@ -238,3 +238,10 @@
 [data-theme=dark] .trip-actions button:last-child{background:#472637;color:#ffadba}
 [data-theme=dark] .trip-card[data-state=paused]{--accent:#ffcb78;--tint:#483b2d}
 [data-theme=dark] .trip-card[data-state=completed]{--accent:#6de7b7;--tint:#1d574a;--arrival-flash:#216b52;background:#12392f;color:#b8ffe3;border-color:#379a78;box-shadow:0 4px 22px #13b97438}
+.easy-chat button.pet-heart{position:relative;display:grid;place-items:center;flex:none;color:#c53d63}
+[data-theme=dark] .easy-chat button.pet-heart{color:#ff83a3}
+.pet-heart:is(:hover,:active) svg{fill:currentColor}
+.pet-heart span{pointer-events:none;position:absolute;animation:pet-heart-rise 1.15s ease-out both}
+@keyframes pet-heart-rise{0%{opacity:0;transform:scale(.6)}20%{opacity:1;transform:translateY(-9px) scale(1.2)}100%{opacity:0;transform:translate(6px,-43px) scale(.8)}}
+@media(prefers-reduced-motion:reduce){.pet-heart span{animation:none;display:none}}
+.easy-chat button.false-alarm{width:auto;height:auto;min-height:32px;align-self:flex-end;font-size:13px;font-weight:500}

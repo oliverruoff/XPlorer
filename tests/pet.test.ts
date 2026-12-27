@@ -8,6 +8,11 @@ import {createApp} from '../software/server/app.ts';
 import {Pet,petSettings,quiet,reflex} from '../software/server/pet.ts';
 import {Standby,defaults} from '../software/server/standby.ts';
 
+import {Visits} from '../software/server/presence.ts';
+import {Media} from '../software/server/media.ts';
+import {Camera} from '../software/server/camera.ts';
+import {petSound} from '../software/server/sounds.ts';
+
 test('local gestures require a complete command',()=>{
   assert.equal(reflex('Bitte nick mal!'),'nod');
   assert.equal(reflex('Schau mal nach rechts.'),'look-right');
@@ -124,6 +129,117 @@ while read -r action; do :; done
     await app.close();
     if(original===undefined)delete process.env.XPLORER_VOICE_PYTHON;else process.env.XPLORER_VOICE_PYTHON=original;
     if(model===undefined)delete process.env.XPLORER_VOSK_MODEL_DE;else process.env.XPLORER_VOSK_MODEL_DE=model;
+    rmSync(directory,{recursive:true,force:true});
+  }
+});
+
+test('only a new visit triggers an autonomous greeting',()=>{
+  const visits=new Visits();
+  assert.equal(visits.observe(true,0),true);
+  assert.equal(visits.observe(true,60_000),false);
+  visits.observe(false,90_000);
+  assert.equal(visits.observe(true,110_000),false);
+  visits.observe(false,120_000);
+  visits.observe(false,130_000);
+  assert.equal(visits.observe(true,140_000),false);
+  assert.equal(visits.observe(true,1_000_000),false);
+  visits.observe(false,1_010_000);
+  visits.observe(false,1_020_000);
+  assert.equal(visits.observe(true,1_030_000),true);
+});
+
+test('pet reflexes are whole requests, successive strokes change the reaction',()=>{
+  for(const [text,action] of Object.entries({'Fein gemacht!':'praise','Such mich':'seek','Ich hab dich lieb':'cuddle',
+    'Spiel mit mir':'play','Kuckuck!':'peek','Gute Nacht':'bye'}))assert.equal(reflex(text),action);
+  for(const text of ['such mich nicht','wo bin ich','spiel mit mir und fahr los','ich habe dich'])assert.equal(reflex(text),undefined);
+  const pet=new Pet();
+  assert.deepEqual([1,1000,2200,18000].map(t=>pet.touch(t)),[false,false,true,false]);
+  const sounds=new Set<string>();
+  for(const call of ['purr','found','seek','bounce','sleepy'] as const){
+    const wav=petSound(call);
+    assert.equal(wav.readUInt32LE(40),wav.length-44);
+    assert.ok(wav.length>10000&&wav.length<40000);
+    sounds.add(wav.toString('base64'));
+  }
+  assert.equal(sounds.size,5);
+});
+
+test('speech switch prevents synthesis for both replies and speak tools, even with a cloud voice',async()=>{
+  const media=new Media(new Camera(),false,false,()=>{});
+  media.voice=()=>'nova';
+  let renders=0;
+  media.petVoice.render=async()=>{renders++;return Buffer.alloc(0);};
+  const calls:string[]=[];
+  media.sound=async mood=>{calls.push(mood);return {status:'completed',mood};};
+  media.setSpeech(false);
+  await media.command('speak',{text:'Hallo',mood:'happy'});
+  await media.speak('Guten Abend','greeting');
+  assert.equal(renders,0);
+  assert.deepEqual(calls,['happy','greeting']);
+});
+
+test('speech switch and search survive restart and older settings clients',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'xplorer-quiet-'));
+  const opts={directory,simulated:true,provider:'off',openDashboard:true} as const;
+  let {app}=await createApp(opts);
+  try{
+    const original=(await app.inject('/api/voice')).json().pet;
+    assert.equal(original.speechEnabled,true);
+    const save=(payload:object)=>app.inject({method:'POST',url:'/api/voice/pet',payload});
+    assert.equal((await save({...original,speechEnabled:false,searchMinutes:5})).statusCode,200);
+    delete original.speechEnabled;
+    delete original.searchMinutes;
+    assert.equal((await save(original)).statusCode,200);
+    await app.close();
+    app=(await createApp(opts)).app;
+    const saved=(await app.inject('/api/voice')).json().pet;
+    assert.equal(saved.speechEnabled,false);
+    assert.equal(saved.searchMinutes,5);
+    assert.equal(saved.voice,original.voice);
+    assert.equal((await app.inject({method:'POST',url:'/api/voice/pet/play',payload:{action:'seek'}})).statusCode,409);
+    assert.equal((await app.inject({method:'POST',url:'/api/voice/pet/play',payload:{action:'cuddle'}})).statusCode,200);
+  }finally{await app.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('false alarm stores only the latest local signature once, never serializes it to clients',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'xplorer-alarm-'));
+  const opts={directory,simulated:true,provider:'off',openDashboard:true} as const;
+  const seed=await createApp(opts);
+  const example={blocks:23,frames:Array.from({length:24},()=>Array(12).fill(2))};
+  seed.robot.store.set('trainedWake',{name:'Alfi',threshold:76,examples:[example,example,example],enabled:true});
+  await seed.app.close();
+  const worker=join(directory,'listener');
+  const original=process.env.XPLORER_VOICE_PYTHON;
+  writeFileSync(worker,`#!/bin/sh
+echo '{"type":"ready"}'
+if [ ! -e "${directory}/sent" ]; then
+  touch "${directory}/sent"
+  echo '${JSON.stringify({type:'wake',word:'Alfi',confidence:79,example})}'
+fi
+while read -r action; do :; done
+`,{mode:0o700});
+  process.env.XPLORER_VOICE_PYTHON=worker;
+  const {app,robot}=await createApp({...opts,voice:true});
+  try{
+    let at;
+    for(let i=0;i<60&&!at;i++){
+      await delay(20);
+      const status=await app.inject('/api/voice');
+      assert.ok(!status.body.includes('frames'));
+      at=status.json().trainedWake.feedbackAt;
+    }
+    assert.ok(at);
+    const reject=(time:number)=>app.inject({method:'POST',url:'/api/voice/trained/false-alarm',payload:{at:time}});
+    assert.equal((await reject(at-1)).statusCode,409);
+    const response=await reject(at);
+    assert.equal(response.statusCode,200);
+    assert.equal(response.json().trainedWake.negatives,1);
+    assert.ok(!response.body.includes('frames'));
+    assert.equal((await reject(at)).statusCode,409);
+    assert.deepEqual(robot.store.setting('trainedWake',{negatives:[]}).negatives,[example]);
+  }finally{
+    await app.close();
+    if(original===undefined)delete process.env.XPLORER_VOICE_PYTHON;else process.env.XPLORER_VOICE_PYTHON=original;
     rmSync(directory,{recursive:true,force:true});
   }
 });

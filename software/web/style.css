@@ -715,3 +715,9 @@ canvas { display: block; max-width: 100%; height: auto; margin: 12px 0; cursor: 
 @media (max-width: 650px) {
   .overview { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
 }
+@media(max-width:520px){
+  .settings-group-content,.settings-group-content form,.settings-backup{grid-template-columns:minmax(0,1fr)}
+  .settings-group-content :is(label,select,fieldset,input,details){min-width:0;max-width:100%}
+  .settings-group-content .setting-row:has(select){flex-wrap:wrap}
+  .settings-group-content{overflow-wrap:anywhere}
+}

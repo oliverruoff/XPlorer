@@ -208,7 +208,8 @@ export async function makeChat(robot:Robot,media:Media,emit:ChatObserver,provide
         previousName=name;
       }
       const style=settings.personality+'\nCurrent expressive mood (tone only, not a status report): '+mood(robot.state(),settings.lowBattery)+
-        (media.voice()==='chirps'?'\nChirp mode active.':'\nSpoken voice active. Skip speak and express_mood. The final answer is read aloud automatically. Lead with the result, ideally under 150 characters.');
+        (!media.speechEnabled?'\nReactions only. Use one fitting express_mood sound. Keep any information in the written reply.':
+          media.voice()==='chirps'?'\nChirp mode active.':'\nSpoken voice active. Skip speak and express_mood. The final answer is read aloud automatically. Lead with the result, ideally under 150 characters.');
       if(previousStyle!==style) {
         await session.sendCustomMessage({customType:'xplorer-personality',content:'Operator-selected response style: '+style,display:false});
         previousStyle=style;

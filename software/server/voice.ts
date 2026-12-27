@@ -15,11 +15,11 @@ const wakeExample=z.object({
   blocks:z.number().int().min(10).max(100)
 });
 export type WakeExample=z.infer<typeof wakeExample>;
-export type TrainedWake={name:string;examples:WakeExample[];threshold:number;enabled:boolean};
+export type TrainedWake={name:string;examples:WakeExample[];negatives?:WakeExample[];threshold:number;enabled:boolean};
 
 const schema=z.discriminatedUnion('type',[
   z.object({type:z.literal('ready')}),
-  z.object({type:z.literal('wake'),word:z.string().min(1).max(80),confidence:z.number().nullable().optional()}),
+  z.object({type:z.literal('wake'),word:z.string().min(1).max(80),confidence:z.number().nullable().optional(),example:wakeExample.optional()}),
   z.object({type:z.literal('follow')}),
   z.object({type:z.literal('paused')}),
   z.object({type:z.literal('wake-example'),example:wakeExample}),
@@ -155,7 +155,7 @@ export async function captureTrainedWake(language:VoiceLanguage,signal:AbortSign
   throw new Error('Wake word capture failed');
 }
 
-export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string,confidence?:number|null)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{},trained?:TrainedWake,onFollow?:()=>void) {
+export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(word:string,confidence?:number|null,example?:WakeExample)=>Promise<'capture'|'capture-cloud'|'skip'>,onTranscript:(result:Transcript)=>Promise<void>,onReady:(ready:boolean)=>void,onExit:()=>void=()=>{},trained?:TrainedWake,onFollow?:()=>void) {
   const child=spawn(python(),[listener],{stdio:['pipe','pipe','inherit'],env:{...voiceEnvironment(language),
     XPLORER_COMMAND_LANGUAGE:language,XPLORER_WAKE_WORDS:JSON.stringify(wakeWords),XPLORER_TRAINED_WAKE:JSON.stringify(trained??null)}});
   child.stdin.on('error',()=>onReady(false));
@@ -166,7 +166,7 @@ export function startVoice(language:VoiceLanguage,wakeWords:string[],onWake:(wor
       const result=schema.parse(JSON.parse(line));
       if(result.type==='ready') onReady(true);
       if(result.type==='paused'){onReady(false);paused?.(true);}
-      if(result.type==='wake') child.stdin.write((await onWake(result.word,result.confidence))+'\n');
+      if(result.type==='wake') child.stdin.write((await onWake(result.word,result.confidence,result.example))+'\n');
       if(result.type==='follow') onFollow?.();
       if(result.type==='transcript') await onTranscript(result);
     } catch {child.kill();}

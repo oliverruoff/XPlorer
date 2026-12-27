@@ -53,7 +53,7 @@ Import an instruction-only `SKILL.md` or ask the Pi terminal to propose one, the
 
 ## Nonverbal voice and media tools
 
-Open **Robot sounds and media** to compare the cues in your browser or play one on the Pi speaker. The same synthesized timbre is used for all cues and the wake acknowledgement. Explorer's own audio consists of short musical sounds. Chat replies remain text.
+Open **Robot sounds and media** to compare the cues in your browser or play one on the Pi speaker. The same synthesized timbre is used for all cues and the wake acknowledgement. Chat replies remain visible when spoken playback is off.
 
 | Cue | Intended reading |
 | --- | --- |
@@ -62,7 +62,7 @@ Open **Robot sounds and media** to compare the cues in your browser or play one 
 | Thinking, confused | Two low gentle calls, one sustained rising question |
 | Annoyed, angry, sad | Two restrained grumbles, a firmer forward rise, a single soft falling sigh |
 | Attention | A longer two-part call to get someone's attention |
-| Wake-word acknowledgement | A separate 82 ms chirp as soon as the wake worker recognizes Explorer |
+| Wake-word acknowledgement | A separate two-part chirp as soon as the wake worker recognizes Explorer |
 
 | Tool | Purpose |
 | --- | --- |
@@ -159,6 +159,16 @@ Optional providers: `OPENAI_API_KEY` enables Nova and Coral, `ELEVENLABS_API_KEY
 Explicit local commands such as “Stopp”, “Wie geht es dir?”, “Nick mal” or “Schau nach links” bypass cloud transcription when recognized locally. A restricted German vocabulary can provide early replies to multiword phrases. Voice stop requires active capture and is unavailable during playback. Use the dashboard Stop control to interrupt playback and motion. The displayed route timing starts at the end of local transcription and excludes speech synthesis and playback.
 
 When enabled, up to three further turns start without another wake word, each for up to eight seconds. Follow-ups permit conversation and stop; other actions require a fresh wake. Unclear speech prompts a clarification while turns remain. Follow-up audio stays local by default. With **OpenAI auch für Rückfragen verwenden** enabled and OpenAI transcription selected, recognized follow-ups outside the local command list send their audio to the configured OpenAI model without a fresh wake. Transcripts persist in the existing voice log. Short replies may send text, style, mood, robot name and up to five recent turns to the Pi chat provider or selected OpenRouter model. “Nenn mich …” stores a preferred name locally; deleting it in settings leaves past logs intact.
+
+### Companion reactions
+
+Under **Settings → Audio**, clear **Antworten vorlesen (Text-to-Speech)** and save to keep the current voice selection but use only local reaction sounds for replies. The browser voice preview remains explicit and can use a cloud provider. This switch leaves the microphone, transcription, chat and live audio settings unchanged.
+
+Tap the Cockpit heart three times within twelve seconds, waiting for each response. Try “Fein gemacht”, “Kuscheln”, “Spiel mit mir” and “Kuckuck”. “Gute Nacht” suspends spontaneous reactions for eight hours or until a new direct voice command. In deep standby the microphone and the search are off.
+
+Say the trained name once, pause for the cue, then speak. If another sound woke the robot, use **Fehlalarm melden** in Audio within two minutes. Only the most recent trained hit can be marked. The server keeps its spectral features briefly in RAM and saves them locally when marked. Up to eight counterexamples can also be recorded under **Eigenes Weckwort trainieren**. Recheck both the real name and the sound that caused the false alarm there. Clear counterexamples if an actual wake was marked by mistake.
+
+For local presence checks, run `scripts/install-presence.sh` as the Pi service user with Python venv and curl installed, enable `XPLORER_CAMERA=1` and restart the dashboard. The script installs OpenCV and [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) under `~/xplorer-runtime/presence`. Set **Nach Menschen schauen** in minutes (zero disables automatic checks). **Such mich** requests one check. The robot stays stationary and looks for a face in two fresh frames without storing the images or identifying anyone. Automatic checks respect quiet hours, pause while busy and require charging or at least 25% battery. A new greeting requires two intervening misses and a fifteen-minute cooldown.
 
 ## Installed Pi dashboard
 

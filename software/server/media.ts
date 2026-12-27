@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import type {Camera} from './camera.ts';
 import {mediaSchemas,type MediaTool,type Mood,type SoundCue} from './media-schema.ts';
-import {audioRate,robotSound,wav} from './sounds.ts';
+import {audioRate,robotSound,wav,petSound,type PetCall} from './sounds.ts';
 import {PetVoice,type Voice} from './pet-voice.ts';
 import {captureTrainedWake,captureWakeWord,voiceEnvironment,voiceModel,type TrainedWake,type VoiceLanguage} from './voice.ts';
 
@@ -33,6 +33,12 @@ export class Media {
   voiceLanguage:()=>VoiceLanguage=()=>'en';
   petVoice=new PetVoice();
   voice:()=>Voice=()=>'chirps';
+  speechEnabled=true;
+  private speaking?:AbortController;
+  setSpeech(enabled:boolean){
+    this.speechEnabled=enabled;
+    if(!enabled)this.speaking?.abort();
+  }
   speechError:string|null=null;
 
   constructor(camera:Camera,enabled:boolean,simulated:boolean,broadcast:(type:string,data:unknown)=>void) {
@@ -101,11 +107,11 @@ export class Media {
     return item;
   }
 
-  async sound(mood:SoundCue,signal?:AbortSignal,voiceOwnsMicrophone=false) {
+  async sound(mood:SoundCue,signal?:AbortSignal,voiceOwnsMicrophone=false,call?:PetCall) {
     signal?.throwIfAborted();
     if(this.simulated) this.broadcast('mood',mood);
     else await this.withAudio('playing',signal,async abort=>{
-      await this.speaker(robotSound(mood),abort);
+      await this.speaker(call?petSound(call):robotSound(mood),abort);
       this.broadcast('mood',mood);
     },!voiceOwnsMicrophone);
     return {status:this.simulated?'simulated':'completed',mood};
@@ -113,15 +119,27 @@ export class Media {
 
   async speak(text:string,mood:Mood='attention',pitch=0,signal?:AbortSignal) {
     signal?.throwIfAborted();
-    if(!this.simulated) await this.withAudio('playing',signal,async abort=>{
-      this.speechError=null;
-      const data=await this.petVoice.render(this.voice(),text,mood,pitch,abort).catch(()=>{
+    if(!this.speechEnabled)return this.sound(mood,signal);
+    const speech=new AbortController();
+    try {
+      if(!this.simulated) await this.withAudio('playing',signal,async playback=>{
+        this.speaking=speech;
+        const abort=AbortSignal.any([playback,speech.signal]);
+        if(!this.speechEnabled)return;
+        this.speechError=null;
+        const data=await this.petVoice.render(this.voice(),text,mood,pitch,abort).catch(()=>{
+          abort.throwIfAborted();
+          this.speechError='Stimme nicht verfügbar – Piepsen aktiv';
+          return robotSound('confused');
+        });
         abort.throwIfAborted();
-        this.speechError='Stimme nicht verfügbar – Piepsen aktiv';
-        return robotSound('confused');
+        await this.speaker(data,abort);
       });
-      await this.speaker(data,abort);
-    });
+    } catch(error) {
+      if(!speech.signal.aborted||signal?.aborted)throw error;
+    } finally {
+      if(this.speaking===speech)this.speaking=undefined;
+    }
     this.broadcast('mood',mood);
     return {status:this.simulated?'simulated':'completed',mood};
   }

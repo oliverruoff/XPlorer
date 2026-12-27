@@ -55,8 +55,8 @@ export function VoiceCheck({voice,volume,connected,activity,testSpeaker}:{voice:
         cloud?'Vosk lokal · OpenAI-Schlüssel fehlt':'Vosk · lokal',voice.available&&(!cloud||voice.cloudAvailable)&&!voice.cloudTest?.error)}
       {row('Gespräche',pet.chatModel?`Pi-Chat · ${pet.chatModel}`:'Pi-Chat fehlt · Modell und Anmeldung im Pi-Terminal prüfen',!!pet.chatModel)}
       {pet.follow&&row('Rückfragen',pet.followCloud&&cloud&&voice.cloudAvailable?`OpenAI · ${voice.cloudModel}`:'Vosk · lokal',true)}
-      {row('Lautsprecher',volume===0?'Stumm · Lautstärke oben erhöhen':!pet.voices.includes(pet.voice)?'Stimme fehlt · andere Stimme wählen':
-        `${voiceNames[pet.voice]}${volume===null?'':` · ${volume} %`}`,volume!==0&&pet.voices.includes(pet.voice))}
+      {row('Lautsprecher',volume===0?'Stumm · Lautstärke oben erhöhen':!pet.speechEnabled?'Nur Reaktionen':!pet.voices.includes(pet.voice)?'Stimme fehlt · andere Stimme wählen':
+        `${voiceNames[pet.voice]}${volume===null?'':` · ${volume} %`}`,volume!==0&&(!pet.speechEnabled||pet.voices.includes(pet.voice)))}
       {row('OpenRouter',activeRouter?`Aktiv · ${pet.model}`:pet.router?'Schlüssel fehlt · Pi-Chat übernimmt':
         pet.routerReady?'Optional · eingerichtet, ausgeschaltet':'Optional · kein Schlüssel erforderlich',!pet.router||activeRouter)}
     </dl>
@@ -70,7 +70,7 @@ export function VoiceCheck({voice,volume,connected,activity,testSpeaker}:{voice:
     <div className="actions">
       <button type="button" disabled={unavailable||!voice.available} onClick={()=>void test('mic')}>Mikrofon testen</button>
       <button type="button" disabled={unavailable||volume===0} onClick={()=>void test('cue')}>Weckton testen</button>
-      <button type="button" disabled={unavailable||volume===0} onClick={()=>void test('speech')}>Stimme am Roboter testen</button>
+      <button type="button" disabled={unavailable||volume===0} onClick={()=>void test('speech')}>{pet.speechEnabled?'Stimme am Roboter testen':'Reaktion testen'}</button>
     </div>
     {message&&<p role={error?'alert':'status'}>{message}</p>}
     <details><summary>Was muss ich wo einrichten?</summary>

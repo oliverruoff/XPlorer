@@ -8,6 +8,7 @@ export class Camera {
   private buffer=Buffer.alloc(0);
   private events=new EventEmitter();
   private snapshots=0;
+  private peeking=false;
   private closing=false;
   private paused=false;
   pause(paused:boolean){
@@ -22,6 +23,14 @@ export class Camera {
     this.viewers.add(response);
     response.on('close',()=>{this.viewers.delete(response);this.idle();});
     this.start();
+  }
+
+  // A local presence check may use the camera in light standby. Keep
+  // paused streams paused and never forward these frames to viewers.
+  async peek(signal:AbortSignal){
+    this.peeking=true;
+    try{return await this.snapshot(signal);}
+    finally{this.peeking=false;}
   }
 
   async snapshot(signal?:AbortSignal):Promise<Buffer> {
@@ -61,14 +70,14 @@ export class Camera {
 
   private idle() {
     clearTimeout(this.idleTimer);
-    if(this.viewers.size||this.snapshots) return;
+    if((this.viewers.size&&!this.paused)||this.snapshots) return;
     this.idleTimer=setTimeout(()=>this.child?.kill(),600);
     this.idleTimer.unref();
   }
 
   private start() {
     clearTimeout(this.idleTimer);
-    if(this.child||this.closing||this.paused) return;
+    if(this.child||this.closing||(this.paused&&!this.peeking)) return;
     this.buffer=Buffer.alloc(0);
     const child=spawn('rpicam-vid',['--nopreview','--timeout','0','--width','640','--height','480','--framerate','10','--codec','mjpeg','--hflip','--vflip','--output','-'],{stdio:['ignore','pipe','ignore']});
     this.child=child;
@@ -102,10 +111,11 @@ export class Camera {
       const end=this.buffer.indexOf(Buffer.from([0xff,0xd9]),start+2);
       if(end<0) { this.buffer=this.buffer.length>2_000_000?Buffer.alloc(0):this.buffer.subarray(start); return; }
       const jpeg=this.buffer.subarray(start,end+2);
+      this.buffer=this.buffer.subarray(end+2);
       this.events.emit('frame',jpeg,Date.now());
+      if(this.paused)continue;
       const frame=Buffer.concat([Buffer.from('--xplorer\r\nContent-Type: image/jpeg\r\nContent-Length: '+jpeg.length+'\r\n\r\n'),jpeg,Buffer.from('\r\n')]);
       for(const viewer of this.viewers) if(!viewer.writableNeedDrain) viewer.write(frame);
-      this.buffer=this.buffer.subarray(end+2);
     }
   }
 }

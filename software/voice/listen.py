@@ -55,14 +55,15 @@ def detect(model, wake_words, audio, trained):
     phrase = Phrase() if trained else None
     ready = False
     examples = trained['examples'] if trained else []
-    partial = ''
+    if recognizer:
+        recognizer.SetWords(True)
     while True:
         if sys.stdin in select([audio, sys.stdin], [], [])[0]:
             action = sys.stdin.readline().strip()
             if action == 'pause':
-                return '', None, False
+                return '', None, False, None
             if action in ('follow', 'follow-cloud'):
-                return None, None, action == 'follow-cloud'
+                return None, None, action == 'follow-cloud', None
             raise SystemExit
         block = audio.read(BLOCK * 2)
         if not block:
@@ -73,22 +74,18 @@ def detect(model, wake_words, audio, trained):
         if phrase:
             features = phrase.feed(block)
             if features:
-                value = score(features, examples)
+                value = score(features, examples, trained.get('negatives', []))
                 if value >= trained['threshold']:
-                    return trained['name'], value, False
+                    return trained['name'], value, False, features
         if recognizer:
             final = recognizer.AcceptWaveform(block)
-            result = (json.loads(recognizer.Result()).get('text', '') if final else
-                      json.loads(recognizer.PartialResult()).get('partial', ''))
-            tokens = result.split()
-            while tokens and tokens[0] == '[unk]':
-                tokens.pop(0)
-            while tokens and tokens[-1] == '[unk]':
-                tokens.pop()
-            match = ' '.join(tokens)
-            if match in wake_words and (final or partial == match):
-                return match, None, False
-            partial = '' if final else match
+            if not final:
+                continue
+            result = json.loads(recognizer.Result())
+            match = result.get('text', '')
+            words = result.get('result', [])
+            if match in wake_words and words and min(w['conf'] for w in words) >= .9:
+                return match, None, False, None
     raise RuntimeError('Microphone capture ended')
 
 
@@ -168,7 +165,7 @@ def main():
                 if features:
                     profile = json.loads(os.getenv('XPLORER_TRAINED_WAKE', 'null'))
                     if profile:
-                        emit('wake-score', score=score(features, profile['examples']))
+                        emit('wake-score', score=score(features, profile['examples'], profile.get('negatives', [])))
                     else:
                         emit('wake-example', example=features)
                     return
@@ -190,7 +187,7 @@ def main():
         return
     with microphone() as audio:
         while True:
-            word, confidence, follow_cloud = detect(model, wake_words, audio, trained)
+            word, confidence, follow_cloud, example = detect(model, wake_words, audio, trained)
             if word == '':
                 emit('paused')
                 # Discard the speaker's own output while keeping Vosk warm.
@@ -205,7 +202,8 @@ def main():
                 extra = {'pcm': base64.b64encode(recording).decode('ascii')} if recording and text.strip() else {}
                 emit('transcript', text=text, follow=True, **extra)
                 continue
-            emit('wake', word=word, confidence=confidence)
+            emit('wake', word=word, confidence=confidence, **({'example': example} if example else {}))
+            del example
             command, prefix = command_after_cue(audio)
             if not command:
                 return

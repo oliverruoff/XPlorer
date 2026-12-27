@@ -4,6 +4,7 @@ import {voices} from './pet-voice.ts';
 import type {VoiceLanguage} from './voice.ts';
 
 export const petSettings=z.object({
+  speechEnabled:z.boolean().default(true),searchMinutes:z.int().min(0).max(180).default(0),
   voice:voices,follow:z.boolean(),followCloud:z.boolean().default(false),router:z.boolean(),onDock:z.boolean().default(true),
   model:z.string().regex(/^[\w.-]+\/[\w.:-]+$/).max(120),
   idleMinutes:z.number().int().min(0).max(180),
@@ -16,10 +17,15 @@ export const normalize=(text:string)=>text.toLowerCase().replace(/’/g,"'").rep
 export function reflex(text:string){
   const phrase=normalize(text).replace(/^bitte | bitte$/g,'');
   if(/^(stopp?|halt|anhalten|bleib stehen|hör auf)$/.test(phrase))return 'stop';
+  if(/^(such mich|finde mich|siehst du mich|find me|can you see me)$/.test(phrase))return 'seek';
+  if(/^(kuckuck|guck guck|da bin ich|ich bin wieder da|peekaboo|i'm back)$/.test(phrase))return 'peek';
+  if(/^(fein( gemacht)?|brav(er)?( junge| roboter| alfi)?|gut gemacht|super gemacht|du bist (so )?(lieb|süß|süss)|good (boy|job))$/.test(phrase))return 'praise';
+  if(/^(ich (hab(e)? dich lieb|liebe dich)|kuscheln|kuschel(n wir| mit mir)?|schnurr( mal)?|i love you|cuddle)$/.test(phrase))return 'cuddle';
+  if(/^(spiel mit mir|wollen wir spielen|hast du lust zu spielen|play with me)$/.test(phrase))return 'play';
   if(/^(hallo|hi|hey|guten morgen|huhu|hello)$/.test(phrase))return 'hello';
   if(/^(akku|akkustand|wie voll ist dein akku|wie viel akku hast du|battery|battery status)$/.test(phrase))return 'battery';
   if(/^(wie geht('s|s| es)( dir)?|how are you)$/.test(phrase))return 'mood';
-  if(/^(tschüss|gute nacht|bis später|bye|goodbye)$/.test(phrase))return 'bye';
+  if(/^(tschüss|gute nacht|good night|bis später|bye|goodbye)$/.test(phrase))return 'bye';
   if(/^(nick|nick mal|nicke|nicken|nod)$/.test(phrase))return 'nod';
   if(/^(schüttel (mal )?(den |deinen )?kopf|shake your head)$/.test(phrase))return 'shake';
   if(/^(schau|guck|blick) (mal )?nach links$|^look left$/.test(phrase))return 'look-left';
@@ -38,6 +44,14 @@ export class Pet {
   last=Date.now();
   nextIdle=Date.now();
   affection=0;
+  private touches=0;
+  private lastTouch=0;
+  touch(now=Date.now()){
+    this.touches=now-this.lastTouch>12_000?1:this.touches+1;
+    this.lastTouch=now;
+    this.affection=Math.min(5,this.affection+1);
+    return this.touches%3===0;
+  }
   error:string|null=null;
   quick?:QuickModel;
   chatModel?:string;

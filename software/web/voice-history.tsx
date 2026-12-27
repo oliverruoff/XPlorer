@@ -5,9 +5,10 @@ import type {Voice} from '../server/pet-voice.ts';
 import type {TranscriptionLanguage,TranscriptionMode,TranscriptionModel,VoiceLanguage} from '../server/voice.ts';
 
 export type VoiceStatus={
-  pet?:PetSettings&{person:string;voices:Voice[];routerReady:boolean;routerSaved:boolean;chatModel:string|null;confidence:number|null;timing:{route:string;ms:number}|null;error:string|null;deep:boolean};
+  pet?:PetSettings&{canSearch:boolean;searching:boolean;lastLook?:{at:number;result:'found'|'empty'|'error'};
+    person:string;voices:Voice[];routerReady:boolean;routerSaved:boolean;chatModel:string|null;confidence:number|null;timing:{route:string;ms:number}|null;error:string|null;deep:boolean};
   cloudTest?:{at:number;error:string|null}|null;
-  trainedWake?:{name:string;examples:number;threshold:number;enabled:boolean};
+  trainedWake?:{feedbackAt?:number;name:string;examples:number;negatives:number;threshold:number;enabled:boolean};
   enabled:boolean;available:boolean;ready:boolean;words:string[];phase:'idle'|'wake'|'capturing'|'transcribing'|'follow';
   language:VoiceLanguage;languages:VoiceLanguage[];
   transcriptionMode:TranscriptionMode;cloudAvailable:boolean;

@@ -10,7 +10,7 @@ import {z} from 'zod';
 import {Skills} from './skills.ts';
 import {Cron} from './cron.ts';
 import {createRobotTools,makeChat,type ChatPrompt} from '../agent/chat.ts';
-import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TrainedWake,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
+import {checkWakeWord,defaultTranscriptionModel,defaultWakeWords,startVoice,probeTranscription,transcribeCommand,transcriptionKey,transcriptionLanguages,transcriptionModels,transcriptionModes,voiceLanguages,voiceLanguageSchema,voiceModel,type TrainedWake,type WakeExample,type TranscriptionMode,type VoiceLanguage} from './voice.ts';
 import {hasLidarRanges,legacyDriveLimit,lidarRangeTimeoutMs,limitWheelDuty,mappingRequest,navigationFault,odometryFault,NavigationRefresh,pollHardware,writeManualDrive,type ImuSample,type ScanSample,type WheelSample} from './hardware.ts';
 import {LocalizationEstimator,StationaryRecovery} from './localization.ts';
 import {dashboardViews,easyAlias} from '../dashboard-views.ts';
@@ -20,7 +20,8 @@ import {Pet,actionHint,petSettings,quiet,reflex,type Reply} from './pet.ts';
 import {availableVoices,voices} from './pet-voice.ts';
 import {registerLiveAudio} from './live-audio.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
-import {robotSound} from './sounds.ts';
+import {robotSound,type PetCall} from './sounds.ts';
+import {look,presenceInstalled,Visits} from './presence.ts';
 import {Camera} from './camera.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
 import {authorizeHub,hubConnected,switchRelay,waitForHub} from './usb-hub.ts';
@@ -428,6 +429,15 @@ export async function createApp(options:Options) {
     model:'google/gemini-2.5-flash-lite',idleMinutes:0,quietStart:22,quietEnd:8
   }));
   media.voice=()=>preferences.voice;
+  media.setSpeech(preferences.speechEnabled);
+  const canSearch=!!options.camera&&!robot.simulated&&presenceInstalled();
+  const visits=new Visits();
+  let scanning:AbortController|undefined;
+  let nextLook=Date.now();
+  let lastLook:{at:number;result:'found'|'empty'|'error'}|undefined;
+  let gameUntil=0;
+  let napUntil=0;
+  let idleCall=0;
   try { chat=await makeChat(robot,media,broadcast,options.provider,pet); }
   catch(error) { app.log.warn({err:error},'Chat initialization failed'); }
 
@@ -553,11 +563,13 @@ export async function createApp(options:Options) {
   const wakeWords=(language=voiceLanguage())=>robot.store.setting<string[]>(wakeWordsKey(language),
     [language==='en'?robot.store.setting('wakeWord',defaultWakeWords.en):defaultWakeWords.de]);
   let trainedWake=robot.store.setting<TrainedWake>('trainedWake',{name:'',examples:[],threshold:76,enabled:false});
-  const trainedWakeState=()=>({name:trainedWake.name,threshold:trainedWake.threshold,enabled:trainedWake.enabled,
-    examples:trainedWake.examples.length});
+  let recentMatch:{at:number;example:WakeExample}|undefined;
+  const trainedWakeState=()=>({feedbackAt:recentMatch?.at,name:trainedWake.name,threshold:trainedWake.threshold,enabled:trainedWake.enabled,
+    negatives:trainedWake.negatives?.length??0,examples:trainedWake.examples.length});
   const saveTrainedWake=(profile:TrainedWake)=>{
     robot.store.set('trainedWake',profile);
     trainedWake=profile;
+    recentMatch=undefined;
     publishVoiceState();
   };
   let probe:AbortController|null=null, nextProbe=0;
@@ -565,7 +577,7 @@ export async function createApp(options:Options) {
   const resetProbe=()=>{probe?.abort();cloudTest=null;};
   const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
   const voiceState=()=>({cloudTest,trainedWake:trainedWakeState(),enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
-    pet:{...preferences,person,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
+    pet:{...preferences,person,canSearch,lastLook,searching:!!scanning,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
       chatModel:pet.chatModel??null,confidence,timing,error:voiceFault||media.speechError||pet.error,deep:energy.mode==='deep'},
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
@@ -584,7 +596,7 @@ export async function createApp(options:Options) {
   };
   const butlerMode=()=>/\bButler\b/i.test(robot.store.setting('companion',defaultCompanion).personality);
   const greeting=()=>butlerMode()?'Guten Tag, Sir. Womit kann ich Ihnen dienen?':'Hallo, schön dass du da bist!';
-  const respond=async(text:string,id:number,follow:boolean,started:number)=>{
+  const respond=async(text:string,id:number|undefined,follow:boolean,started:number)=>{
     const action=reflex(text);
     const de=voiceLanguage()==='de';
     const previous=turn;
@@ -601,14 +613,47 @@ export async function createApp(options:Options) {
     const butler=de&&butlerMode();
     const short=(speech:string,mood:Reply['mood']='happy')=>({speech,mood});
     let response:Reply|undefined;
+    let call:PetCall|undefined;
+    if(!follow&&id!==undefined)napUntil=0;
     let route='Lokal';
     pendingVoice++;
     publishChatThinking();
-    voiceLog.status(id,'running');
+    if(id!==undefined)voiceLog.status(id,'running');
     try {
       switch(action){
         case 'stop':response=short(de?'Gestoppt.':'Stopped.','attention');break;
-        case 'bye':response=short(butler?(/nacht/i.test(text)?'Eine geruhsame Nacht wünsche ich Ihnen.':'Bis später, Sir.'):de?'Bis später!':'See you!','relieve');break;
+        case 'cuddle':
+          call='purr';
+          response=short(de?'Mmmh. Genau da.':'Mmm. Right there.','relieve');break;
+        case 'praise':
+          call=pet.affection>=2?'bounce':'found';
+          response=short(de?(pet.affection>=2?'Noch mal!':'Für mich? Oh!'):'For me? Oh!','happy');break;
+        case 'play':
+          gameUntil=Date.now()+60_000;
+          call='seek';
+          response=short(de?'Kuckuck! Jetzt bist du dran.':'Peekaboo! Your turn.','playful');break;
+        case 'peek':{
+          const playing=Date.now()<gameUntil;
+          gameUntil=0;
+          call=playing?'bounce':'found';
+          response=short(de?(playing?'Kuckuck! Noch eine Runde?':'Da bist du ja!'):'There you are!',playing?'playful':'happy');break;
+        }
+        case 'seek':{
+          if(follow){response=actionHint(voiceLanguage());break;}
+          if(!canSearch||!freeToLook()){
+            response=short(de?'Ich kann gerade nicht nachsehen.':'I can’t look right now.','confused');break;
+          }
+          const found=await checkPresence(signal);
+          if(found===undefined){response=short(de?'Das Bild fehlt.':'No picture.','confused');break;}
+          visits.observe(found);
+          call=found?'found':'seek';
+          response=found?short(de?'Da bist du ja!':'There you are!','happy'):
+            short(de?'Huhu? Ich sehe gerade niemanden.':'Where are you?','attention');break;
+        }
+        case 'bye':
+          if(/nacht|night/i.test(text)){napUntil=Date.now()+8*3600_000;call='sleepy';}
+          gameUntil=0;
+          response=short(butler?(/nacht/i.test(text)?'Eine geruhsame Nacht wünsche ich Ihnen.':'Bis später, Sir.'):de?'Bis später!':'See you!','relieve');break;
         case 'hello':response=short(butler?(person?`Guten Tag, ${person}. Zu Ihren Diensten.`:greeting()):
           de?(feeling==='bored'?'Da bist du ja wieder!':person?`Huhu, ${person}!`:pet.affection>=2?'Huhu, du!':greeting()):'Hey, good to see you!','greeting');break;
         case 'battery':response=short(battery===null?(de?'Ich sehe meinen Akkustand gerade nicht.':'Battery unknown.'):
@@ -666,21 +711,23 @@ export async function createApp(options:Options) {
       }
       if(!['nod','shake','look-left','look-right'].includes(action??'')||follow)timing={route,ms:Date.now()-started};
       pet.remember(text,response.speech);
-      voiceLog.append(id,response.speech);
+      if(id!==undefined)voiceLog.append(id,response.speech);
       broadcast('chat-delta',response.speech);
       broadcast('chat-done',null);
       if(!media.liveTalking){
-        await media.speak(response.speech,response.mood,0,signal);
+        if(call&&(!media.speechEnabled||preferences.voice==='chirps'||action==='cuddle'||action==='praise'))
+          await media.sound(response.mood,signal,false,call);
+        else await media.speak(response.speech,response.mood,0,signal);
         clearPlaybackFault();
       }
-      if(!closing)voiceLog.status(id,'completed');
-      if(action!=='stop'&&action!=='bye'&&!response.requiresWake)offerFollow();
+      if(!closing&&id!==undefined)voiceLog.status(id,'completed');
+      if(id!==undefined&&action!=='stop'&&action!=='bye'&&!response.requiresWake)offerFollow();
     }catch(error){
       if(!signal.aborted){
         voiceFault=playbackFault;
         app.log.warn({err:error},'Voice reply failed');
       }
-      if(!closing)voiceLog.status(id,'error',signal.aborted?'Abgebrochen':'Sprachausgabe fehlgeschlagen');
+      if(!closing&&id!==undefined)voiceLog.status(id,'error',signal.aborted?'Abgebrochen':'Sprachausgabe fehlgeschlagen');
     }finally{
       pendingVoice--;
       if(!closing){publishChatThinking();publishVoiceState();broadcast('voice-log',null);}
@@ -691,10 +738,11 @@ export async function createApp(options:Options) {
     const words=wakeWords(language);
     const trained=trainedWake.enabled?trainedWake:undefined;
     if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||(!words.length&&!trained)||closing||stopVoice||voiceStopping||audioPaused) return;
-    stopVoice=startVoice(language,words,async (detected,score)=>{
+    stopVoice=startVoice(language,words,async (detected,score,example)=>{
       const word=trained?.name===detected?detected:words.find(value=>value.toLowerCase()===detected.toLowerCase());
       if(!word||cloudRequest||audioPaused||energy.mode==='deep') return 'skip';
       energy.set('active');
+      scanning?.abort();
       confidence=score??null;
       voiceFault=pet.error=null;
       timing=null;
@@ -703,6 +751,8 @@ export async function createApp(options:Options) {
       const testing=wakeTestUntil>Date.now();
       voicePhase='wake';
       lastVoiceEvent={type:'wake',at:Date.now(),word};
+      recentMatch=!testing&&example&&trained===trainedWake&&(trained.negatives?.length??0)<8?
+        {at:lastVoiceEvent.at,example}:undefined;
       publishVoiceState();
       if(testing) {
         wakeTestUntil=0;
@@ -851,6 +901,7 @@ export async function createApp(options:Options) {
       if(mode==='deep')void stopListening().catch(err=>app.log.error(err));
       else launchVoice();
       broadcast('state',dashboardState());
+      if(mode==='deep')scanning?.abort();
       camera.pause(mode!=='active');
     }
   });
@@ -860,6 +911,27 @@ export async function createApp(options:Options) {
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
     wheels?.motorDuty?.some(d=>d!==0));
+  const freeToLook=()=>!closing&&!scanning&&energy.mode!=='deep'&&!manualLease&&!wasDriving&&!mappingBusy&&
+    !mappingSession&&!robot.setupFloor&&robot.mode!=='setup'&&!robot.navigating&&!gestureRun&&!teaching&&
+    !teachingDock&&!dockRecording&&!floorBusy&&!restorePending&&!wheels?.motorDuty?.some(d=>d!==0);
+  const checkPresence=async (cancel?:AbortSignal)=>{
+    const controller=scanning=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12_000),...(cancel?[cancel]:[])]);
+    publishVoiceState();
+    try{
+      const found=await look(camera,signal);
+      signal.throwIfAborted();
+      lastLook={at:Date.now(),result:found?'found':'empty'};
+      return found;
+    }catch{
+      if(!closing&&!controller.signal.aborted&&!cancel?.aborted)lastLook={at:Date.now(),result:'error'};
+    }finally{
+      scanning=undefined;
+      if(!closing){
+        publishVoiceState();
+      }
+    }
+  };
   const motorAwake=()=>hubReady&&energy.mode==='active'&&(!wakeTime||!options.rosSocket||
     (!!wheels&&wheels.observedAt>wakeTime));
   const movementScan=()=>{
@@ -1132,7 +1204,7 @@ export async function createApp(options:Options) {
     };
   }
   launchVoice();
-  if(['piper','fips'].includes(media.voice())&&!robot.simulated)media.petVoice.warm(media.voice());
+  if(media.speechEnabled&&['piper','fips'].includes(media.voice())&&!robot.simulated)media.petVoice.warm(media.voice());
   syncHub();
   syncLidar();
 
@@ -1240,7 +1312,7 @@ export async function createApp(options:Options) {
        ['/api/login','/api/map/navigation-preview','/api/command/list-movements','/api/media/list-media','/api/media/get-media-capabilities'].includes(req.url.split('?')[0]))return;
     energy.set('active');
     if(controlledHub&&!hubReady&&
-       /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|capture|speaker-test|openai\/test)|speaker-volume))/.test(req.url)){
+       /^(\/api\/(command\/|media\/|chat$|map\/(capture|extend|start)|voice\/(test|capture|speaker-test|pet\/play|openai\/test)|speaker-volume))/.test(req.url)){
       await hubTask;
       if(!hubReady)throw Error('USB-Hub wird wieder verbunden. Bitte erneut versuchen.');
     }
@@ -1678,10 +1750,30 @@ export async function createApp(options:Options) {
     publishVoiceState();
     return {ok:true};
   });
+  app.post('/api/voice/pet/play',async req=>{
+    const {action}=z.object({action:z.enum(['seek','cuddle','praise'])}).parse(req.body);
+    if(busy()||scanning)throw Error('Bitte warte einen Moment.');
+    if(action==='seek'){
+      if(!canSearch||!freeToLook())throw Error('Kamera nicht verfügbar.');
+      const found=await checkPresence();
+      if(found===undefined)throw Error('Kameratest fehlgeschlagen.');
+      if(!busy()&&freeToLook()){
+        visits.observe(found);
+        await media.sound(found?'happy':'attention',undefined,false,found?'found':'seek');
+      }
+    }else{
+      const cuddle=action==='cuddle';
+      const delighted=pet.touch();
+      await media.sound(cuddle?'relieve':'happy',undefined,false,cuddle?(delighted?'found':'purr'):'bounce');
+    }
+    pet.last=Date.now();
+    return voiceState();
+  });
   app.post('/api/voice/pet',async req=>{
-    const next=petSettings.parse(req.body);
+    const next=petSettings.parse({speechEnabled:preferences.speechEnabled,searchMinutes:preferences.searchMinutes,
+      ...z.record(z.string(),z.unknown()).parse(req.body)});
     const {routerKey}=z.object({routerKey:z.string().trim().min(1).max(512).regex(/^[!-~]+$/).nullish()}).parse(req.body);
-    if(!availableVoices().includes(next.voice))throw Error('Stimme nicht eingerichtet.');
+    if(next.speechEnabled&&!availableVoices().includes(next.voice))throw Error('Stimme nicht eingerichtet.');
     const key=routerKey===null?process.env.OPENROUTER_API_KEY:routerKey??pet.routerKey;
     if(next.router&&!key)throw Error('OpenRouter deaktivieren oder einen API-Schlüssel eingeben.');
     if(routerKey===null)rmSync(routerPath,{force:true});
@@ -1695,6 +1787,9 @@ export async function createApp(options:Options) {
     pet.routerKey=key;
     robot.store.set('pet',next);
     preferences=next;
+    media.setSpeech(next.speechEnabled);
+    if(!next.searchMinutes)scanning?.abort();
+    nextLook=Date.now();
     pet.error=media.speechError=null;
     pet.nextIdle=Date.now();
     if(!next.follow){
@@ -1716,26 +1811,39 @@ export async function createApp(options:Options) {
     const sample=await media.petVoice.render(voice,greeting(),'greeting',0,AbortSignal.timeout(10000));
     return reply.type('audio/wav').header('Cache-Control','no-store').send(sample);
   });
+  app.post('/api/voice/trained/false-alarm',async (req,reply)=>{
+    const {at}=z.object({at:z.int()}).parse(req.body);
+    if(!recentMatch||recentMatch.at!==at||Date.now()-at>=120_000)
+      return reply.code(409).send({error:'Dieser Treffer ist nicht mehr aktuell.'});
+    const negatives=[...(trainedWake.negatives??[]),recentMatch.example];
+    saveTrainedWake({...trainedWake,negatives});
+    followPending=false;
+    cloudRequest?.abort();
+    await stopListening();
+    return voiceState();
+  });
   app.post('/api/voice/trained/settings',async (req,reply)=>{
     if(!options.voice||robot.simulated) return reply.code(409).send({error:'Robot voice engine unavailable'});
     const update=z.object({name:z.string().trim().max(80),threshold:z.number().int().min(45).max(95),
-      enabled:z.boolean(),remove:z.number().int().min(0).max(7).optional()}).parse(req.body);
+      enabled:z.boolean(),clearNegatives:z.boolean().optional(),remove:z.number().int().min(0).max(7).optional()}).parse(req.body);
     if(media.busy) return reply.code(409).send({error:'Wait for the microphone to finish.'});
-    const {remove,...settings}=update;
+    const {remove,clearNegatives,...settings}=update;
     const examples=trainedWake.examples.filter((_,index)=>index!==remove);
     if(settings.enabled&&(!settings.name||examples.length<3)) {
       return reply.code(400).send({error:'Set a name and record at least three examples before enabling.'});
     }
-    saveTrainedWake({...settings,examples});
+    saveTrainedWake({...settings,examples,negatives:clearNegatives?[]:trainedWake.negatives});
     await stopListening();
     launchVoice();
     return voiceState();
   });
   app.post('/api/voice/trained/capture',async (req,reply)=>{
     if(!options.voice||robot.simulated) return reply.code(409).send({error:'Robot voice engine unavailable'});
-    const {test}=z.object({test:z.boolean()}).parse(req.body);
+    const {test,negative}=z.object({test:z.boolean(),negative:z.boolean().optional()}).parse(req.body);
     const profile=trainedWake;
-    if(test?profile.examples.length<3:profile.examples.length>=8) {
+    if(negative&&(test||profile.examples.length<3||(profile.negatives?.length??0)>=8))
+      return reply.code(409).send({error:'Zuerst drei Weckwörter und maximal acht Gegenbeispiele aufnehmen.'});
+    if(!negative&&(test?profile.examples.length<3:profile.examples.length>=8)) {
       return reply.code(409).send({error:test?'Record at least three examples first.':'Remove an example before recording another.'});
     }
     const stream=new PassThrough();
@@ -1748,7 +1856,8 @@ export async function createApp(options:Options) {
         controller.signal.throwIfAborted();
         if(result.type==='wake-example') {
           if(trainedWake!==profile) throw new Error('Training settings changed. Record the example again.');
-          saveTrainedWake({...profile,examples:[...profile.examples,result.example]});
+          saveTrainedWake(negative?{...profile,negatives:[...(profile.negatives??[]),result.example]}:
+            {...profile,examples:[...profile.examples,result.example]});
           if(profile.enabled) await stopListening();
         }
         send(result.type==='wake-score'?{...result,threshold:profile.threshold}:{type:'recorded'});
@@ -1778,7 +1887,7 @@ export async function createApp(options:Options) {
     if(enabled&&!options.voice) throw new Error('Wake-word detection engine unavailable');
     robot.store.set('listenForWakeWord',enabled);
     if(enabled) launchVoice();
-    else { wakeTestUntil=0;followPending=false;turn?.abort();cloudRequest?.abort(); await stopListening(); }
+    else { recentMatch=undefined;wakeTestUntil=0;followPending=false;turn?.abort();cloudRequest?.abort(); await stopListening(); }
     publishVoiceState();
     return voiceState();
   });
@@ -1840,6 +1949,7 @@ export async function createApp(options:Options) {
       robot.store.set('wakeCandidate',null);
       robot.store.set('wakeTested',false);
       wakeTestUntil=0;
+      recentMatch=undefined;
       lastVoiceEvent=null;
       await stopListening();
       launchVoice();
@@ -1907,7 +2017,10 @@ export async function createApp(options:Options) {
   });
   app.post('/api/chat',async(req,reply)=>{
     const {prompt}=z.object({prompt:z.string().trim().min(1).max(4000)}).parse(req.body);
-    void handleChat(prompt);
+    if(['cuddle','praise','play','peek','seek'].includes(reflex(prompt)??'')){
+      if(busy()||scanning)throw Error('Bitte warte einen Moment.');
+      void respond(prompt,undefined,false,Date.now());
+    }else void handleChat(prompt);
     return reply.code(202).send({accepted:true});
   });
   app.get('/api/camera',async(_,reply)=>{
@@ -2179,15 +2292,36 @@ export async function createApp(options:Options) {
   });
   const companion=setInterval(()=>{
     media.expire();
+    if(!closing&&recentMatch&&Date.now()-recentMatch.at>=120_000){
+      recentMatch=undefined;
+      publishVoiceState();
+    }
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
     if(!closing)robot.dockingTick(busy());
     if(!options.simulated&&!closing)energy.tick(busy(),performance.now(),
       preferences.onDock&&listening()&&!!options.voice&&robot.state().telemetry.charging===true);
-    if(preferences.idleMinutes&&voiceReady&&energy.mode!=='deep'&&!closing&&!busy()&&
-       Date.now()-Math.max(pet.last,pet.nextIdle)>=preferences.idleMinutes*60000&&
-       !quiet(new Date().getHours(),preferences.quietStart,preferences.quietEnd)){
-      pet.nextIdle=Date.now();
-      void media.sound(pet.affection>2?'happy':'attention').catch(()=>{});
+    const now=Date.now();
+    const peaceful=()=>!closing&&!busy()&&freeToLook()&&Date.now()>=napUntil&&
+      !quiet(new Date().getHours(),preferences.quietStart,preferences.quietEnd);
+    if(canSearch&&preferences.searchMinutes&&now-Math.max(nextLook,pet.last)>=preferences.searchMinutes*60_000&&peaceful()){
+      const {battery,charging}=robot.state().telemetry;
+      nextLook=now;
+      if(charging||battery!==null&&battery>=25){
+        void checkPresence().then(async found=>{
+          if(found===undefined||!preferences.searchMinutes||!peaceful())return;
+          if(visits.observe(found)){
+            pet.nextIdle=Date.now();
+            await media.sound('happy',undefined,false,'found');
+          }
+        }).catch(error=>app.log.warn({err:error},'Greeting failed'));
+      }
+    }else if(preferences.idleMinutes&&voiceReady&&now-Math.max(pet.last,pet.nextIdle)>=preferences.idleMinutes*60000&&peaceful()){
+      pet.nextIdle=now;
+      const {battery,charging}=robot.state().telemetry;
+      const sleepy=battery!==null&&battery<20&&!charging;
+      const calls:PetCall[]=charging?['purr','seek','sleepy']:['seek','bounce','purr'];
+      const call=sleepy?'sleepy':calls[idleCall++%calls.length];
+      void media.sound(call==='seek'?'attention':call==='bounce'?'playful':'relieve',undefined,false,call).catch(()=>{});
     }
     if(controlledLidar){
       if(activeDrive||mappingBusy||mappingSession||robot.setupFloor||
@@ -2208,7 +2342,7 @@ export async function createApp(options:Options) {
     broadcast('state',dashboardState());
   },200);
   app.addHook('preClose',async()=>{closing=true;hubAbort.abort();await hubTask;energy.set('active');});
-  app.addHook('preClose',async()=>{closing=true;turn?.abort();stopMapping();cloudRequest?.abort();media.stop();media.petVoice.close();camera.close();});
+  app.addHook('preClose',async()=>{closing=true;scanning?.abort();turn?.abort();stopMapping();cloudRequest?.abort();media.stop();media.petVoice.close();camera.close();});
    app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();localization.close();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');

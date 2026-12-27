@@ -33,10 +33,13 @@ class Phrase:
         if not self.blocks and not voiced:
             self.noise = 0.98 * self.noise + 0.02 * rms
             return None
-        if len(self.blocks) <= MAX_BLOCKS:
+        if len(self.blocks) < MAX_BLOCKS + 12:
             self.blocks.append(samples)
         else:
             self.overflow = True
+            # A fan starting above the old threshold must not wedge the
+            # detector indefinitely. Adapt only after a too-long phrase.
+            self.noise = .95 * self.noise + .05 * min(rms, self.noise * 4)
         self.quiet = 0 if voiced else self.quiet + 1
         if self.quiet < 12:
             return None
@@ -67,6 +70,20 @@ def signature(blocks):
     return {'frames': features, 'blocks': len(blocks)}
 
 
+def contour(features):
+    """Suppress stationary room/mic coloration and smooth isolated spectral spikes."""
+    frames = features['frames']
+    baseline = [sum(band) / len(frames) for band in zip(*frames)]
+    result = []
+    for i in range(len(frames)):
+        window = frames[max(0, i - 2):i + 3]
+        values = [sum(band) / len(window) - .35 * base
+                  for band, base in zip(zip(*window), baseline)]
+        norm = math.sqrt(sum(x * x for x in values)) or 1
+        result.append([100 * x / norm for x in values])
+    return dict(blocks=features['blocks'], frames=result)
+
+
 def similarity(first, second):
     if max(first['blocks'], second['blocks']) > 1.65 * min(first['blocks'], second['blocks']):
         return 0
@@ -80,9 +97,39 @@ def similarity(first, second):
                                         previous.get(j, math.inf) + 0.12,
                                         current.get(j - 1, math.inf) + 0.12)
         previous = current
-    return round(max(0, 100 * (1 - previous[FRAMES] / FRAMES)))
+    return round(max(0, 100 * (1 - .9 * previous[FRAMES] / FRAMES)))
 
 
-def score(features, examples):
-    scores = sorted((similarity(features, example) for example in examples), reverse=True)
-    return round(sum(scores[:2]) / min(2, len(scores))) if scores else 0
+def variation(phrase):
+    frames = phrase['frames']
+    return sum(sum((a-b)**2 for a, b in zip(x, y)) for x, y in
+               zip(frames, frames[6:])) / (FRAMES - 6)
+
+
+def score(features, examples, negatives=()):
+    if not examples:
+        return 0
+    candidate = contour(features)
+    # A steady tone can resemble the strongest vowel of a short name.
+    references = [contour(x) for x in examples]
+    typical = sorted(variation(ref) for ref in references)[len(references) // 2]
+    if variation(candidate) < max(1000, .6 * typical):
+        return 0
+
+    def match(phrase):
+        scores = sorted((similarity(phrase, ref) for ref in references), reverse=True)
+        return round(sum(scores[:2]) / min(2, len(scores)))
+
+    value = match(candidate)
+    if value < 45:
+        return value
+    # If swapping the two halves sounds just as plausible, a vowel or a
+    # repeated room noise probably dominates. Require evidence for word order.
+    mid = FRAMES // 2
+    frames = features['frames']
+    swapped = contour(dict(features, frames=frames[mid:] + frames[:mid]))
+    margin = value - match(swapped)
+    value = max(0, value - max(0, 14 - margin))
+    if negatives and max(similarity(candidate, contour(x)) for x in negatives) >= value - 3:
+        return 0
+    return value

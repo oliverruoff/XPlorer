@@ -77,3 +77,20 @@ export function robotPcm(cue:SoundCue,phrase=phrases[cue],leadingMs=cue==='wake-
   }
   return pcm;
 }
+
+// Short, wordless calls. Each uses the same synthesizer as the sound studio.
+const petCalls={
+  purr:[{pitches:[248,267,255,269,253,266,244],ms:460,level:.68,gap:56},
+    {pitches:[257,285,269,280,251,221],ms:510,level:.58}],
+  found:[{pitches:[390,562,535],ms:120,gap:38},{pitches:[470,687,642],ms:140,gap:55},
+    {pitches:[565,750,706,760,645,494],ms:370,level:.86}],
+  seek:[{pitches:[322,447,419],ms:190,level:.66,gap:155},{pitches:[362,421,568],ms:270,level:.63}],
+  bounce:[{pitches:[441,655,420],ms:165,gap:35},{pitches:[472,690,461],ms:160,gap:42},
+    {pitches:[511,743,713],ms:210,level:.8}],
+  sleepy:[{pitches:[337,392,351,306,257,220],ms:620,level:.52,gap:160},
+    {pitches:[248,265,215],ms:220,level:.37}]
+} satisfies Record<string,Call[]>;
+export type PetCall=keyof typeof petCalls;
+export function petSound(call:PetCall){
+  return wav(Buffer.from(robotPcm('playful',petCalls[call],0,true)));
+}

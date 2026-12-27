@@ -130,6 +130,7 @@ function App() {
   const messageList=useRef<HTMLDivElement>(null);
   const streamingReply=useRef<number|null>(null);
   const replyId=useRef(0);
+  const [heart,setHeart]=useState(0);
   const [heardMood,setHeardMood]=useState<SoundCue|null>(null);
   const [media,setMedia]=useState<MediaItem[]>([]);
   const [mediaCaps,setMediaCaps]=useState<MediaCapabilities|null>(null);
@@ -322,7 +323,10 @@ function App() {
         if(type==='chat-done'||type==='chat-error') streamingReply.current=null;
         if(type==='voice-state')setVoice(data);
         if(type==='voice-error')setNotice(data+' · Einstellungen → Audio → Sprachcheck',true);
-        if(type==='mood') setHeardMood(data);
+        if(type==='mood'){
+          setHeardMood(data);
+          if(['happy','playful','relieve','greeting'].includes(data))setHeart(n=>n+1);
+        }
         if(type==='media-activity') setMediaActivity(data??'');
         if(type==='greeting') setChat(old=>[...old,{role:'Explorer',text:data}]);
         if(type==='voice-transcript') setChat(old=>[...old,{role:'Voice',text:data}]);
@@ -409,6 +413,13 @@ function App() {
     setPrompt('');
     void run(()=>api('chat',{prompt:text}));
   }
+  const feedbackAt=voice?.trainedWake?.feedbackAt;
+  const falseAlarm=feedbackAt&&<button type="button" className="false-alarm" disabled={!connected}
+    title="Klangmerkmale lokal als Gegenbeispiel speichern"
+    onClick={()=>void run(async()=>{
+      setVoice(await api<VoiceSettings>('voice/trained/false-alarm',{at:feedbackAt}));
+      setNotice('Fehlalarm als Gegenbeispiel gespeichert.');
+    })}>Fehlalarm melden · {new Date(feedbackAt).toLocaleTimeString()}</button>;
   function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
     const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
@@ -420,6 +431,7 @@ function App() {
       :phase==='follow'?'Erzähl weiter …':phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
     const input=hearing?listeningText:user&&'text' in user?user.text:'';
     return <div className="easy-chat">
+      {(voice?.phase==='capturing'||voice?.lastEvent?.type==='empty')&&falseAlarm}
       {(input||output)&&<div className="easy-conversation" aria-label="Letzter Dialog">
         {input&&<div className="easy-user-line">
           <div className="easy-bubble user" data-listening={hearing}>
@@ -430,6 +442,14 @@ function App() {
         {output&&<div className="easy-bubble robot"><EasyReply key={output} label={robotName} text={output}/></div>}
       </div>}
       <form onSubmit={event=>{event.preventDefault();sendChat()}}>
+        {voice?.pet&&<button type="button" className="pet-heart" aria-label={`${robotName} streicheln`} title="Streicheln"
+          disabled={!connected||chatThinking||hearing||!!mediaActivity||voice.pet.searching}
+          onClick={()=>void run(()=>api('voice/pet/play',{action:'cuddle'}))}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M12 21C9 18 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-7 10-10 13Z"/>
+          </svg>
+          {heart>0&&<span key={heart} aria-hidden="true" onAnimationEnd={()=>setHeart(n=>n===heart?0:n)}>♥</span>}
+        </button>}
         <input aria-label={`Nachricht an ${robotName}`} placeholder={`Frag ${robotName} …`} value={prompt} onChange={event=>setPrompt(event.target.value)} maxLength={4000}/>
         {!!chat.length&&<button type="button" className="clear-chat" aria-label="Chat leeren" title="Chat aus der Ansicht entfernen"
           disabled={chatThinking||hearing} onClick={()=>{setChat([]);setPrompt('');}}>
@@ -784,6 +804,7 @@ function App() {
         </SettingsForm>
       </SettingsGroup>
       <SettingsGroup title="Audio" description="Sprachcheck, Stimme, Gespräche und Weckwörter">
+        {falseAlarm}
         {voice?.pet&&!state?.simulated&&<VoiceCheck voice={voice} connected={connected} activity={mediaActivity}
           volume={speakerVolume} testSpeaker={cue=>api('voice/speaker-test',{cue})}/>}
         {voice?.pet&&<>
@@ -791,6 +812,7 @@ function App() {
           const routerKey=String(fields.get('routerKey')??'').trim();
           setVoice(await api<VoiceSettings>('voice/pet',{
             routerKey:fields.has('removeRouter')?null:routerKey||undefined,
+            speechEnabled:fields.has('speechEnabled'),searchMinutes:Number(fields.get('searchMinutes')),
             voice:fields.get('voice'),router:fields.has('router'),model:fields.get('model'),follow:fields.has('follow'),
             followCloud:fields.has('followCloud'),
             onDock:fields.has('onDock'),idleMinutes:Number(fields.get('idleMinutes')),
@@ -801,6 +823,8 @@ function App() {
           if(remove instanceof HTMLInputElement)remove.checked=false;
         }}>
           <h3 className="audio-title">Stimme und Wiedergabe</h3>
+          <label className="setting-row"><input type="checkbox" name="speechEnabled" defaultChecked={voice.pet.speechEnabled}/> Antworten vorlesen (Text-to-Speech)</label>
+          <small className="muted">Ausgeschaltet antwortet der Roboter nur mit Lauten. Weckton, Mikrofon und Text im Chat bleiben erhalten. Die Hörprobe läuft nur im Browser.</small>
           <label className="setting-row">Stimme
             <select name="voice" defaultValue={voice.pet.voice}>
               {(['chirps','studio','fips','piper','nova','coral','eleven'] as const).map(id=><option key={id} value={id} disabled={!voice.pet!.voices.includes(id)}>
@@ -823,6 +847,19 @@ function App() {
           }}>Hörprobe im Browser</button>
           <audio hidden controls style={{maxWidth:'100%'}}/>
           <small className="muted">KI-Stimme. Cloud-Stimmen senden den Antworttext an den Anbieter. Hörproben und Antworten können Kosten verursachen.</small>
+          <h3 className="audio-title">Haustier</h3>
+          <div className="actions">
+            {([['cuddle','Kraulen'],['praise','Loben'],['seek','Such mich']] as const).map(([action,title])=>
+              <button key={action} type="button" disabled={!connected||!!mediaActivity||voice.pet!.searching||action==='seek'&&!voice.pet!.canSearch}
+                onClick={()=>void run(async()=>setVoice(await api<VoiceSettings>('voice/pet/play',{action})))}>{title}</button>)}
+          </div>
+          <small className="muted">Sag nach dem Weckton „Fein gemacht“, „Kuscheln“ oder „Spiel mit mir“. Antworte beim Spielen mit „Kuckuck“. „Gute Nacht“ pausiert spontane Reaktionen für acht Stunden oder bis zum nächsten direkten Sprachbefehl.</small>
+          {voice.pet.canSearch?<><label>Nach Menschen schauen (Minuten, 0 = aus)
+            <input name="searchMinutes" required type="number" min={0} max={180} defaultValue={voice.pet.searchMinutes}/></label>
+            <small className="muted">Im Leerlauf schaut die Kamera kurz nach vorne, auch im Standby. Bei einem neuen Gesicht erklingt ein Freudentriller. Die Bilder bleiben im Arbeitsspeicher auf dem Pi. Keine Identifizierung, keine Fahrt. Nachts und im Tiefstandby ruht die automatische Suche.</small>
+            <small role="status">{voice.pet.searching?'Ich schaue nach …':voice.pet.lastLook?
+              new Date(voice.pet.lastLook.at).toLocaleTimeString()+' · '+({found:'Jemand da!',empty:'Niemand im Blickfeld',error:'Kamera oder Erkennung nicht verfügbar'})[voice.pet.lastLook.result]:'Noch nicht nachgeschaut'}</small></>:
+            <small className="muted">Für „Such mich“ werden die Kamera und die lokale Gesichtserkennung auf dem Pi benötigt.</small>}
           <h3 className="audio-title">Gespräche und Rückfragen</h3>
           <label><input type="checkbox" name="follow" defaultChecked={voice.pet.follow}/> Nach der Antwort 8 Sekunden weiter zuhören</label>
           <small className="muted">Bis zu drei Nachfragen ohne Weckwort. Gesprächstext wird protokolliert und kann ans Chatmodell gehen. Für Bewegungen und andere Aktionen ist das Weckwort erforderlich.</small>
@@ -840,7 +877,7 @@ function App() {
             <label><input type="checkbox" name="router" defaultChecked={voice.pet.router}/> OpenRouter für Kurzantworten aktivieren</label>
           </details>
           <h3 className="audio-title">Persönlichkeit und Nachtruhe</h3>
-          <label>Spontanes Zwitschern alle (Minuten, 0 = aus) <input name="idleMinutes" required type="number" min={0} max={180} defaultValue={voice.pet.idleMinutes}/></label>
+          <label>Spontane Laute alle (Minuten, 0 = aus) <input name="idleMinutes" required type="number" min={0} max={180} defaultValue={voice.pet.idleMinutes}/></label>
           <label>Nachtruhe ab (Uhr) <input name="quietStart" required type="number" min={0} max={23} defaultValue={voice.pet.quietStart}/></label>
           <label>Bis (Uhr) <input name="quietEnd" required type="number" min={0} max={23} defaultValue={voice.pet.quietEnd}/></label>
         </SettingsForm>
