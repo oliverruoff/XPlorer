@@ -11,6 +11,7 @@ import getRobotStatus from './tools/get-robot-status.ts';
 import getLidarScan from './tools/get-lidar-scan.ts';
 import relocalize from './tools/relocalize.ts';
 import driveDistance from './tools/drive-distance.ts';
+import {robotTool} from './tool.ts';
 import gesture from './tools/gesture.ts';
 import teachMovement from './tools/teach-movement.ts';
 import navigateTo from './tools/navigate-to.ts';
@@ -50,7 +51,10 @@ export function robotNameContext(name:string) {
 }
 
 export function createRobotTools(robot:Robot,media:Media,supportsVision:()=>boolean,terminal=false) {
-  const robotTools=[getRobotStatus,getLidarScan,relocalize,driveDistance,gesture,teachMovement,navigateTo,rememberPosition,rememberMovement,
+  const robotTools=[
+    robotTool('detect-objects','Detect objects locally in the live camera. Returns labels, scores and normalized center x/y, width w and height h. No images.'),
+    robotTool('follow-person','Only on an explicit request to follow. Briefly follow one visible person locally, up to 10 seconds or 1 metre. Never retry automatically.'),
+    getRobotStatus,getLidarScan,relocalize,driveDistance,gesture,teachMovement,navigateTo,rememberPosition,rememberMovement,
     replayMovement,createZone,dock,setWakeWord,stopRobot,listPlaces,listMovements,getJob,getMap,createPoi,deletePoi];
   const mediaTools=[getMediaCapabilities,expressMood,speak,takePhoto,analyzePhoto,recordAudio,playAudio,
     listMedia,deleteMedia,transcribeAudio];

@@ -93,6 +93,10 @@ export class Robot extends EventEmitter {
     // The confirmed cradle has 93 close returns and 88 room returns.
     this.dockMatches=near>=78&&far>=66?this.dockMatches+1:0;
   }
+  get confirmedDockReference(){
+    return this.dockMatches>=3&&Date.now()-this.dockSampleAt<=300&&this.dockReference?.revision===this.revision
+      ?this.dockReference:null;
+  }
   get checkingDockScan(){
     return this.dockMatches>0&&this.dockMatches<3&&Date.now()-this.dockSampleAt<=300;
   }
@@ -1496,6 +1500,7 @@ export class Robot extends EventEmitter {
     return {status:approve?'deleted':'dismissed'};
   }
 
+  vision?:(action:'detect-objects'|'follow-person',signal?:AbortSignal,seconds?:number)=>Promise<unknown>;
   gesture?: (args:ReturnType<typeof schemas.gesture.parse>,signal?:AbortSignal)=>Promise<unknown>;
   teachMovement?: (args:ReturnType<typeof schemas['teach-movement']['parse']>)=>unknown;
   rememberHardwareMovement?: (name:string,replace:boolean)=>unknown;
@@ -1510,6 +1515,9 @@ export class Robot extends EventEmitter {
     if((tool==='remember-position'||tool==='navigate-to')&&args.revision&&args.revision!==current?.id)
       throw new Error('Die angezeigte Karte ist nicht mehr aktiv.');
     switch(tool) {
+      case 'detect-objects':case 'follow-person':
+        if(!this.vision)throw Error('Lokale Objekterkennung nicht verfügbar.');
+        return this.vision(tool,signal,args.seconds as number|undefined);
       case 'teach-movement':
         if(!this.teachMovement)throw Error('Bewegungsaufnahme benötigt den echten Roboter.');
         return this.teachMovement(schemas['teach-movement'].parse(body));

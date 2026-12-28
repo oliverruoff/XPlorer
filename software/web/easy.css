@@ -245,3 +245,6 @@
 @keyframes pet-heart-rise{0%{opacity:0;transform:scale(.6)}20%{opacity:1;transform:translateY(-9px) scale(1.2)}100%{opacity:0;transform:translate(6px,-43px) scale(.8)}}
 @media(prefers-reduced-motion:reduce){.pet-heart span{animation:none;display:none}}
 .easy-chat button.false-alarm{width:auto;height:auto;min-height:32px;align-self:flex-end;font-size:13px;font-weight:500}
+.easy-camera .easy-boxes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.easy-vision{position:absolute;top:10px;display:flex;gap:6px}
+.easy-vision button{border:1px solid #ffffff50;background:#102234de;color:white;border-radius:20px;padding:8px 13px;font:inherit;font-weight:600;min-height:36px}

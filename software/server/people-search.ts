@@ -1,10 +1,10 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {lidarBehindAxle} from './chassis.ts';
+import {clearance,inChassis,lidarBehindAxle} from './chassis.ts';
 import {scanObstruction} from './navigation.ts';
-import {dockExitClear,dockLaneMap,dockRetryLane,exitPose,exitSweep} from './dock-exit.ts';
+import {inExitFootprint,dockExitClear,dockLaneMap,dockRetryLane,exitPose,exitSweep} from './dock-exit.ts';
 import {route,segmentFree} from './planning.ts';
 import type {ScanSample} from './hardware.ts';
-import type {Revision} from './schema.ts';
+import type {DockStation,Revision} from './schema.ts';
 import type {Skills} from './skills.ts';
 import type {Robot} from './robot.ts';
 
@@ -50,19 +50,80 @@ export function chooseRoom(map:Revision,active:Set<string>|null,last?:string){
     active?'Kein Raumhinweis':'Home Assistant nicht verfügbar'};
 }
 
-export function exitFault(scan:ScanSample|null,remaining:number,now=Date.now()){
-  if(!scan||scan.observedAt>now||now-scan.observedAt>300)return 'Kein aktueller LiDAR-Scan für die Ausfahrt.';
-  if(remaining<=0)return scanObstruction(scan,Math.PI,undefined,1,(x,y)=>Math.hypot(x-lidarBehindAxle,y)<.22);
-  return scanObstruction(scan,null,undefined,-1,(x,y)=>x<-.10&&x>-(remaining+.17)&&Math.abs(y)<.165);
+export type LaneReference=Pick<ScanSample,'yaw'|'ranges'> & {revision:string;name:string};
+export type ExitGuard={reference:LaneReference;back:number;lateral:number;yaw:number};
+
+// Compare in the original dock frame. Only side returns already present in
+// the taught scan and outside the actual swept chassis qualify as wall.
+function knownSide(x:number,y:number,guard:ExitGuard,remaining:number){
+  const {reference,back,lateral,yaw}=guard;
+  if(reference.yaw===null)return false;
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  const u=(x-lidarBehindAxle)*c-y*s+lidarBehindAxle-back;
+  const v=(x-lidarBehindAxle)*s+y*c+lateral;
+  if(Math.abs(v)<.145||Math.abs(v)>.25||u<-.61||u>.12)return false;
+  const index=Math.round((Math.atan2(v,u)-reference.yaw)*180/Math.PI)+180;
+  // The end of the wall can move across neighbouring laser bins.
+  // Match in metres so a distant surface on the same ray cannot qualify.
+  // Allow for two angular bins at the wall edge, bounded by the
+  // maximum lateral deviation of the dedicated reverse routine.
+  const tolerance=Math.min(.035,.022+Math.hypot(u,v)*Math.sin(2*Math.PI/180));
+  let matches=false;
+  for(let i=index-4;i<=index+4;i++){
+    const range=reference.ranges[(i+720)%360];
+    if(!range)continue;
+    const angle=(i-180)*Math.PI/180+reference.yaw;
+    if(Math.hypot(range*Math.cos(angle)-u,range*Math.sin(angle)-v)<tolerance){
+      matches=true;
+      break;
+    }
+  }
+  if(!matches)return false;
+  if(remaining>0){
+    // A live return inside the swept body always vetoes motion.
+    return Math.abs(y)>=.145&&!inChassis(x+Math.min(remaining,Math.max(0,-x)),y,clearance);
+  }
+  for(let a=0;a<=Math.max(0,Math.PI-yaw)+.07;a+=.035){
+    const dx=x-lidarBehindAxle;
+    if(inChassis(dx*Math.cos(a)+y*Math.sin(a)+lidarBehindAxle,-dx*Math.sin(a)+y*Math.cos(a),.008))return false;
+  }
+  return true;
 }
 
-export function checkTripMap(map:Revision,room:string,scan:ScanSample){
+export function exitFault(scan:ScanSample|null,remaining:number,now=Date.now(),guard?:ExitGuard){
+  if(!scan||scan.observedAt>now||now-scan.observedAt>300)return 'Kein aktueller LiDAR-Scan für die Ausfahrt.';
+  const blocked=(x:number,y:number)=>!guard||!knownSide(x,y,guard,remaining);
+  if(remaining<=0)return scanObstruction(scan,Math.PI,undefined,1,(x,y)=>Math.hypot(x-lidarBehindAxle,y)<.22&&blocked(x,y));
+  return scanObstruction(scan,null,undefined,-1,(x,y)=>x<0&&x>-(remaining+.17)&&
+    (x<-.10?Math.abs(y)<.165:inChassis(0,y,clearance))&&blocked(x,y));
+}
+
+// Only the reverse part of the dedicated departure retraces the recorded
+// approach. Never change the planner map, the pivot, unknown cells or keep-outs.
+function recordedLane(map:Revision,dock:DockStation){
+  const {width,height,resolution:r,origin}=map.grid,cells=map.grid.cells.slice();
+  const radius=Math.ceil(.18/r)+1;
+  for(const {pose} of dock.recording!.trace){
+    const col=Math.floor((pose.x-origin.x)/r),row=Math.floor((pose.y-origin.y)/r);
+    for(let i=Math.max(0,col-radius);i<=Math.min(width-1,col+radius);i++)
+      for(let j=Math.max(0,row-radius);j<=Math.min(height-1,row+radius);j++){
+        const id=j*width+i;
+        const x=origin.x+(i+.5)*r,y=origin.y+(j+.5)*r;
+        const side=-(x-dock.approach.x)*Math.sin(dock.approach.heading)+(y-dock.approach.y)*Math.cos(dock.approach.heading);
+        if(cells[id]===100&&Math.abs(side)>.105&&inExitFootprint(pose,x,y,r/2))cells[id]=0;
+      }
+  }
+  return {...map,grid:{...map.grid,cells}};
+}
+
+export function checkTripMap(map:Revision,room:string,scan:ScanSample,guard?:ExitGuard){
   const {dock,targets}=searchMap(map);
   const target=map.annotations.find(a=>a.kind==='room'&&a.name===room);
   if(!targets.some(t=>t.name===room)||target?.kind!=='room')throw Error('Raumziel nicht eindeutig.');
   const d=dock.approach, lane=dockRetryLane(dockLaneMap(map,d,scan),d);
   const pivot=exitPose(d,{distance:.4}),start=exitPose(pivot,{turn:Math.PI});
-  const clear=dockExitClear(lane,exitSweep(d,{distance:.4}))&&dockExitClear(lane,exitSweep(pivot,{turn:Math.PI}));
+  const reverse=guard?.reference.revision===map.id&&guard.reference.name===dock.name?recordedLane(lane,dock):lane;
+  const clear=dockExitClear(reverse,exitSweep(d,{distance:.4}))&&dockExitClear(lane,exitSweep(pivot,{turn:Math.PI}));
   const reachable=(from:typeof start,to:typeof start)=>route(lane,from,p=>Math.hypot(p.x-to.x,p.y-to.y)<=map.grid.resolution*Math.SQRT1_2);
   if(!reachable(start,target.arrival)||!reachable(target.arrival,dock.recording!.start))
     throw Error('Hin- oder Rückweg auf der Karte blockiert.');

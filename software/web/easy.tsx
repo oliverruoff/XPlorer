@@ -1,4 +1,5 @@
 import {lazy,Suspense,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import type {Box} from '../server/vision.ts';
 import type {Robot} from '../server/robot.ts';
 import type {Pose,Revision} from '../server/schema.ts';
 import type {ScanSample} from '../server/hardware.ts';
@@ -80,8 +81,8 @@ type WakeState=ReturnType<Robot['state']>&{
   lidar?:{enabled:boolean;error?:string};
 };
 
-export function Easy({chat,joystick,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeDrive,theme,ready,controls,canDrive,openDockLearning}:{
-  chat:ReactNode;joystick:ReactNode;
+export function Easy({objects,visionReady,petTrip,chat,joystick,state,api,connected,status,sleeping,scan,lidarStandby,lidarIdle,wakeDrive,theme,ready,controls,canDrive,openDockLearning}:{
+  objects:Box[]|null;visionReady:boolean;petTrip:boolean;chat:ReactNode;joystick:ReactNode;
   state:(ReturnType<Robot['state']>&{robotName?:string;teachingMovement?:boolean;movementVersion?:number})|null;
   api:<T>(path:string,body?:unknown)=>Promise<T>;connected:boolean;status:string;sleeping:boolean;scan:ScanSample|null;
   lidarStandby:boolean;lidarIdle:boolean;wakeDrive:()=>void;theme:'light'|'dark';ready:boolean;
@@ -297,6 +298,19 @@ export function Easy({chat,joystick,state,api,connected,status,sleeping,scan,lid
       <div className={'easy-panel easy-camera'+(stageView==='camera'?'':' mini mini-right')}>
         {!sleeping&&camera!=='failed'&&connected&&<img alt="Livebild" src="/api/camera" onLoad={()=>setCamera('live')} onError={()=>setCamera('failed')}/>}
         {(sleeping||camera!=='live')&&<span>{sleeping?'Kamera pausiert':!connected||camera==='failed'?'Kamera offline':'Verbinde …'}</span>}
+        {objects&&camera==='live'&&!sleeping&&<svg className="easy-boxes" viewBox="0 0 640 480" aria-label="Lokal erkannte Objekte">
+          {objects.map(({x,y,w,h,label,score},i)=><g key={i} transform={`translate(${(x-w/2)*640} ${(y-h/2)*480})`}>
+            <rect width={w*640} height={h*480} fill="none" stroke="#57ffca" strokeWidth="3"/>
+            <text x="4" y="21" fill="white" stroke="#123" strokeWidth="4" paintOrder="stroke" fontSize="18">{label==='person'?'Person':label} {Math.round(score*100)}%</text>
+          </g>)}
+        </svg>}
+        {stageView==='camera'&&visionReady&&connected&&!sleeping&&camera==='live'&&!petTrip&&<div className="easy-vision">
+          <button type="button" disabled={pending} onClick={()=>void send('command/detect-objects',{seconds:15})}>
+            {objects?'Erkannt · '+objects.length:pending?'Bitte warten …':'Objekte · 15 s'}</button>
+          {!docked&&<button type="button" disabled={pending||!canDrive} onClick={()=>{
+            if(window.confirm('Alfi folgt einer einzelnen Person bis zu 10 Sekunden. Ist der Boden frei?'))void send('command/follow-person',{});
+          }}>Folge mir</button>}
+        </div>}
         {enlarge('camera','Kamera')}
       </div>
       <div className={'easy-panel easy-map'+(stageView==='map'?'':stageView==='camera'?' mini mini-right':' mini mini-left')}>

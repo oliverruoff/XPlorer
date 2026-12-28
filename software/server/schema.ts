@@ -38,6 +38,8 @@ export const schemas = {
   'list-places':z.object({floor:name.optional()}),
   'list-movements':z.object({}),
   'get-job':z.object({id:z.uuid()}),
+  'detect-objects':z.object({seconds:z.int().min(1).max(15).optional()}).strict(),
+  'follow-person':z.object({}).strict(),
   'get-lidar-scan':z.object({}),
   'get-robot-status':z.object({}),
   'relocalize':z.object({floor:name.optional(),hint:pose.optional()}),

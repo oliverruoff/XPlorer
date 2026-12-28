@@ -83,3 +83,62 @@ test('deadline stops a still running job',async()=>{
   await assert.rejects(waitTripJob(robot,robot.job,AbortSignal.abort()));
   assert.ok(stopped);
 });
+
+test('only the confirmed lateral dock return is tolerated during departure',()=>{
+  const s=scan();
+  s.ranges[18]=.52;
+  const guard={reference:{...structuredClone(s),revision:'test',name:'Station'},back:0,lateral:0,yaw:0};
+  assert.ok(exitFault(s,.4,1000));
+  assert.equal(exitFault(s,.4,1000,guard),null);
+  s.ranges[18]=.45;
+  assert.ok(exitFault(s,.4,1000,guard));
+  s.ranges[18]=.52;
+  s.ranges[0]=.36;
+  guard.reference.ranges[0]=.36;
+  assert.ok(exitFault(s,.4,1000,guard));
+  assert.ok(exitFault(s,.4,1400,guard));
+});
+test('taught side raster exceptions require matching station and never clear unknown cells or keep-outs',()=>{
+  const m=fixture(),d=m.annotations[0],s=scan();
+  if(d.kind!=='dock')throw Error();
+  d.recording!.trace.push({ms:0,pose:pose(-.075)});
+  const id=42*80+38;
+  m.grid.cells[id]=100;
+  const guard={reference:{...s,revision:'test',name:'Station'},back:0,lateral:0,yaw:0};
+  assert.throws(()=>checkTripMap(m,'Wohnzimmer',s));
+  assert.doesNotThrow(()=>checkTripMap(m,'Wohnzimmer',s,guard));
+  assert.equal(m.grid.cells[id],100);
+  assert.throws(()=>checkTripMap(m,'Wohnzimmer',s,{...guard,reference:{...guard.reference,name:'Andere'}}));
+  m.grid.cells[id]=-1;
+  assert.throws(()=>checkTripMap(m,'Wohnzimmer',s,guard));
+  m.grid.cells[id]=100;
+  m.annotations.push({kind:'keep-out',name:'Verbot',vertices:[pose(-.18,.09),pose(-.22,.11),pose(-.19,.13)]});
+  assert.throws(()=>checkTripMap(m,'Wohnzimmer',s,guard));
+});
+
+test('the measured station edge may shift by two laser bins but never into the body',()=>{
+  const s={...scan(),yaw:-1.53589};
+  s.ranges[137]=.21;
+  const guard={reference:{...structuredClone(s),revision:'test',name:'Station'},back:0,lateral:0,yaw:0};
+  s.ranges[137]=2;
+  s.ranges[139]=.2;
+  assert.equal(exitFault(s,.4,1000,guard),null);
+  s.ranges[139]=.14;
+  assert.ok(exitFault(s,.4,1000,guard));
+  s.ranges[139]=2;
+  s.ranges[268]=.2;
+  assert.ok(exitFault(s,0,1000,{...guard,back:.4}));
+});
+
+test('left wall corner from the dock scan still requires clear lateral space',()=>{
+  const s={...scan(),yaw:-1.53589};
+  s.ranges[65]=.451;
+  const guard={reference:{...structuredClone(s),revision:'test',name:'Station'},back:0,lateral:0,yaw:0};
+  s.ranges[65]=2;
+  s.ranges[67]=.43;
+  assert.equal(exitFault(s,.4,1000,guard),null);
+  s.ranges[67]=.40;
+  assert.ok(exitFault(s,.4,1000,guard));
+  s.ranges[67]=.43;
+  assert.ok(exitFault(s,.4,1000,{...guard,lateral:-.02}));
+});

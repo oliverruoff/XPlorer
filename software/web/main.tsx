@@ -2,6 +2,7 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {CompanionSettings,Mode} from '../server/schema.ts';
+import type {Box} from '../server/vision.ts';
 import type {Robot} from '../server/robot.ts';
 import type {EnergyMode,EnergySelection,IdleSettings} from '../server/standby.ts';
 import {soundCues,type SoundCue} from '../server/media-schema.ts';
@@ -99,6 +100,12 @@ function App() {
   const [prompt,setPrompt]=useState('');
   const [chat,setChat]=useState<ChatMessage[]>([]);
   const [chatThinking,setChatThinking]=useState(false);
+  const [objects,setObjects]=useState<Box[]|null>(null);
+  useEffect(()=>{
+    if(!objects)return;
+    const timeout=setTimeout(()=>setObjects(null),700);
+    return ()=>clearTimeout(timeout);
+  },[objects]);
   const [voice,setVoice]=useState<VoiceSettings|null>(null);
   const [voicePending,setVoicePending]=useState(false);
   const [testingCloud,setTestingCloud]=useState(false);
@@ -321,6 +328,7 @@ function App() {
          if(type==='chat-error') setChat(old=>old.map(message=>'tool' in message&&message.tool.status==='running'
            ?{tool:{...message.tool,status:'error'}}:message));
         if(type==='chat-done'||type==='chat-error') streamingReply.current=null;
+        if(type==='objects')setObjects(data);
         if(type==='voice-state')setVoice(data);
         if(type==='voice-error')setNotice(data+' · Einstellungen → Audio → Sprachcheck',true);
         if(type==='mood'){
@@ -421,7 +429,7 @@ function App() {
       setNotice('Fehlalarm als Gegenbeispiel gespeichert.');
     })}>Fehlalarm melden · {new Date(feedbackAt).toLocaleTimeString()}</button>;
   const stopTrip=voice?.pet?.tripActive&&<button type="button" className="danger"
-    onClick={()=>void run(()=>api('stop',{}))}>Suchfahrt stoppen</button>;
+    onClick={()=>void run(()=>api('stop',{}))}>Fahrt stoppen</button>;
   function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
     const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
@@ -550,7 +558,7 @@ function App() {
         <span>{notice.text}</span><button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button>
       </div>}
     </header>
-    {view==='Cockpit'?<main className="easy"><Easy chat={easyChat()} joystick={<DriveJoystick send={steer}/>} key={state?.revision??'none'} state={state} connected={connected} api={api}
+    {view==='Cockpit'?<main className="easy"><Easy objects={objects} visionReady={!!voice?.pet?.visionReady} petTrip={!!voice?.pet?.tripActive} chat={easyChat()} joystick={<DriveJoystick send={steer}/>} key={state?.revision??'none'} state={state} connected={connected} api={api}
        status={status} sleeping={sleeping} scan={connected?scan:null} lidarStandby={lidarStandby} lidarIdle={lidarIdle}
          wakeDrive={()=>void changeEnergy('active',false)} theme={resolvedTheme} ready={ready} openDockLearning={name=>{
            setDockLearningName(name||'Ladestation');navigate('Map');
@@ -815,7 +823,7 @@ function App() {
           const routerKey=String(fields.get('routerKey')??'').trim();
           setVoice(await api<VoiceSettings>('voice/pet',{
             routerKey:fields.has('removeRouter')?null:routerKey||undefined,
-            searchTrips:fields.has('searchTrips'),speechEnabled:fields.has('speechEnabled'),searchMinutes:Number(fields.get('searchMinutes')),
+            followPerson:fields.has('followPerson'),searchTrips:fields.has('searchTrips'),speechEnabled:fields.has('speechEnabled'),searchMinutes:Number(fields.get('searchMinutes')),
             voice:fields.get('voice'),router:fields.has('router'),model:fields.get('model'),follow:fields.has('follow'),
             followCloud:fields.has('followCloud'),
             onDock:fields.has('onDock'),idleMinutes:Number(fields.get('idleMinutes')),
@@ -862,6 +870,8 @@ function App() {
             <small className="muted">Abseits der Station schaut Alfi im Leerlauf kurz nach vorne. Die Gesichtserkennung läuft lokal auf dem Pi und speichert keine Bilder.</small>
             <label><input type="checkbox" name="searchTrips" defaultChecked={voice.pet.searchTrips}/> Automatische Suchfahrten im Erdgeschoss</label>
             <small className="muted">Mit aktivem Intervall kann Alfi selbstständig ausdocken. Er bevorzugt Räume mit Präsenzmeldung, dann mit Licht. Ohne Hinweis wechselt er zwischen Wohnzimmer und Flur. Dort ruft er leise, schaut sich um und fährt nach der Suche oder Begrüßung zurück. Ruhezeit und manueller Tiefstandby pausieren die Automatik.</small>
+            <label><input type="checkbox" name="followPerson" defaultChecked={voice.pet.followPerson}/> Nach der Begrüßung kurz folgen</label>
+            <small className="muted">{voice.pet.visionReady?'Lokale Objekterkennung bereit. Bei einer eindeutig sichtbaren Person folgt Alfi höchstens 10 Sekunden oder einen Meter. Bei Sichtverlust endet die Begleitung. Du kannst auch „Folge mir“ sagen.':'Objektmodell fehlt. Alfi nutzt nur die Gesichtserkennung.'}</small>
             <small>Vor der ersten Fahrt die Ausfahrt prüfen und Alfi begleiten. Halte den Boden frei. Der LiDAR kann Kabel und niedrige Hindernisse übersehen.</small>
             <div className="actions">
               {stopTrip||<>

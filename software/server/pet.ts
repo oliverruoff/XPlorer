@@ -4,7 +4,7 @@ import {voices} from './pet-voice.ts';
 import type {VoiceLanguage} from './voice.ts';
 
 export const petSettings=z.object({
-  searchTrips:z.boolean().default(false),speechEnabled:z.boolean().default(true),searchMinutes:z.int().min(0).max(180).default(0),
+  followPerson:z.boolean().default(true),searchTrips:z.boolean().default(false),speechEnabled:z.boolean().default(true),searchMinutes:z.int().min(0).max(180).default(0),
   voice:voices,follow:z.boolean(),followCloud:z.boolean().default(false),router:z.boolean(),onDock:z.boolean().default(true),
   model:z.string().regex(/^[\w.-]+\/[\w.:-]+$/).max(120),
   idleMinutes:z.number().int().min(0).max(180),
@@ -17,6 +17,7 @@ export const normalize=(text:string)=>text.toLowerCase().replace(/’/g,"'").rep
 export function reflex(text:string){
   const phrase=normalize(text).replace(/^bitte | bitte$/g,'');
   if(/^(stopp?|halt|anhalten|bleib stehen|hör auf)$/.test(phrase))return 'stop';
+  if(/^(folg mir|folge mir|komm mit mir|follow me)$/.test(phrase))return 'follow-person';
   if(/^(such mich|finde mich|siehst du mich|find me|can you see me)$/.test(phrase))return 'seek';
   if(/^(kuckuck|guck guck|da bin ich|ich bin wieder da|peekaboo|i'm back)$/.test(phrase))return 'peek';
   if(/^(fein( gemacht)?|brav(er)?( junge| roboter| alfi)?|gut gemacht|super gemacht|du bist (so )?(lieb|süß|süss)|good (boy|job))$/.test(phrase))return 'praise';

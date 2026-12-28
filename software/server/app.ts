@@ -21,9 +21,10 @@ import {availableVoices,voices} from './pet-voice.ts';
 import {registerLiveAudio} from './live-audio.ts';
 import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound,type PetCall} from './sounds.ts';
+import {Vision,visionInstalled,confirmedPerson,FollowMotion,type Frame} from './vision.ts';
 import {look,presenceInstalled,Visits} from './presence.ts';
 import {Camera} from './camera.ts';
-import {activeHints,checkTripMap,chooseRoom,exitFault,searchMap,searchVisit,waitTripJob} from './people-search.ts';
+import {type ExitGuard,activeHints,checkTripMap,chooseRoom,exitFault,searchMap,searchVisit,waitTripJob} from './people-search.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
 import {authorizeHub,hubConnected,switchRelay,waitForHub} from './usb-hub.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
@@ -124,6 +125,8 @@ export async function createApp(options:Options) {
   let startingTripJob=false;
   let tripStatus='';
   let guardedExit:number|undefined;
+  let laneGuard:ExitGuard|undefined;
+  const departureFault=(remaining:number)=>exitFault(movementScan(),remaining,Date.now(),laneGuard);
   let teachingDock=false;
   type DockPoseAnchor={revision:string;start:DockRecording['start'];origin:NonNullable<WheelSample['pose']>};
   let parkedDockPose:DockPoseAnchor|null=null;
@@ -133,7 +136,7 @@ export async function createApp(options:Options) {
     owner:string;
     capture:MovementCapture;trace:DockRecording['trace'];expires:number;first?:number;lastSample:number;error?:string;
   })|null=null;
-  let gestureRun:{motion:GestureMotion|MovementReplay|DockTraceReplay;capture:MovementCapture;
+  let gestureRun:{motion:GestureMotion|MovementReplay|DockTraceReplay|FollowMotion;capture:MovementCapture;
     finish:(error?:unknown,result?:unknown)=>void;deadline:number;signal?:AbortSignal;scanRequired:boolean;dock?:boolean}|null=null;
   let teaching:{capture:MovementCapture;until:number;first?:number;controller?:string}|null=null;
   let lastMovement:ReturnType<MovementCapture['finish']>=null;
@@ -591,7 +594,7 @@ export async function createApp(options:Options) {
   const resetProbe=()=>{probe?.abort();cloudTest=null;};
   const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
   const voiceState=()=>({cloudTest,trainedWake:trainedWakeState(),enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
-    pet:{...preferences,tripStatus,tripActive:!!trip,person,canSearch,lastLook,activity,
+    pet:{...preferences,visionReady:visionInstalled(),tripStatus,tripActive:!!trip,person,canSearch,lastLook,activity,
       searchDue:canSearch&&preferences.searchMinutes?searchDue():null,
       resting:restingNow(),automaticDeep:energy.automaticDeep,
       searching:!!scanning,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
@@ -684,6 +687,13 @@ export async function createApp(options:Options) {
           de?({relaxed:'Ich lade gerade. Ganz gemütlich.',sleepy:'Ein bisschen müde. Mein Akku auch!',
           curious:'Ich bin neugierig. Was machen wir heute?',happy:'Ich freu mich, dass du da bist!',bored:'Zeit für ein Abenteuer, oder?'})[feeling]:
           `I feel ${feeling}.`,feeling==='sleepy'?'sad':feeling==='relaxed'?'relieve':'playful');break;
+        case 'follow-person':
+          if(follow){response=actionHint(voiceLanguage());break;}
+          try{
+            const result=await robot.vision!('follow-person',signal) as {detail:string};
+            response=short(de?result.detail:'I stopped.','attention');
+          }catch(error){response=short(de?String((error as Error).message):'I cannot follow right now.','confused');}
+          break;
         case 'nod':case 'shake':case 'look-left':case 'look-right':
           if(follow){response=actionHint(voiceLanguage());break;}
           timing={route,ms:Date.now()-started};
@@ -1025,7 +1035,7 @@ export async function createApp(options:Options) {
     parkedDockPose=null;
     const guarded=!!trip;
     if(guarded){
-      const fault=exitFault(movementScan(),.4);
+      const fault=departureFault(.4);
       if(fault)throw Error(fault);
     }
     lidarParked=!guarded;
@@ -1061,8 +1071,9 @@ export async function createApp(options:Options) {
         const heading=wrap(p.yaw-initial.yaw);
         const duty=dockReverseDuty(back,lateral,heading);
         if(guarded){
+          if(laneGuard)Object.assign(laneGuard,{back,lateral,yaw:heading});
           guardedExit=Math.max(.001,.4-back);
-          const fault=exitFault(movementScan(),guardedExit);
+          const fault=departureFault(guardedExit);
           if(fault)throw Error(fault);
         }
         if(back>=.396)break;
@@ -1086,7 +1097,8 @@ export async function createApp(options:Options) {
         deadline+=paused;progressAt+=paused;
         const p=read(),now=performance.now();
         if(guarded){
-          const fault=exitFault(movementScan(),0);
+          if(laneGuard)Object.assign(laneGuard,{back,lateral:pivotOffset,yaw:wrap(pivot.yaw-initial.yaw)+turned+wrap(p.yaw-previous)});
+          const fault=departureFault(0);
           if(fault)throw Error(fault);
         }
         turned+=wrap(p.yaw-previous);previous=p.yaw;
@@ -1106,6 +1118,7 @@ export async function createApp(options:Options) {
       navigationDuty=[0,0];
       wheelOnlyUndock=false;
       guardedExit=undefined;
+      laneGuard=undefined;
     }
   };
   const gestureFault=(dock=false)=>{
@@ -1133,7 +1146,7 @@ export async function createApp(options:Options) {
       }
     }finally{preparingMovement--;}
   }
-  async function runMovement(create:(wheels:WheelSample,imu:ImuSample)=>GestureMotion|MovementReplay,
+  async function runMovement(create:(wheels:WheelSample,imu:ImuSample)=>GestureMotion|MovementReplay|FollowMotion,
     duration:number,wake:boolean,signal?:AbortSignal,requireScan=false){
     if(options.simulated||!options.rosSocket)throw Error('Bewegungsgesten benötigen den echten Roboter.');
     if(teaching)throw Error('Bitte erst die Bewegungsaufnahme speichern oder abbrechen.');
@@ -1155,7 +1168,7 @@ export async function createApp(options:Options) {
         finish(error,result){
           gestureRun=null;
           if(error)reject(error);
-          else{lastMovement=capture.finish();resolve(result);}
+          else{if(!requireScan)lastMovement=capture.finish();resolve(result);}
         }};
     });
   }
@@ -1815,6 +1828,73 @@ export async function createApp(options:Options) {
     tripStatus=text;
     recordActivity(text);
   };
+  const followLive=async(vision:Vision,first:Frame,second:Frame,signal:AbortSignal)=>{
+    if(!options.rosSocket||!robot.revision||robot.mode!=='remote'||atStation()||
+       robot.state().lease||legacyDrive||!wheels?.velocityMode||(robot.state().telemetry.battery??0)<30)
+      throw Error('Folgen braucht eine freie Fahrposition und ausreichend Akku.');
+    const map=robot.store.revision(robot.revision);
+    if(!/^(erdgeschoss|eg)(?:[ _-]v?\d+)?$/i.test(map.floor)||
+       robot.store.floors().find(f=>f.name===map.floor)?.active!==map.id)
+      throw Error('Aktive Erdgeschosskarte erforderlich.');
+    const position=()=>robot.revision===map.id&&robot.floor===map.floor&&robot.mode==='remote'&&!robot.dockDeparture&&
+      localization.mode(Date.now())==='fused'&&!legacyDrive?robot.pose:null;
+    if(!position())throw Error('Keine bestätigte LiDAR-Position.');
+    const motion=new FollowMotion(first,second,wheels,map,position);
+    const stream=new AbortController();
+    const reading=AbortSignal.any([stream.signal,signal]);
+    const pump=async()=>{
+      try{while(!reading.aborted)motion.observe(await vision.next(camera,reading));}
+      catch{motion.lost();}
+    };
+    void pump();
+    tripReport('Ich begleite dich kurz');
+    try{
+      const result=await runMovement(()=>motion,11_000,false,signal,true) as {detail:string;distanceCm:number};
+      await waitForHub(()=>!drivePending&&!wasDriving&&!!wheels?.motorDuty?.every(d=>d===0)&&!odometryFault(wheels),3000,signal);
+      tripReport(result.detail);
+      return result;
+    }finally{stream.abort();}
+  };
+  robot.vision=async(action,cancel,seconds=0)=>{
+    if(!options.camera||options.simulated||!visionInstalled())throw Error('Lokales Objektmodell fehlt.');
+    if(trip||scanning||teaching||teachingDock||mappingBusy||mappingSession||manualLease||gestureRun||
+       robot.navigating||robot.state().lease||dockRecording||closing||wasDriving||drivePending)
+      throw Error('Roboter beschäftigt.');
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(30_000),...(cancel?[cancel]:[])]);
+    signal.throwIfAborted();
+    const moving=action==='follow-person';
+    if(moving&&atStation())throw Error('Bitte zuerst ausdocken.');
+    if(moving)trip={controller,automatic:false};
+    else scanning=controller;
+    const vision=new Vision(boxes=>broadcast('objects',boxes));
+    try{
+      energy.set('active');
+      if(moving){
+        tripReport('Ich schaue nach dir');
+        await wakeLidarAndWait(true,signal);
+      }
+      const first=await vision.next(camera,signal);
+      const second=await vision.next(camera,signal);
+      if(!moving){
+        let previous=first,current=second;
+        while(Date.now()-first.at<seconds*1000){
+          previous=current;
+          current=await vision.next(camera,signal);
+        }
+        return {objects:current.boxes,personConfirmed:confirmedPerson(previous,current)};
+      }
+      return await followLive(vision,first,second,signal);
+    }catch(error){
+      if(moving&&!closing)tripReport(signal.aborted?'Begleitung gestoppt':String((error as Error).message));
+      throw error;
+    }finally{
+      vision.close();
+      if(moving){trip=undefined;lastSearch=Date.now();}
+      else scanning=undefined;
+      if(!closing)publishVoiceState();
+    }
+  };
   const startTrip=(preview:boolean,automatic:boolean)=>{
     if(!canSearch||!options.rosSocket||!robot.revision||robot.mode!=='remote'||!lidarEnabled)
       throw Error('Suchfahrt braucht Kamera, LiDAR und eine aktive Erdgeschosskarte.');
@@ -1827,6 +1907,8 @@ export async function createApp(options:Options) {
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(preview?35_000:12*60_000)]);
     trip={controller,automatic};
     energy.set('active');
+    let detector:Vision|undefined;
+    let sighting:[Frame,Frame]|undefined;
     let label=preview?'Ausfahrtsprüfung':'Suchfahrt';
     const report=(text:string)=>{if(!closing)tripReport(text);};
     const validate=()=>{
@@ -1856,18 +1938,31 @@ export async function createApp(options:Options) {
       validate();
       const battery=robot.state().telemetry.battery;
       if(battery===null||battery<Math.max(40,robot.dockingSettings.batteryPercent+10))throw Error('Zu wenig Akkureserve für die Suche.');
-      let last=0;
+      // Wait for a stable view of the taught station after waking the scanner.
+      const until=Date.now()+2500;
+      await waitForHub(()=>!!robot.confirmedDockReference||Date.now()>=until,3000,signal);
+      validate();
+      const initial=movementScan();
+      if(!initial)throw Error('LiDAR fehlt.');
+      const reference=robot.confirmedDockReference;
+      laneGuard=reference?.name===dock.name&&reference.yaw===initial.yaw?{reference,back:0,lateral:0,yaw:0}:undefined;
+      const fault=exitFault(initial,.4,Date.now(),laneGuard);
+      if(!preview&&fault)throw Error(fault);
+      try{checkTripMap(map,target.name,initial,laneGuard);}
+      catch(error){throw Error([(error as Error).message,fault].filter(Boolean).join(' · '));}
+      if(fault)throw Error('Hin- und Rückweg planbar · '+fault);
+      // Route planning can take longer than a scan period on the Pi.
+      // Reconfirm the dock and three fresh sweeps after it finishes.
+      let last=Date.now();
       for(let i=0;i<3;i++){
-        await waitForHub(()=>(movementScan()?.observedAt??0)>last,2000,signal);
+        await waitForHub(()=>(movementScan()?.observedAt??0)>last&&
+          (!laneGuard||robot.confirmedDockReference===laneGuard.reference),4500,signal);
         validate();
         const scan=movementScan();
-        if(!scan)throw Error('LiDAR fehlt.');
+        if(!scan||scan.yaw!==initial.yaw||!stopped()||odometryFault(wheels))throw Error('Ausfahrtsposition nicht bestätigt.');
         last=scan.observedAt;
-        const fault=exitFault(scan,.4);
-        if(!preview&&fault)throw Error(fault);
-        try{checkTripMap(map,target.name,scan);}
-        catch(error){throw Error([(error as Error).message,fault].filter(Boolean).join(' · '));}
-        if(fault)throw Error('Hin- und Rückweg planbar · '+fault);
+        const obstruction=exitFault(scan,.4,Date.now(),laneGuard);
+        if(obstruction)throw Error(obstruction);
       }
       if(!['contact','scan'].includes(robot.dockDeparture??''))throw Error('Ladekontakt oder Stationsscan fehlt.');
       if(preview){report(label+' · Vorprüfung bestanden, keine Fahrt');return;}
@@ -1898,6 +1993,23 @@ export async function createApp(options:Options) {
         look:async()=>{
           validate();
           if(!robot.pose||!stopped()||robot.dockDeparture)throw Error('Position beim Umschauen nicht bestätigt.');
+          if(visionInstalled()){
+            try{
+              detector??=new Vision(boxes=>broadcast('objects',boxes));
+              const first=await detector.next(camera,signal);
+              const second=await detector.next(camera,signal);
+              if(confirmedPerson(first,second)){
+                if([first,second].every(frame=>frame.boxes.filter(b=>b.label==='person').length===1))
+                  sighting=[first,second];
+                lastLook={at:Date.now(),result:'found'};
+                return true;
+              }
+            }catch{
+              signal.throwIfAborted();
+              detector?.close();detector=undefined;
+              report('Objektmodell nicht verfügbar · Gesichtserkennung');
+            }
+          }
           return checkPresence(signal);
         },
         turn:async direction=>{
@@ -1906,7 +2018,16 @@ export async function createApp(options:Options) {
           await runMovement((w,i)=>new GestureMotion(direction,w,i,gyroBias),4300,false,signal,true);
           await waitStopped();
         },
-        greet:async()=>{await sound('found');await delay(12_000,undefined,{signal});},
+        greet:async()=>{
+          if(detector&&sighting&&preferences.followPerson&&localization.mode(Date.now())==='fused'&&
+             (robot.state().telemetry.battery??0)>=30&&Date.now()-sighting[1].at<400&&sighting[1].at-sighting[0].at<=500){
+            validate();
+            await Promise.all([sound('found'),followLive(detector,...sighting,signal)]);
+          }else{
+            await sound('found');
+            await delay(12_000,undefined,{signal});
+          }
+        },
         home:async()=>{report('Rückfahrt · '+dock.name);await travel(true);}
       },signal);
       report((found===undefined?'Kamera nicht verfügbar':found?'Jemanden gefunden':'Niemanden entdeckt')+' · '+(robot.state().telemetry.charging?'Ladekontakt bestätigt':'Andockfahrt beendet'));
@@ -1915,7 +2036,9 @@ export async function createApp(options:Options) {
       const reason=signal.aborted?(controller.signal.aborted?'gestoppt':'Zeitlimit erreicht'):String(error.message??error);
       report(label+' · '+reason);
     }).finally(()=>{
+      detector?.close();
       if(!preview){lastSearch=Date.now();pet.nextIdle=lastSearch;}
+      laneGuard=undefined;
       trip=undefined;
       if(!closing){launchVoice();publishVoiceState();}
     });
@@ -1949,7 +2072,7 @@ export async function createApp(options:Options) {
     return voiceState();
   });
   app.post('/api/voice/pet',async req=>{
-    const next=petSettings.parse({searchTrips:preferences.searchTrips,speechEnabled:preferences.speechEnabled,searchMinutes:preferences.searchMinutes,
+    const next=petSettings.parse({followPerson:preferences.followPerson,searchTrips:preferences.searchTrips,speechEnabled:preferences.speechEnabled,searchMinutes:preferences.searchMinutes,
       ...z.record(z.string(),z.unknown()).parse(req.body)});
     const {routerKey}=z.object({routerKey:z.string().trim().min(1).max(512).regex(/^[!-~]+$/).nullish()}).parse(req.body);
     if(next.speechEnabled&&!availableVoices().includes(next.voice))throw Error('Stimme nicht eingerichtet.');
@@ -1970,7 +2093,7 @@ export async function createApp(options:Options) {
     preferences=next;
     media.setSpeech(next.speechEnabled);
     if(!next.searchMinutes)scanning?.abort();
-    if(trip?.automatic&&(!next.searchTrips||!next.searchMinutes))robot.stop('Suchfahrten ausgeschaltet');
+    if(trip?.automatic&&(!next.searchTrips||!next.searchMinutes||gestureRun?.motion instanceof FollowMotion&&!next.followPerson))robot.stop('Suchfahrten ausgeschaltet');
     pet.error=media.speechError=null;
     if(!next.follow){
       followPending=false;
@@ -2342,6 +2465,7 @@ export async function createApp(options:Options) {
   });
   robot.on('stop',()=>{
     trip?.controller.abort();
+    scanning?.abort();
     gestureRun?.finish(Error('Bewegungsgeste gestoppt.'));
     if(teaching)endTeaching();
     manualLease=null;
@@ -2388,7 +2512,7 @@ export async function createApp(options:Options) {
       navigationDuty=[0,0];
     }
     if(guardedExit!==undefined&&robot.navigating){
-      const fault=exitFault(movementScan(),guardedExit);
+      const fault=departureFault(guardedExit);
       if(fault)robot.stop(fault);
     }
     let [left,right]=robot.navigating
