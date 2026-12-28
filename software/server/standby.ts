@@ -17,12 +17,19 @@ export class Standby {
   mode:EnergyMode='active';
   since=performance.now();
   settings:IdleSettings;
+  private manualDeep=false;
+  private taskOnly=false;
+  get scheduled(){return this.taskOnly;}
+  get automaticDeep(){return this.mode==='deep'&&!this.manualDeep;}
+  private dockUntil=-Infinity;
   private change:(mode:EnergyMode)=>void;
   constructor(settings:IdleSettings,change:(mode:EnergyMode)=>void){
     this.settings=settings;
     this.change=change;
   }
   set(mode:EnergyMode,now=performance.now()){
+    this.taskOnly=false;
+    this.manualDeep=mode==='deep';
     this.since=now-(mode==='standby'?this.settings.standby:mode==='deep'?this.settings.deep:0)*60000;
     this.transition(mode);
   }
@@ -31,11 +38,27 @@ export class Standby {
     this.mode=mode;
     this.change(mode);
   }
-  tick(busy:boolean,now=performance.now(),keepMicrophone=false){
+  tick(busy:boolean,now=performance.now(),keepMicrophone=false,dockTask=false){
+    // Load changes and short sensor outages can hide a confirmed dock.
+    // This grace period only affects sleep, never the driving interlocks.
+    if(keepMicrophone)this.dockUntil=now+90_000;
+    if(this.taskOnly){
+      if(dockTask)return;
+      this.taskOnly=false;
+      this.transition('deep');
+    }
     if(busy)return this.set('active',now);
-    if(!this.settings.enabled||this.mode==='deep')return;
+    if(this.manualDeep||!this.settings.enabled)return;
+    if(this.mode==='deep'){
+      if(keepMicrophone)this.transition(this.settings.autoStandby?'standby':'active');
+      else if(dockTask){
+        this.taskOnly=true;
+        this.transition('standby');
+      }
+      return;
+    }
     const minutes=(now-this.since)/60000;
-    if(!keepMicrophone&&this.settings.autoDeep&&minutes>=this.settings.deep)this.transition('deep');
+    if(now>=this.dockUntil&&this.settings.autoDeep&&minutes>=this.settings.deep)this.transition('deep');
     else if(this.settings.autoStandby&&minutes>=this.settings.standby)this.transition('standby');
   }
 }

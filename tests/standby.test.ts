@@ -104,3 +104,34 @@ test('reading the dashboard leaves deep standby intact, user commands wake the r
   await app.inject({method:'POST',url:'/api/stop',payload:{}});
   assert.equal(await mode(),'active');
 });
+
+test('late dock confirmation resumes the microphone after automatic deep sleep only',()=>{
+  const changes:string[]=[];
+  const standby=new Standby({...defaults,autoStandby:false},mode=>changes.push(mode));
+  standby.set('active',0);
+  standby.tick(false,600000);
+  standby.tick(false,601000,true);
+  standby.tick(false,602000,false);
+  standby.tick(false,700000,false);
+  standby.set('deep',701000);
+  standby.tick(false,702000,true);
+  assert.deepEqual(changes,['deep','active','deep']);
+});
+
+test('scheduled dock work briefly uses light standby without restarting the microphone',()=>{
+  const changes:string[]=[];
+  const standby=new Standby(defaults,mode=>changes.push(mode));
+  standby.set('active',0);
+  standby.tick(false,600000);
+  assert.ok(standby.automaticDeep);
+  standby.tick(false,2700000,false,true);
+  assert.ok(standby.scheduled);
+  standby.tick(true,2701000,false,true);
+  assert.equal(standby.mode,'standby');
+  standby.tick(false,2702000,false,false);
+  assert.equal(standby.mode,'deep');
+  assert.equal(standby.scheduled,false);
+  standby.set('deep');
+  standby.tick(false,5400000,false,true);
+  assert.deepEqual(changes,['deep','standby','deep']);
+});

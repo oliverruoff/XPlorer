@@ -1268,7 +1268,9 @@ export class Robot extends EventEmitter {
     return segmentFree(map,from,to);
   }
 
+  allowJob?:()=>boolean;
   private startJob(action:string,run:(signal:AbortSignal)=>Promise<Partial<Job>>) {
+    if(this.allowJob&&!this.allowJob())throw Error('Bitte zuerst die Suchfahrt stoppen.');
     if(this.work||this.lease) throw new Error('Motion already owned');
     const job:Job={id:randomUUID(),action,status:'running'};
     this.job=job;

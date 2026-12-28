@@ -67,6 +67,12 @@ def cmd_get_states(args):
         result = _request("GET", f"/api/states/{args.entity_id}")
     else:
         result = _request("GET", "/api/states")
+        if args.only and result.get("ok"):
+            # Filter before the skill output limit. No attributes or history
+            # are needed to select a room.
+            wanted = set(args.only)
+            result["data"] = [s["entity_id"] for s in result["data"]
+                              if s["entity_id"] in wanted and s["state"] == "on"]
     print(json.dumps(result, indent=2))
 
 
@@ -187,6 +193,7 @@ def main():
 
     p = subparsers.add_parser("get-states", help="Get all entity states or a single entity")
     p.add_argument("--entity-id", help="Entity ID (e.g., light.living_room)")
+    p.add_argument("--only", nargs="+", help="Return only these active entity IDs")
     p.set_defaults(func=cmd_get_states)
 
     p = subparsers.add_parser("set-state", help="Set the state of an entity")

@@ -420,6 +420,8 @@ function App() {
       setVoice(await api<VoiceSettings>('voice/trained/false-alarm',{at:feedbackAt}));
       setNotice('Fehlalarm als Gegenbeispiel gespeichert.');
     })}>Fehlalarm melden · {new Date(feedbackAt).toLocaleTimeString()}</button>;
+  const stopTrip=voice?.pet?.tripActive&&<button type="button" className="danger"
+    onClick={()=>void run(()=>api('stop',{}))}>Suchfahrt stoppen</button>;
   function easyChat(){
     const reply=chat.findLast(message=>'role' in message&&message.role==='Explorer');
     const user=chat.findLast(message=>'role' in message&&(message.role==='Voice'||message.role==='You'));
@@ -431,6 +433,7 @@ function App() {
       :phase==='follow'?'Erzähl weiter …':phase==='capturing'?'Ich höre zu …':'Ich schreibe mit …';
     const input=hearing?listeningText:user&&'text' in user?user.text:'';
     return <div className="easy-chat">
+      {stopTrip&&<div role="status">{voice?.pet?.tripStatus} {stopTrip}</div>}
       {(voice?.phase==='capturing'||voice?.lastEvent?.type==='empty')&&falseAlarm}
       {(input||output)&&<div className="easy-conversation" aria-label="Letzter Dialog">
         {input&&<div className="easy-user-line">
@@ -812,7 +815,7 @@ function App() {
           const routerKey=String(fields.get('routerKey')??'').trim();
           setVoice(await api<VoiceSettings>('voice/pet',{
             routerKey:fields.has('removeRouter')?null:routerKey||undefined,
-            speechEnabled:fields.has('speechEnabled'),searchMinutes:Number(fields.get('searchMinutes')),
+            searchTrips:fields.has('searchTrips'),speechEnabled:fields.has('speechEnabled'),searchMinutes:Number(fields.get('searchMinutes')),
             voice:fields.get('voice'),router:fields.has('router'),model:fields.get('model'),follow:fields.has('follow'),
             followCloud:fields.has('followCloud'),
             onDock:fields.has('onDock'),idleMinutes:Number(fields.get('idleMinutes')),
@@ -850,22 +853,46 @@ function App() {
           <h3 className="audio-title">Haustier</h3>
           <div className="actions">
             {([['cuddle','Kraulen'],['praise','Loben'],['seek','Such mich']] as const).map(([action,title])=>
-              <button key={action} type="button" disabled={!connected||!!mediaActivity||voice.pet!.searching||action==='seek'&&!voice.pet!.canSearch}
+              <button key={action} type="button" disabled={!connected||!!mediaActivity||voice.pet!.tripActive||voice.pet!.searching||action==='seek'&&!voice.pet!.canSearch}
                 onClick={()=>void run(async()=>setVoice(await api<VoiceSettings>('voice/pet/play',{action})))}>{title}</button>)}
           </div>
           <small className="muted">Sag nach dem Weckton „Fein gemacht“, „Kuscheln“ oder „Spiel mit mir“. Antworte beim Spielen mit „Kuckuck“. „Gute Nacht“ pausiert spontane Reaktionen für acht Stunden oder bis zum nächsten direkten Sprachbefehl.</small>
           {voice.pet.canSearch?<><label>Nach Menschen schauen (Minuten, 0 = aus)
             <input name="searchMinutes" required type="number" min={0} max={180} defaultValue={voice.pet.searchMinutes}/></label>
-            <small className="muted">Im Leerlauf schaut die Kamera kurz nach vorne, auch im Standby. Bei einem neuen Gesicht erklingt ein Freudentriller. Die Bilder bleiben im Arbeitsspeicher auf dem Pi. Keine Identifizierung, keine Fahrt. Nachts und im Tiefstandby ruht die automatische Suche.</small>
+            <small className="muted">Abseits der Station schaut Alfi im Leerlauf kurz nach vorne. Die Gesichtserkennung läuft lokal auf dem Pi und speichert keine Bilder.</small>
+            <label><input type="checkbox" name="searchTrips" defaultChecked={voice.pet.searchTrips}/> Automatische Suchfahrten im Erdgeschoss</label>
+            <small className="muted">Mit aktivem Intervall kann Alfi selbstständig ausdocken. Er bevorzugt Räume mit Präsenzmeldung, dann mit Licht. Ohne Hinweis wechselt er zwischen Wohnzimmer und Flur. Dort ruft er leise, schaut sich um und fährt nach der Suche oder Begrüßung zurück. Ruhezeit und manueller Tiefstandby pausieren die Automatik.</small>
+            <small>Vor der ersten Fahrt die Ausfahrt prüfen und Alfi begleiten. Halte den Boden frei. Der LiDAR kann Kabel und niedrige Hindernisse übersehen.</small>
+            <div className="actions">
+              {stopTrip||<>
+                <button type="button" disabled={!connected} onClick={()=>void run(async()=>setVoice(await api<VoiceSettings>('voice/pet/trip',{action:'check'})))}>Ausfahrt prüfen</button>
+                <button type="button" disabled={!connected} onClick={()=>{
+                  if(window.confirm('Ist der Fahrbereich frei und kannst du Alfi begleiten? Er fährt jetzt einmal los, wenn die Prüfung erfolgreich ist.'))
+                    void run(async()=>setVoice(await api<VoiceSettings>('voice/pet/trip',{action:'start',areaClear:true})));
+                }}>Suchfahrt starten</button>
+              </>}
+            </div>
+            <small className="muted">„Ausfahrt prüfen“ testet die Strecke ohne Bewegung. „Suchfahrt starten“ gilt für eine einzelne Fahrt.</small>
+            {voice.pet.tripStatus&&<p className="trip-status" role="status">{voice.pet.tripStatus}</p>}
             <small role="status">{voice.pet.searching?'Ich schaue nach …':voice.pet.lastLook?
               new Date(voice.pet.lastLook.at).toLocaleTimeString()+' · '+({found:'Jemand da!',empty:'Niemand im Blickfeld',error:'Kamera oder Erkennung nicht verfügbar'})[voice.pet.lastLook.result]:'Noch nicht nachgeschaut'}</small></>:
             <small className="muted">Für „Such mich“ werden die Kamera und die lokale Gesichtserkennung auf dem Pi benötigt.</small>}
+          {voice.pet.canSearch&&<div className="pet-activity">
+            <strong>Automatische Aktivitäten</strong>
+            <p role="status">{voice.pet.deep&&!voice.pet.automaticDeep?'Manueller Tiefstandby · Suche und Mikrofon aus':voice.pet.resting?'Ruhezeit · spontane Reaktionen pausiert':
+              voice.pet.tripActive?'Prüfung oder Suchfahrt läuft …':voice.pet.searching?'Suche läuft …':!voice.pet.searchDue?'Automatische Suche aus':
+              voice.pet.searchDue<=Date.now()?'Nächste Suche im Leerlauf':'Nächste Suche frühestens um '+new Date(voice.pet.searchDue).toLocaleTimeString()}</p>
+            <details><summary>Letzte Aktivitäten seit dem Start ({voice.pet.activity.length})</summary>
+              {voice.pet.activity.map(({at,label},i)=><p key={at+'-'+i}>{new Date(at).toLocaleTimeString()} · {label}</p>)}
+            </details>
+          </div>}
           <h3 className="audio-title">Gespräche und Rückfragen</h3>
           <label><input type="checkbox" name="follow" defaultChecked={voice.pet.follow}/> Nach der Antwort 8 Sekunden weiter zuhören</label>
           <small className="muted">Bis zu drei Nachfragen ohne Weckwort. Gesprächstext wird protokolliert und kann ans Chatmodell gehen. Für Bewegungen und andere Aktionen ist das Weckwort erforderlich.</small>
           <label><input type="checkbox" name="followCloud" defaultChecked={voice.pet.followCloud}/> OpenAI auch für Rückfragen verwenden</label>
           <small className="muted">Sendet erkannte Rückfragen ohne erneutes Weckwort an OpenAI. Kosten möglich. {voice.transcriptionMode==='openai'&&voice.cloudAvailable?`Modell: ${voice.cloudModel}.`:'Erfordert OpenAI unter „Spracherkennung“.'}</small>
-          <label><input type="checkbox" name="onDock" defaultChecked={voice.pet.onDock}/> Beim Laden ansprechbar bleiben</label>
+          <label><input type="checkbox" name="onDock" defaultChecked={voice.pet.onDock}/> Beim Laden auf das Weckwort hören</label>
+          <small className="muted">Die geplante Suche und spontane Laute funktionieren am Dock auch bei schlafendem Mikrofon.</small>
           <details>
             <summary>OpenRouter · optional · {voice.pet.routerReady?voice.pet.router?'aktiv':'eingerichtet':'kein Schlüssel'}</summary>
             <p className="muted">Für Kurzantworten werden Text und bis zu fünf Gesprächsrunden an OpenRouter gesendet. Ohne OpenRouter antwortet der Pi-Chat. <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">Schlüssel erstellen</a></p>

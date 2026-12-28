@@ -23,6 +23,7 @@ import {mediaSchemas,soundCues,type MediaTool} from './media-schema.ts';
 import {robotSound,type PetCall} from './sounds.ts';
 import {look,presenceInstalled,Visits} from './presence.ts';
 import {Camera} from './camera.ts';
+import {activeHints,checkTripMap,chooseRoom,exitFault,searchMap,searchVisit,waitTripJob} from './people-search.ts';
 import {Standby,defaults,idleSettings,cpuLimit} from './standby.ts';
 import {authorizeHub,hubConnected,switchRelay,waitForHub} from './usb-hub.ts';
 import {avoidPatches,classifyFloor,floorCapacity,confirmedPatch,floorTrip,patches,forget,learnedCarpets} from './floor-learning.ts';
@@ -119,6 +120,10 @@ export async function createApp(options:Options) {
   const lineHold=new LineHold();
   let activeDrive:{stopRequired:boolean;stoppedAt:number;refresh:NavigationRefresh;error?:unknown;corner:boolean;dockExit:boolean}|null=null;
   let wheelOnlyUndock=false;
+  let trip:{controller:AbortController;automatic:boolean}|undefined;
+  let startingTripJob=false;
+  let tripStatus='';
+  let guardedExit:number|undefined;
   let teachingDock=false;
   type DockPoseAnchor={revision:string;start:DockRecording['start'];origin:NonNullable<WheelSample['pose']>};
   let parkedDockPose:DockPoseAnchor|null=null;
@@ -433,10 +438,19 @@ export async function createApp(options:Options) {
   const canSearch=!!options.camera&&!robot.simulated&&presenceInstalled();
   const visits=new Visits();
   let scanning:AbortController|undefined;
-  let nextLook=Date.now();
+  let lastSearch=Date.now();
+  const searchDue=()=>Math.max(lastSearch,pet.last)+preferences.searchMinutes*60_000;
+  const activity:{at:number;label:string}[]=[];
+  const recordActivity=(label:string)=>{
+    if(closing)return;
+    activity.unshift({at:Date.now(),label});
+    activity.length=Math.min(8,activity.length);
+    publishVoiceState();
+  };
   let lastLook:{at:number;result:'found'|'empty'|'error'}|undefined;
   let gameUntil=0;
   let napUntil=0;
+  const restingNow=()=>Date.now()<napUntil||quiet(new Date().getHours(),preferences.quietStart,preferences.quietEnd);
   let idleCall=0;
   try { chat=await makeChat(robot,media,broadcast,options.provider,pet); }
   catch(error) { app.log.warn({err:error},'Chat initialization failed'); }
@@ -577,7 +591,10 @@ export async function createApp(options:Options) {
   const resetProbe=()=>{probe?.abort();cloudTest=null;};
   const commandLanguage=()=>cloudConfig.language==='match'?voiceLanguage():cloudConfig.language==='auto'?undefined:cloudConfig.language;
   const voiceState=()=>({cloudTest,trainedWake:trainedWakeState(),enabled:listening(),available:options.voice===true,ready:voiceReady,phase:voicePhase,lastEvent:lastVoiceEvent,
-    pet:{...preferences,person,canSearch,lastLook,searching:!!scanning,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
+    pet:{...preferences,tripStatus,tripActive:!!trip,person,canSearch,lastLook,activity,
+      searchDue:canSearch&&preferences.searchMinutes?searchDue():null,
+      resting:restingNow(),automaticDeep:energy.automaticDeep,
+      searching:!!scanning,voices:availableVoices(),routerReady:!!pet.routerKey,routerSaved:existsSync(routerPath),
       chatModel:pet.chatModel??null,confidence,timing,error:voiceFault||media.speechError||pet.error,deep:energy.mode==='deep'},
     language:voiceLanguage(),languages:voiceLanguages.filter(language=>!!voiceModel(language)),
     transcriptionMode:transcriptionMode(),cloudAvailable:cloudAvailable(),
@@ -640,7 +657,10 @@ export async function createApp(options:Options) {
         }
         case 'seek':{
           if(follow){response=actionHint(voiceLanguage());break;}
-          if(!canSearch||!freeToLook()){
+          if(atStation()){
+            response=short(de?'Hier sehe ich nur die Wand. Starte die Suchfahrt in den Audioeinstellungen.':'Please start a search trip in the dashboard.','attention');break;
+          }
+          if(trip||!canSearch||!freeToLook()){
             response=short(de?'Ich kann gerade nicht nachsehen.':'I can’t look right now.','confused');break;
           }
           const found=await checkPresence(signal);
@@ -737,7 +757,7 @@ export async function createApp(options:Options) {
     const language=voiceLanguage();
     const words=wakeWords(language);
     const trained=trainedWake.enabled?trainedWake:undefined;
-    if(!hubReady||energy.mode==='deep'||!options.voice||!listening()||(!words.length&&!trained)||closing||stopVoice||voiceStopping||audioPaused) return;
+    if(!hubReady||energy.mode==='deep'||energy.scheduled||trip?.automatic&&!preferences.onDock||!options.voice||!listening()||(!words.length&&!trained)||closing||stopVoice||voiceStopping||audioPaused) return;
     stopVoice=startVoice(language,words,async (detected,score,example)=>{
       const word=trained?.name===detected?detected:words.find(value=>value.toLowerCase()===detected.toLowerCase());
       if(!word||cloudRequest||audioPaused||energy.mode==='deep') return 'skip';
@@ -906,7 +926,7 @@ export async function createApp(options:Options) {
     }
   });
   const stopHardware=startHardware();
-  const busy=()=>Boolean(teaching||teachingDock||dockRecording||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
+  const busy=()=>Boolean(trip||teaching||teachingDock||dockRecording||gestureRun||robot.navigating||manualLease||wasDriving||drivePending||mappingBusy||mappingSession||lidarRequests||
     restorePending||
     robot.setupFloor||robot.mode==='setup'||rosRestarting()||robot.job?.status==='running'||robot.job?.status==='paused'||
     pendingVoice||pendingText||voicePhase!=='idle'||media.busy||floorBusy||cron.active||wakeTestUntil>Date.now()||
@@ -914,17 +934,27 @@ export async function createApp(options:Options) {
   const freeToLook=()=>!closing&&!scanning&&energy.mode!=='deep'&&!manualLease&&!wasDriving&&!mappingBusy&&
     !mappingSession&&!robot.setupFloor&&robot.mode!=='setup'&&!robot.navigating&&!gestureRun&&!teaching&&
     !teachingDock&&!dockRecording&&!floorBusy&&!restorePending&&!wheels?.motorDuty?.some(d=>d!==0);
-  const checkPresence=async (cancel?:AbortSignal)=>{
+  const checkPresence=async (cancel?:AbortSignal,automatic=false)=>{
     const controller=scanning=new AbortController();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12_000),...(cancel?[cancel]:[])]);
     publishVoiceState();
     try{
-      const found=await look(camera,signal);
+      const found=await look(camera,signal).catch(async error=>{
+        // On wake the camera driver can still be releasing a previous stream.
+        signal.throwIfAborted();
+        if(!automatic||busy()||restingNow())throw error;
+        await delay(800,undefined,{signal});
+        if(busy()||restingNow())throw error;
+        return look(camera,signal);
+      });
       signal.throwIfAborted();
       lastLook={at:Date.now(),result:found?'found':'empty'};
       return found;
-    }catch{
-      if(!closing&&!controller.signal.aborted&&!cancel?.aborted)lastLook={at:Date.now(),result:'error'};
+    }catch(error){
+      if(!closing&&!controller.signal.aborted&&!cancel?.aborted){
+        lastLook={at:Date.now(),result:'error'};
+        app.log.warn({err:error},'Presence check failed');
+      }
     }finally{
       scanning=undefined;
       if(!closing){
@@ -979,6 +1009,7 @@ export async function createApp(options:Options) {
   robot.dockAnchorValid=()=>!!parkedDockPose&&parkedDockPose.revision===robot.revision&&
     wheels?.pose?.segment===parkedDockPose.origin.segment&&!odometryFault(wheels)&&
     wheels.motorDuty?.every(duty=>duty===0)===true&&!wasDriving;
+  robot.allowJob=()=>!trip||startingTripJob;
   robot.prepareLidar=async(tool,signal)=>{
     const navigation=tool==='navigate-to'||tool==='navigate-point'||tool==='drive-distance';
     if((teaching||gestureRun||dockRecording)&&(navigation||tool==='relocalize'))throw Error('Eine Bewegung läuft oder wird aufgenommen.');
@@ -992,7 +1023,12 @@ export async function createApp(options:Options) {
     if(teachingDock||teaching||dockRecording||gestureRun||manualLease||drivePending||wasDriving||mappingBusy||mappingSession||rosRestarting())
       throw Error('Ausdocken erfordert einen freien Antrieb.');
     parkedDockPose=null;
-    lidarParked=true;
+    const guarded=!!trip;
+    if(guarded){
+      const fault=exitFault(movementScan(),.4);
+      if(fault)throw Error(fault);
+    }
+    lidarParked=!guarded;
     energy.set('active');
     syncLidar();
     const stopped=()=>!drivePending&&!wasDriving&&!!wheels&&wheels.motorDuty?.every(duty=>duty===0)===true;
@@ -1012,6 +1048,7 @@ export async function createApp(options:Options) {
       await waitForHub(()=>stopped()&&wheels!.observedAt>after,3000,signal);
     };
     wheelOnlyUndock=true;
+    if(guarded)guardedExit=.4;
     try {
       const c=Math.cos(initial.yaw),s=Math.sin(initial.yaw);
       let deadline=performance.now()+10_000,progressAt=performance.now(),best=0;
@@ -1022,7 +1059,12 @@ export async function createApp(options:Options) {
         const p=read(),now=performance.now(),back=travelled(p);
         const lateral=-(p.x-initial.x)*s+(p.y-initial.y)*c;
         const heading=wrap(p.yaw-initial.yaw);
-         const duty=dockReverseDuty(back,lateral,heading);
+        const duty=dockReverseDuty(back,lateral,heading);
+        if(guarded){
+          guardedExit=Math.max(.001,.4-back);
+          const fault=exitFault(movementScan(),guardedExit);
+          if(fault)throw Error(fault);
+        }
         if(back>=.396)break;
         if(back>best+.003){best=back;progressAt=now;}
         if(now>deadline||now-progressAt>1700)throw Error('Ausfahrt: kein Radfortschritt.');
@@ -1030,7 +1072,8 @@ export async function createApp(options:Options) {
         await delay(35,undefined,{signal});
       }
       await stop();
-       const pivot=read(),back=travelled(pivot);
+      if(guarded)guardedExit=0;
+      const pivot=read(),back=travelled(pivot);
        if(Math.abs(back-.40)>.016)throw Error(`Rückfahrt außerhalb der Toleranz: ${(back*100).toFixed(1)} cm.`);
        const pivotOffset=-(pivot.x-initial.x)*s+(pivot.y-initial.y)*c;
        // Accept the same corrected track at the pivot as during the reverse.
@@ -1042,6 +1085,10 @@ export async function createApp(options:Options) {
         const paused=await robot.waitForNavigation(signal);
         deadline+=paused;progressAt+=paused;
         const p=read(),now=performance.now();
+        if(guarded){
+          const fault=exitFault(movementScan(),0);
+          if(fault)throw Error(fault);
+        }
         turned+=wrap(p.yaw-previous);previous=p.yaw;
         if(Math.hypot(p.x-pivot.x,p.y-pivot.y)>.022||turned<-.04)throw Error('Wende weicht von der Radachse ab.');
         if(turned>=Math.PI-.12)break;
@@ -1058,6 +1105,7 @@ export async function createApp(options:Options) {
     } finally {
       navigationDuty=[0,0];
       wheelOnlyUndock=false;
+      guardedExit=undefined;
     }
   };
   const gestureFault=(dock=false)=>{
@@ -1086,7 +1134,7 @@ export async function createApp(options:Options) {
     }finally{preparingMovement--;}
   }
   async function runMovement(create:(wheels:WheelSample,imu:ImuSample)=>GestureMotion|MovementReplay,
-    duration:number,wake:boolean,signal?:AbortSignal){
+    duration:number,wake:boolean,signal?:AbortSignal,requireScan=false){
     if(options.simulated||!options.rosSocket)throw Error('Bewegungsgesten benötigen den echten Roboter.');
     if(teaching)throw Error('Bitte erst die Bewegungsaufnahme speichern oder abbrechen.');
     if(wake&&energy.mode!=='active'&&!gestureRun&&!manualLease&&!robot.navigating&&!mappingBusy&&robot.mode==='remote'){
@@ -1095,8 +1143,11 @@ export async function createApp(options:Options) {
     }
     signal?.throwIfAborted();
     await waitForMovementSensors(signal);
+    signal?.throwIfAborted();
+    if(trip&&!requireScan)throw Error('Bitte zuerst die Suchfahrt stoppen.');
     if(teaching||gestureRun||wasDriving||drivePending||!wheels?.motorDuty?.every(duty=>duty===0)||Math.abs(imu!.yawRate)>.10)
       throw Error('Der Roboter steht noch nicht still oder wird bereits gesteuert.');
+    if(requireScan&&!movementScan())throw Error('Keine aktuelle LiDAR-Messung.');
     const capture=new MovementCapture();
     lastMovement=null;
     return new Promise((resolve,reject)=>{
@@ -1574,6 +1625,8 @@ export async function createApp(options:Options) {
   });
   app.post('/api/command/:tool',async req=>{
     const {tool}=z.object({tool:z.string().refine(value=>Object.hasOwn(schemas,value))}).parse(req.params);
+    if(trip&&['navigate-to','navigate-point','drive-distance','dock','gesture','replay-movement','relocalize'].includes(tool))
+      throw Error('Bitte zuerst die Suchfahrt stoppen.');
     schemas[tool as ToolName].parse(req.body);
     await robot.prepareLidar?.(tool as ToolName);
     return robot.command(tool as ToolName,req.body);
@@ -1604,7 +1657,7 @@ export async function createApp(options:Options) {
   });
   const scheduler=setInterval(()=>{
     if(closing)return;
-    const busy=Boolean(pendingText||pendingVoice||manualLease||mappingBusy||robot.setupFloor||robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused'||robot.state().lease);
+    const busy=Boolean(trip||pendingText||pendingVoice||manualLease||mappingBusy||robot.setupFloor||robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused'||robot.state().lease);
     void cron.tick(Date.now(),busy,prompt=>{
       energy.set('active');
       const task=chatQueue.then(async()=>{
@@ -1715,7 +1768,7 @@ export async function createApp(options:Options) {
     const {confirmedStation,odometryOnly}=z.object({
       areaClear:z.literal(true),confirmedStation:name.optional(),odometryOnly:z.boolean().default(true)
     }).strict().parse(req.body);
-    if(teachingDock||teaching||gestureRun||manualLease||drivePending||wasDriving||robot.navigating)
+    if(trip||teachingDock||teaching||gestureRun||manualLease||drivePending||wasDriving||robot.navigating)
       throw Error('Bitte zuerst die Fahrt oder Aufnahme beenden.');
     return robot.undock(confirmedStation,odometryOnly);
   });
@@ -1750,11 +1803,137 @@ export async function createApp(options:Options) {
     publishVoiceState();
     return {ok:true};
   });
+  const atStation=()=>{
+    if(robot.dockDeparture||robot.state().telemetry.charging)return true;
+    const last=robot.state().lastKnownPose;
+    const pose=robot.pose??(last?.revision===robot.revision?last?.pose:null);
+    if(!robot.revision||!pose)return false;
+    return robot.store.revision(robot.revision).annotations.some(a=>a.kind==='dock'&&a.finalApproach&&
+      Math.hypot(a.approach.x-pose.x,a.approach.y-pose.y)<.2);
+  };
+  const tripReport=(text:string)=>{
+    tripStatus=text;
+    recordActivity(text);
+  };
+  const startTrip=(preview:boolean,automatic:boolean)=>{
+    if(!canSearch||!options.rosSocket||!robot.revision||robot.mode!=='remote'||!lidarEnabled)
+      throw Error('Suchfahrt braucht Kamera, LiDAR und eine aktive Erdgeschosskarte.');
+    if(trip||busy()||scanning||robot.state().lease||closing)throw Error('Roboter beschäftigt.');
+    const revision=robot.revision;
+    const map=robot.store.revision(revision);
+    const {dock}=searchMap(map);
+    if(!preview&&restingNow())throw Error('Ruhezeit aktiv.');
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(preview?35_000:12*60_000)]);
+    trip={controller,automatic};
+    energy.set('active');
+    let label=preview?'Ausfahrtsprüfung':'Suchfahrt';
+    const report=(text:string)=>{if(!closing)tripReport(text);};
+    const validate=()=>{
+      signal.throwIfAborted();
+      if(closing||robot.mode!=='remote'||robot.revision!==revision||robot.floor!==map.floor||
+          robot.store.floors().find(f=>f.name===map.floor)?.active!==revision||
+          manualLease||mappingBusy||mappingSession||teaching||dockRecording||rosRestarting())
+        throw Error('Steuerung oder Karte gewechselt.');
+    };
+    const stopped=()=>!drivePending&&!wasDriving&&!!wheels&&wheels.motorDuty?.every(d=>d===0)===true;
+    const waitStopped=async()=>{
+      await waitForHub(()=>stopped()&&!odometryFault(wheels)&&!!movementScan(),3500,signal);
+      validate();
+    };
+    const perform=async()=>{
+      report('Suche · Raumhinweise prüfen');
+      const hints=await activeHints(skills,signal);
+      validate();
+      const target=chooseRoom(map,hints,robot.store.setting('lastSearchRoom',''));
+      label=target.name+' · '+target.reason;
+      report(label);
+      await wakeLidarAndWait(false,signal);
+      await waitForHub(()=>!!movementScan()&&motorAwake()&&driveReady&&stopped()&&!odometryFault(wheels)&&
+        !!wheels?.velocityMode&&!!wheels.curveReady&&!!robot.dockDeparture,15_000,signal).catch(()=>{
+          throw Error(robot.dockDeparture?'Antrieb oder Sensoren nicht bereit.':'Station nicht bestätigt.');
+        });
+      validate();
+      const battery=robot.state().telemetry.battery;
+      if(battery===null||battery<Math.max(40,robot.dockingSettings.batteryPercent+10))throw Error('Zu wenig Akkureserve für die Suche.');
+      let last=0;
+      for(let i=0;i<3;i++){
+        await waitForHub(()=>(movementScan()?.observedAt??0)>last,2000,signal);
+        validate();
+        const scan=movementScan();
+        if(!scan)throw Error('LiDAR fehlt.');
+        last=scan.observedAt;
+        const fault=exitFault(scan,.4);
+        if(!preview&&fault)throw Error(fault);
+        try{checkTripMap(map,target.name,scan);}
+        catch(error){throw Error([(error as Error).message,fault].filter(Boolean).join(' · '));}
+        if(fault)throw Error('Hin- und Rückweg planbar · '+fault);
+      }
+      if(!['contact','scan'].includes(robot.dockDeparture??''))throw Error('Ladekontakt oder Stationsscan fehlt.');
+      if(preview){report(label+' · Vorprüfung bestanden, keine Fahrt');return;}
+      if(!stopped()||restingNow()||media.busy||pendingText||pendingVoice||voicePhase!=='idle')
+        throw Error('Startbedingungen nicht mehr erfüllt.');
+      const travel=async(home:boolean)=>{
+        validate();
+        if(home&&(!robot.pose||robot.dockDeparture))throw Error('Keine eindeutige Rückfahrposition.');
+        let job:Robot['job'];
+        startingTripJob=true;
+        try{job=robot.command(home?'dock':'navigate-to',{revision,name:home?dock.name:target.name}) as Robot['job'];}
+        finally{startingTripJob=false;}
+        await waitTripJob(robot,job,signal);
+        if(!home)await waitStopped();
+        validate();
+      };
+      const sound=async(call:'found'|'seek')=>{
+        try{await media.sound(call==='found'?'happy':'attention',signal,false,call);}
+        catch{signal.throwIfAborted();report('Lautsprecher gerade nicht verfügbar');}
+      };
+      const found=await searchVisit({
+        report,drive:async()=>{
+          report('Unterwegs · '+target.name);
+          await travel(false);
+          robot.store.set('lastSearchRoom',target.name);
+        },
+        call:()=>sound('seek'),
+        look:async()=>{
+          validate();
+          if(!robot.pose||!stopped()||robot.dockDeparture)throw Error('Position beim Umschauen nicht bestätigt.');
+          return checkPresence(signal);
+        },
+        turn:async direction=>{
+          await waitStopped();
+          if(!robot.pose||robot.dockDeparture||!movementScan())throw Error('Drehung gesperrt.');
+          await runMovement((w,i)=>new GestureMotion(direction,w,i,gyroBias),4300,false,signal,true);
+          await waitStopped();
+        },
+        greet:async()=>{await sound('found');await delay(12_000,undefined,{signal});},
+        home:async()=>{report('Rückfahrt · '+dock.name);await travel(true);}
+      },signal);
+      report((found===undefined?'Kamera nicht verfügbar':found?'Jemanden gefunden':'Niemanden entdeckt')+' · '+(robot.state().telemetry.charging?'Ladekontakt bestätigt':'Andockfahrt beendet'));
+    };
+    void perform().catch(error=>{
+      const reason=signal.aborted?(controller.signal.aborted?'gestoppt':'Zeitlimit erreicht'):String(error.message??error);
+      report(label+' · '+reason);
+    }).finally(()=>{
+      if(!preview){lastSearch=Date.now();pet.nextIdle=lastSearch;}
+      trip=undefined;
+      if(!closing){launchVoice();publishVoiceState();}
+    });
+  };
+  app.post('/api/voice/pet/trip',async req=>{
+    const {action}=z.discriminatedUnion('action',[
+      z.object({action:z.literal('check')}),
+      z.object({action:z.literal('start'),areaClear:z.literal(true)})
+    ]).parse(req.body);
+    startTrip(action==='check',false);
+    return voiceState();
+  });
   app.post('/api/voice/pet/play',async req=>{
     const {action}=z.object({action:z.enum(['seek','cuddle','praise'])}).parse(req.body);
     if(busy()||scanning)throw Error('Bitte warte einen Moment.');
     if(action==='seek'){
-      if(!canSearch||!freeToLook())throw Error('Kamera nicht verfügbar.');
+      if(atStation())throw Error('Am Dock bitte die Suchfahrt verwenden.');
+      if(trip||!canSearch||!freeToLook())throw Error('Kamera nicht verfügbar.');
       const found=await checkPresence();
       if(found===undefined)throw Error('Kameratest fehlgeschlagen.');
       if(!busy()&&freeToLook()){
@@ -1770,7 +1949,7 @@ export async function createApp(options:Options) {
     return voiceState();
   });
   app.post('/api/voice/pet',async req=>{
-    const next=petSettings.parse({speechEnabled:preferences.speechEnabled,searchMinutes:preferences.searchMinutes,
+    const next=petSettings.parse({searchTrips:preferences.searchTrips,speechEnabled:preferences.speechEnabled,searchMinutes:preferences.searchMinutes,
       ...z.record(z.string(),z.unknown()).parse(req.body)});
     const {routerKey}=z.object({routerKey:z.string().trim().min(1).max(512).regex(/^[!-~]+$/).nullish()}).parse(req.body);
     if(next.speechEnabled&&!availableVoices().includes(next.voice))throw Error('Stimme nicht eingerichtet.');
@@ -1786,12 +1965,13 @@ export async function createApp(options:Options) {
     }
     pet.routerKey=key;
     robot.store.set('pet',next);
+    if(next.searchMinutes!==preferences.searchMinutes||next.searchTrips!==preferences.searchTrips)lastSearch=Date.now();
+    if(next.idleMinutes!==preferences.idleMinutes)pet.nextIdle=Date.now();
     preferences=next;
     media.setSpeech(next.speechEnabled);
     if(!next.searchMinutes)scanning?.abort();
-    nextLook=Date.now();
+    if(trip?.automatic&&(!next.searchTrips||!next.searchMinutes))robot.stop('Suchfahrten ausgeschaltet');
     pet.error=media.speechError=null;
-    pet.nextIdle=Date.now();
     if(!next.follow){
       followPending=false;
       if(voicePhase==='follow')await stopListening();
@@ -2118,7 +2298,7 @@ export async function createApp(options:Options) {
            }
           if(!motorAwake()||mappingBusy||rosRestarting()||(setupFloor??null)!==robot.setupFloor) return;
           if(setupFloor)useLidar();
-          if(robot.navigating||teachingDock||gestureRun) throw new Error('Stop the current movement before driving manually');
+          if(trip||robot.navigating||teachingDock||gestureRun) throw new Error('Stop the current movement before driving manually');
           if(setupFloor&&(!mappingReady()||!robot.setupSlam?.pose)) return;
           if(!driveReady) throw new Error('Motor controller is not responding');
           const now=performance.now();
@@ -2161,6 +2341,7 @@ export async function createApp(options:Options) {
     broadcast('state',dashboardState());
   });
   robot.on('stop',()=>{
+    trip?.controller.abort();
     gestureRun?.finish(Error('Bewegungsgeste gestoppt.'));
     if(teaching)endTeaching();
     manualLease=null;
@@ -2205,6 +2386,10 @@ export async function createApp(options:Options) {
     if(robot.navigating&&(robot.job?.status!=='running'||!hubReady||!driveReady||closing||rosRestarting()||
       (wheelOnlyUndock?odometryFault(wheels):!robot.pose||navigationFault(wheels,navigationScan())))){
       navigationDuty=[0,0];
+    }
+    if(guardedExit!==undefined&&robot.navigating){
+      const fault=exitFault(movementScan(),guardedExit);
+      if(fault)robot.stop(fault);
     }
     let [left,right]=robot.navigating
       ?navigationDuty
@@ -2290,6 +2475,8 @@ export async function createApp(options:Options) {
     if(!robot.chargingSettings.relieveSound)return;
     void media.sound('relieve').catch(error=>app.log.warn({err:error},'Dock contact reaction could not play'));
   });
+  let lastResting=restingNow();
+  let spontaneousSound=false;
   const companion=setInterval(()=>{
     media.expire();
     if(!closing&&recentMatch&&Date.now()-recentMatch.at>=120_000){
@@ -2298,33 +2485,64 @@ export async function createApp(options:Options) {
     }
     if(hubError&&performance.now()>=nextHubRetry){hubError=undefined;updateHub();}
     if(!closing)robot.dockingTick(busy());
-    if(!options.simulated&&!closing)energy.tick(busy(),performance.now(),
-      preferences.onDock&&listening()&&!!options.voice&&robot.state().telemetry.charging===true);
     const now=Date.now();
-    const peaceful=()=>!closing&&!busy()&&freeToLook()&&Date.now()>=napUntil&&
-      !quiet(new Date().getHours(),preferences.quietStart,preferences.quietEnd);
-    if(canSearch&&preferences.searchMinutes&&now-Math.max(nextLook,pet.last)>=preferences.searchMinutes*60_000&&peaceful()){
+    const searchDueNow=canSearch&&preferences.searchMinutes>0&&now>=searchDue();
+    const soundDue=!!options.voice&&preferences.idleMinutes>0&&now-Math.max(pet.last,pet.nextIdle)>=preferences.idleMinutes*60000;
+    if(!options.simulated&&!closing){
+      const previous=energy.mode;
+      const docked=robot.state().telemetry.charging===true;
+      const keepMic=docked&&preferences.onDock&&listening()&&!!options.voice;
+      // A scheduled wake powers the hub. Only a separate trip can request motion.
+      const due=!restingNow()&&(searchDueNow||soundDue)&&(docked||atStation());
+      const dockTask=due||energy.scheduled&&(!!scanning||spontaneousSound);
+      energy.tick(busy(),performance.now(),keepMic,dockTask);
+      if(previous==='deep'&&energy.mode!=='deep')recordActivity('Automatisch aufgewacht');
+      else if(previous!=='deep'&&energy.mode==='deep')recordActivity('Automatischer Tiefstandby');
+      else if(previous!==energy.mode)publishVoiceState();
+      if(lastResting!==restingNow()){
+        lastResting=restingNow();
+        publishVoiceState();
+      }
+    }
+    const peaceful=()=>!closing&&!busy()&&freeToLook()&&!restingNow()&&hubReady;
+    if(searchDueNow&&peaceful()&&atStation()){
+      lastSearch=now;
+      if(preferences.searchTrips){
+        try{startTrip(false,true);}
+        catch(error){tripReport(String((error as Error).message));}
+      }else recordActivity('Am Dock · Suchfahrten ausgeschaltet');
+    }else if(searchDueNow&&peaceful()){
       const {battery,charging}=robot.state().telemetry;
-      nextLook=now;
+      lastSearch=now;
       if(charging||battery!==null&&battery>=25){
-        void checkPresence().then(async found=>{
-          if(found===undefined||!preferences.searchMinutes||!peaceful())return;
+        void checkPresence(undefined,true).then(async found=>{
+          if(closing||!preferences.searchMinutes)return;
+          if(found===undefined)return recordActivity(lastLook?.result==='error'?'Kamerafehler':'Suche unterbrochen');
+          recordActivity(found?'Gesicht im Blickfeld':'Niemand im Blickfeld');
+          if(!peaceful())return;
           if(visits.observe(found)){
             pet.nextIdle=Date.now();
-            await media.sound('happy',undefined,false,'found');
+            spontaneousSound=true;
+            try{await media.sound('happy',undefined,false,'found');}
+            finally{spontaneousSound=false;}
+            recordActivity('Freudetriller gespielt');
           }
-        }).catch(error=>app.log.warn({err:error},'Greeting failed'));
-      }
-    }else if(preferences.idleMinutes&&voiceReady&&now-Math.max(pet.last,pet.nextIdle)>=preferences.idleMinutes*60000&&peaceful()){
+        }).catch(error=>{recordActivity('Begrüßung fehlgeschlagen');app.log.warn({err:error},'Greeting failed');});
+      }else recordActivity('Suche pausiert · Akku niedrig oder unbekannt');
+    }else if(soundDue&&peaceful()){
       pet.nextIdle=now;
       const {battery,charging}=robot.state().telemetry;
       const sleepy=battery!==null&&battery<20&&!charging;
       const calls:PetCall[]=charging?['purr','seek','sleepy']:['seek','bounce','purr'];
       const call=sleepy?'sleepy':calls[idleCall++%calls.length];
-      void media.sound(call==='seek'?'attention':call==='bounce'?'playful':'relieve',undefined,false,call).catch(()=>{});
+      spontaneousSound=true;
+      void media.sound(call==='seek'?'attention':call==='bounce'?'playful':'relieve',undefined,false,call)
+        .then(()=>recordActivity(({purr:'Geschnurrt',seek:'Neugierig gerufen',sleepy:'Gegähnt',bounce:'Gejubelt',found:'Begrüßt'})[call]))
+        .catch(()=>recordActivity('Wiedergabe fehlgeschlagen'))
+        .finally(()=>{spontaneousSound=false;});
     }
     if(controlledLidar){
-      if(activeDrive||mappingBusy||mappingSession||robot.setupFloor||
+      if(trip||activeDrive||mappingBusy||mappingSession||robot.setupFloor||
         robot.mode==='setup'||robot.job?.status==='running'||robot.job?.status==='paused')lidarLastUse=performance.now();
       syncLidar();
     }
@@ -2342,7 +2560,7 @@ export async function createApp(options:Options) {
     broadcast('state',dashboardState());
   },200);
   app.addHook('preClose',async()=>{closing=true;hubAbort.abort();await hubTask;energy.set('active');});
-  app.addHook('preClose',async()=>{closing=true;scanning?.abort();turn?.abort();stopMapping();cloudRequest?.abort();media.stop();media.petVoice.close();camera.close();});
+  app.addHook('preClose',async()=>{closing=true;trip?.controller.abort();scanning?.abort();turn?.abort();stopMapping();cloudRequest?.abort();media.stop();media.petVoice.close();camera.close();});
    app.addHook('onClose',async()=>{clearInterval(timer);clearInterval(telemetry);clearInterval(companion);stopHardware();localization.close();await stopListening();await volumeUpdate;media.clear();robot.stop();robot.store.db.close();});
   const assetTypes={glb:'model/gltf-binary',js:'text/javascript',css:'text/css',png:'image/png',woff2:'font/woff2'};
   const root=resolve('dist');

@@ -4,7 +4,7 @@ import {voices} from './pet-voice.ts';
 import type {VoiceLanguage} from './voice.ts';
 
 export const petSettings=z.object({
-  speechEnabled:z.boolean().default(true),searchMinutes:z.int().min(0).max(180).default(0),
+  searchTrips:z.boolean().default(false),speechEnabled:z.boolean().default(true),searchMinutes:z.int().min(0).max(180).default(0),
   voice:voices,follow:z.boolean(),followCloud:z.boolean().default(false),router:z.boolean(),onDock:z.boolean().default(true),
   model:z.string().regex(/^[\w.-]+\/[\w.:-]+$/).max(120),
   idleMinutes:z.number().int().min(0).max(180),

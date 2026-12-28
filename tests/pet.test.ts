@@ -27,9 +27,14 @@ test('overnight quiet hours and docked microphone preserve manual deep sleep',()
   const standby=new Standby(defaults,()=>{});
   standby.tick(false,standby.since+700000,true);
   assert.equal(standby.mode,'standby');
-  standby.tick(false,standby.since+700000,false);
+  standby.tick(false,standby.since+701000,false);
+  assert.equal(standby.mode,'standby');
+  standby.tick(false,standby.since+800000,false);
   assert.equal(standby.mode,'deep');
-  standby.tick(false,standby.since+710000,true);
+  standby.tick(false,standby.since+810000,true);
+  assert.equal(standby.mode,'standby');
+  standby.set('deep');
+  standby.tick(false,standby.since+820000,true);
   assert.equal(standby.mode,'deep');
 });
 
@@ -185,16 +190,20 @@ test('speech switch and search survive restart and older settings clients',async
   try{
     const original=(await app.inject('/api/voice')).json().pet;
     assert.equal(original.speechEnabled,true);
+    assert.equal(original.searchTrips,false);
+    assert.equal((await app.inject({method:'POST',url:'/api/voice/pet/trip',payload:{action:'start'}})).statusCode,400);
     const save=(payload:object)=>app.inject({method:'POST',url:'/api/voice/pet',payload});
-    assert.equal((await save({...original,speechEnabled:false,searchMinutes:5})).statusCode,200);
+    assert.equal((await save({...original,speechEnabled:false,searchTrips:true,searchMinutes:5})).statusCode,200);
     delete original.speechEnabled;
     delete original.searchMinutes;
+    delete original.searchTrips;
     assert.equal((await save(original)).statusCode,200);
     await app.close();
     app=(await createApp(opts)).app;
     const saved=(await app.inject('/api/voice')).json().pet;
     assert.equal(saved.speechEnabled,false);
     assert.equal(saved.searchMinutes,5);
+    assert.equal(saved.searchTrips,true);
     assert.equal(saved.voice,original.voice);
     assert.equal((await app.inject({method:'POST',url:'/api/voice/pet/play',payload:{action:'seek'}})).statusCode,409);
     assert.equal((await app.inject({method:'POST',url:'/api/voice/pet/play',payload:{action:'cuddle'}})).statusCode,200);
